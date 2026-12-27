@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Check the code, and compare each screen of the window with its approved picture.
+#
+# run.sh PICTURES [approve]
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+HALFOP_LOOK_OUTPUT=$(mkdir -p "$1" && cd "$1" && pwd)
+export HALFOP_LOOK_OUTPUT HALFOP_LOOK=${2:-}
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked --no-fail-fast
+cargo test --package halfop-window --test look --locked -- --ignored

@@ -1,0 +1,66 @@
+name: check
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: podman build --tag check --file packaging/check/Containerfile packaging/check
+      - run: |
+          mkdir pictures
+          podman run --rm --init --volume "$PWD:/source" check /source/packaging/check/run.sh /source/pictures
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: pictures
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo podman build --tag build --file packaging/Containerfile packaging
+      # The build runs in a network namespace of its own, which needs this right.
+      - run: |
+          mkdir packages
+          sudo podman run --rm --init --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+            --volume "$PWD:/source:ro" --volume "$PWD/packages:/out" build /source/packaging/build.sh /out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages
+
+  install:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: fedora
+            image: registry.fedoraproject.org/fedora:45
+          - system: silverblue
+            image: quay.io/fedora-ostree-desktops/silverblue:45
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - run: sudo packaging/test/run.sh "$IMAGE" packages/halfop-2*.x86_64.rpm session
+        env:
+          IMAGE: ${{ matrix.image }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: session-${{ matrix.system }}
+          path: session
