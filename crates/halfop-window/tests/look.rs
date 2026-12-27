@@ -441,6 +441,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(network_scenes(&full));
     scenes.extend(edit_scenes(&full));
     scenes.extend(problem_scenes(&full));
+    scenes.extend(connection_scenes(&full));
     scenes.extend(mistake_scenes(&full));
     scenes.extend(open_scenes(&full));
     scenes.push(full);
@@ -770,17 +771,6 @@ fn edit_scenes(full: &Scene) -> Vec<Scene> {
 
 /// What the window says when something is missing or wrong.
 fn problem_scenes(full: &Scene) -> Vec<Scene> {
-    let waiting =
-        State::Waiting { until: START / 1000, reason: "The server does not answer".to_owned() };
-    let refused = State::Refused { reason: "Invalid password".to_owned(), cause: Cause::Login };
-    let reason = "You cannot have the nick ada: Nickname is already in use".to_owned();
-    let nick = State::Refused { reason, cause: Cause::Nick };
-    let ban = State::Refused { reason: "You are banned".to_owned(), cause: Cause::Ban };
-    let mut paused = networks(State::Offline);
-    paused[0].offline_until = Some(START / 1000 + 60 * 60);
-    let offline = Scene { members: Vec::new(), looks: BOTH, ..full.clone() };
-    let mut unconfirmed = networks(State::Online);
-    unconfirmed[0].misses_login = true;
     vec![
         Scene {
             name: "outdated",
@@ -792,13 +782,6 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
         Scene { name: "replaced", is_replaced: true, looks: ONE, ..full.clone() },
         Scene { name: "report", report: Some(REPORT), looks: BOTH, ..full.clone() },
         Scene { name: "report-narrow", report: Some(REPORT), looks: NARROW, ..full.clone() },
-        // The line at the top has its button at the right end.
-        Scene {
-            name: "login",
-            networks: networks(refused.clone()),
-            steps: &[&["mousemove", "935", "71", "click", "1"], &AWAY],
-            ..offline.clone()
-        },
         Scene {
             name: "empty",
             lines: Vec::new(),
@@ -834,6 +817,30 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
             looks: BOTH,
             rest: FOCUS_TIME,
             ..full.clone()
+        },
+    ]
+}
+
+/// What the window says about a network that is not online, or not in its channels.
+fn connection_scenes(full: &Scene) -> Vec<Scene> {
+    let waiting =
+        State::Waiting { until: START / 1000, reason: "The server does not answer".to_owned() };
+    let refused = State::Refused { reason: "Invalid password".to_owned(), cause: Cause::Login };
+    let reason = "You cannot have the nick ada: Nickname is already in use".to_owned();
+    let nick = State::Refused { reason, cause: Cause::Nick };
+    let ban = State::Refused { reason: "You are banned".to_owned(), cause: Cause::Ban };
+    let mut paused = networks(State::Offline);
+    paused[0].offline_until = Some(START / 1000 + 60 * 60);
+    let offline = Scene { members: Vec::new(), looks: BOTH, ..full.clone() };
+    let mut unconfirmed = networks(State::Online);
+    unconfirmed[0].misses_login = true;
+    vec![
+        // The line at the top has its button at the right end.
+        Scene {
+            name: "login",
+            networks: networks(refused.clone()),
+            steps: &[&["mousemove", "935", "71", "click", "1"], &AWAY],
+            ..offline.clone()
         },
         Scene { name: "refused", networks: networks(refused), looks: ONE, ..offline.clone() },
         Scene {
