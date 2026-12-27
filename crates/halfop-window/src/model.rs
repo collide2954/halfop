@@ -420,9 +420,10 @@ impl Model {
             }
             Notice::Report { title, text } => Some(Change::Report { title, text }),
             Notice::Person { network, person } => Some(Change::Person { network, person }),
-            Notice::Channels { .. } | Notice::ListState { .. } | Notice::ShowChannels { .. } => {
-                Some(Change::Channels(notice))
-            }
+            Notice::Channels { .. }
+            | Notice::ListState { .. }
+            | Notice::ShowChannels { .. }
+            | Notice::AskPassword { .. } => Some(Change::Channels(notice)),
             Notice::History { .. }
             | Notice::Around { .. }
             | Notice::Newer { .. }

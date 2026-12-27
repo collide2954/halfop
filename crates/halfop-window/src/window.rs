@@ -1193,7 +1193,11 @@ impl Window {
             self.enter_chat();
         } else {
             // The channel opens once the user is in it.
-            self.link.send(Request::Join { network: place.network, channel: place.chat });
+            self.link.send(Request::Join {
+                network: place.network,
+                channel: place.chat,
+                password: None,
+            });
         }
     }
 
@@ -1273,8 +1277,10 @@ impl Window {
             return Some(Problem::warning(mistake::summary(mistake), Some(Action::ShowMistake)));
         }
         let network = model.open.as_ref().and_then(|open| model.network(&open.place.network))?;
+        let chat = model.open.as_ref().and_then(|open| model.chat(&open.place));
         // A lost connection is more urgent than an update.
         Problem::of(network, &self.clock.borrow())
+            .or_else(|| chat.and_then(Problem::of_channel))
             .or_else(|| (self.background.get() == Background::Old).then_some(old))
     }
 
@@ -1285,7 +1291,7 @@ impl Window {
     }
 
     /// Does what the user chose for the current problem.
-    fn solve(&self, action: Action) {
+    fn solve(self: &Rc<Self>, action: Action) {
         if action == Action::Restart {
             self.restart_background();
             return;
@@ -1299,13 +1305,19 @@ impl Window {
             }
             return;
         }
-        let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
-        let Some(network) = network.cloned() else { return };
+        let Some(place) = model.open.as_ref().map(|open| open.place.clone()) else { return };
+        let Some(network) = model.network(&place.network).cloned() else { return };
         drop(model);
         match action {
             Action::Connect => self.networks.choose(&network.name, Choice::Connect),
             Action::EditNick => self.networks.choose(&network.name, Choice::EditNick),
             Action::JoinAnyway => self.link.send(Request::JoinAnyway { network: network.name }),
+            Action::Join => self.link.send(Request::Join {
+                network: place.network,
+                channel: place.chat,
+                password: None,
+            }),
+            Action::EnterPassword => self.ask_for_password(place, false),
             Action::LogIn => {
                 let link = self.link.clone();
                 let account = network.account.as_ref().unwrap_or(&network.nick);
@@ -1671,6 +1683,7 @@ mod deletion;
 mod links;
 mod list;
 mod opening;
+mod passwords;
 mod peek;
 mod people;
 mod preferences;

@@ -381,7 +381,7 @@ fn opened(world: &World) -> Vec<(WindowId, &str)> {
 }
 
 fn join(channel: &str) -> Request {
-    Request::Join { network: "Test".to_owned(), channel: channel.to_owned() }
+    Request::Join { network: "Test".to_owned(), channel: channel.to_owned(), password: None }
 }
 
 #[test]

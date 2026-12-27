@@ -43,6 +43,14 @@ Each network has a row such as "4 detached" that shows its hidden channels. `Ctr
 
 "Mark All as Read" in the menu of a network counts all its chats as read. `Shift+Escape` does this for all networks. The button "Undo" is there for ten seconds.
 
+## Return to a channel
+
+A channel stays in the list when someone removes you from it, or when it does not let you in. A line above the messages then says why, and its button tries again.
+
+## Join a channel with a password
+
+Halfop asks for the password when a channel wants one, and keeps it in your keyring once the channel has taken it. The next time, it joins without a question. The command `/join #channel password` does the same. The settings file never contains the password.
+
 ## Copy the address of a channel
 
 "Copy Address" in the menu of a channel copies a link such as `ircs://irc.libera.chat/#gtk`. Other people can open it with their own chat program.

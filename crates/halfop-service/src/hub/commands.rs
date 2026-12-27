@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use halfop_irc::{Form, Moment, is_service};
-use halfop_link::Notice;
+use halfop_link::{Notice, Password};
 
 use super::speech::is_person;
 use super::{Hub, WindowId, server_line};
@@ -66,7 +66,10 @@ impl Hub {
                 let place = if is_service(to) { chat } else { to };
                 self.speak(window, index, place, to, text, Form::Notice, now)
             }
-            Command::Join(channel) => self.join(window, index, channel, now),
+            Command::Join { channel, password } => {
+                let password = password.map(|password| Password(password.to_owned()));
+                self.join(window, index, channel, password, now)
+            }
             Command::Close(other) => self.close_chat(index, other.unwrap_or(chat), now),
             Command::List(search) => {
                 let network = self.networks[index].settings.name.clone();

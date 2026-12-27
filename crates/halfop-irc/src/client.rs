@@ -10,7 +10,7 @@ use crate::outbox::Outbox;
 use crate::person::Questions;
 use crate::registration::Registration;
 use crate::typing::OwnTyping;
-use crate::{CaseMapping, Channel, Event, Lines, Message, Settings, Support};
+use crate::{CaseMapping, Channel, Event, Key, Lines, Message, Settings, Support};
 
 /// A quiet connection gets a question after this time.
 const QUIET: Duration = Duration::from_secs(90);
@@ -65,6 +65,8 @@ pub struct Client {
     pub(crate) new: Vec<String>,
     /// The wanted channels that did not let the user in on this connection.
     pub(crate) refused: Vec<String>,
+    /// The passwords of channels.
+    keys: Vec<(String, Key)>,
     /// The channels whose end the server has not confirmed.
     pub(crate) leaving: Vec<String>,
     pub(crate) deliveries: Deliveries,
@@ -95,6 +97,7 @@ impl Client {
             first: Vec::new(),
             new: Vec::new(),
             refused: Vec::new(),
+            keys: Vec::new(),
             leaving: Vec::new(),
             deliveries: Deliveries::default(),
             questions: Questions::default(),
@@ -282,9 +285,25 @@ impl Client {
             self.new.push(channel.to_owned());
         }
         self.has_left(channel);
+        let support = &self.support;
+        self.refused.retain(|other| !support.is_same(other, channel));
         if self.is_online() {
-            self.send(&Message::new("JOIN", [channel]), now);
+            let key = self.key(channel).map(|Key(key)| key.as_str());
+            let message = Message::new("JOIN", [Some(channel), key].into_iter().flatten());
+            self.send(&message, now);
         }
+    }
+
+    /// Sets the password for a channel, or removes it.
+    pub fn set_key(&mut self, channel: &str, key: Option<Key>) {
+        let support = &self.support;
+        self.keys.retain(|(other, _)| !support.is_same(other, channel));
+        self.keys.extend(key.map(|key| (channel.to_owned(), key)));
+    }
+
+    /// The password that the client uses for a channel.
+    pub fn key(&self, channel: &str) -> Option<&Key> {
+        self.keys.iter().find(|(other, _)| self.support.is_same(other, channel)).map(|(_, key)| key)
     }
 
     pub fn leave(&mut self, channel: &str, now: Moment) {
@@ -377,7 +396,8 @@ impl Client {
         });
         self.outbox.most_joins = self.support.most_joins;
         for channel in channels {
-            self.outbox.push_join(channel);
+            let key = self.key(&channel).cloned();
+            self.outbox.push_join(channel, key);
         }
         self.flush(now.at);
     }

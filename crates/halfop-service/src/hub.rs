@@ -23,6 +23,7 @@ mod absence;
 mod chats;
 mod commands;
 mod encryption;
+mod keys;
 mod list;
 mod listing;
 mod networks;
@@ -99,6 +100,21 @@ pub enum Effect {
         connection: ConnectionId,
         network: String,
     },
+    /// Reads the password of a channel from the keyring for [`Hub::key`].
+    LoadKey {
+        connection: ConnectionId,
+        network: String,
+        channel: String,
+    },
+    StoreKey {
+        network: String,
+        channel: String,
+        password: Password,
+    },
+    /// Deletes the passwords of all channels of a network.
+    DeleteKeys {
+        network: String,
+    },
     StorePassword {
         network: String,
         password: Password,
@@ -106,10 +122,12 @@ pub enum Effect {
     DeletePassword {
         network: String,
     },
-    /// A network has another name, so its password gets that too.
+    /// A network has another name, so its passwords get that too.
     MovePassword {
         from: String,
         to: String,
+        /// Without a login, only channels can have a password.
+        has_login: bool,
     },
     /// Starts the background part at each login, or no longer.
     StartAtLogin {
@@ -169,6 +187,8 @@ struct NetworkState {
     question: Option<Question>,
     presence: Presence,
     listing: Option<Listing>,
+    /// The passwords of channels that the user typed, until the server takes them.
+    typed_keys: Vec<(String, Password)>,
     people: People,
     writers: Vec<Writer>,
     /// The windows know this number of bytes for a message.
@@ -457,7 +477,9 @@ impl Hub {
                 self.disconnect_by_hand(index, until, None, now);
                 Ok(())
             }
-            Request::Join { channel, .. } => self.join(window, index, &channel, now),
+            Request::Join { channel, password, .. } => {
+                self.join(window, index, &channel, password, now)
+            }
             Request::Close { chat, .. } => self.close_chat(index, &chat, now),
             Request::Say { chat, text, is_plain, .. } => {
                 self.say(window, index, &chat, &text, is_plain, now);
@@ -734,7 +756,7 @@ impl Hub {
             Event::Program { nick, text } => self.program_found(index, &nick, &text),
             Event::MustEncrypt { port } => self.must_encrypt(index, port, now),
             Event::OnlyEncrypted { seconds } => self.only_encrypted(index, seconds, now),
-            Event::Refused { code, chat, text } => self.refused(index, code, &chat, text),
+            Event::Refused { code, chat, text } => self.refused(index, code, &chat, text, now),
             Event::LoggedIn => {
                 let name = &self.networks[index].settings.name;
                 tracing::info!("{name}: logged in");

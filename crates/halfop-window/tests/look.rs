@@ -25,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::systemd::Systemd;
 use halfop_link::{
     Cause, Chat, Delivery, Hit, Keyword, Kind, Line, ListedChannel, Member, Mistake, Mute, Network,
-    NetworkSettings, Notice, Password, Preferences, Request, Section, State, VERSION, decode,
-    encode,
+    NetworkSettings, Notice, Outside, Password, Preferences, Request, Section, State, VERSION,
+    decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -636,6 +636,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(open_scenes(&full));
     scenes.extend(link_scenes(&full));
     scenes.extend(channel_scenes(&full));
+    scenes.extend(outside_scenes(&full));
     scenes.push(full);
     scenes
 }
@@ -1887,6 +1888,50 @@ fn channel_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// What a channel shows while the user is not in it.
+fn outside_scenes(full: &Scene) -> Vec<Scene> {
+    const ENTER: &[&str] = &["mousemove", "935", "71", "click", "1"];
+    let networks = |outside| {
+        let mut networks = networks(State::Online);
+        let chat = &mut networks[0].chats[1];
+        (chat.is_joined, chat.outside) = (false, Some(outside));
+        networks
+    };
+    let reason = "Cannot join channel (+i) - you must be invited".to_owned();
+    let refused = networks(Outside::Refused { reason });
+    let full = &Scene { members: Vec::new(), ..full.clone() };
+    let mut lines = full.lines.clone();
+    if let Some(line) = lines.last_mut() {
+        *line = Line {
+            nick: "dana".to_owned(),
+            kind: Kind::Kick { who: "ada".to_owned() },
+            text: "please take this to #fedora-social".to_owned(),
+            ..line.clone()
+        };
+    }
+    let left = networks(Outside::Left);
+    vec![
+        Scene { name: "outside", networks: left, looks: BOTH, lines, ..full.clone() },
+        Scene { name: "outside-refused", networks: refused.clone(), looks: ONE, ..full.clone() },
+        Scene {
+            name: "outside-narrow",
+            networks: refused,
+            looks: NARROW,
+            lines: few_lines(),
+            steps: &OPEN_CHAT,
+            ..full.clone()
+        },
+        Scene {
+            name: "password",
+            networks: networks(Outside::Password),
+            looks: BOTH,
+            steps: const { &[ENTER, &["type", "secret"], &AWAY] },
+            rest: FOCUS_TIME,
+            ..full.clone()
+        },
+    ]
+}
+
 /// What a click on a link in another program does.
 fn link_scenes(full: &Scene) -> Vec<Scene> {
     let network = || "Libera.Chat".to_owned();
@@ -1908,7 +1953,11 @@ fn link_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[&["key", "alt+j"]],
             asks: vec![
                 Request::Connect { network: network() },
-                Request::Join { network: network(), channel: "#silverblue".to_owned() },
+                Request::Join {
+                    network: network(),
+                    channel: "#silverblue".to_owned(),
+                    password: None,
+                },
             ],
             ..link.clone()
         },

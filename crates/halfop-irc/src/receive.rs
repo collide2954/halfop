@@ -25,6 +25,11 @@ fn offered_file(offer: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Whether an answer with this number means that the user cannot enter a channel.
+pub const fn refuses_join(code: u16) -> bool {
+    matches!(code, 403 | 405 | 437 | 471 | 473 | 474 | 475 | 476 | 477 | 489)
+}
+
 impl Client {
     pub(crate) fn handle(&mut self, message: &Message, now: Moment) {
         match message.command.as_str() {
@@ -468,9 +473,8 @@ impl Client {
         if code == 442 && self.has_left(chat) || self.refuse_typing(code, chat) {
             return;
         }
-        let is_join = matches!(code, 403 | 405 | 437 | 471 | 473 | 474 | 475 | 476 | 477 | 489)
-            && self.channel(chat).is_none()
-            && self.support.is_channel(chat);
+        let is_join =
+            refuses_join(code) && self.channel(chat).is_none() && self.support.is_channel(chat);
         if is_join {
             let support = &self.support;
             if self.new.iter().any(|new| support.is_same(new, chat)) {

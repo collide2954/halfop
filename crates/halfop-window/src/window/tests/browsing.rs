@@ -55,7 +55,8 @@ fn enter_joins_the_best_channel() {
     dialog.search_for("linux");
     assert_eq!(dialog.names(), ["#linux", "#Fedora"]);
     dialog.press_enter();
-    let request = Request::Join { network: "Test".to_owned(), channel: "#linux".to_owned() };
+    let request =
+        Request::Join { network: "Test".to_owned(), channel: "#linux".to_owned(), password: None };
     assert_eq!(stage.asked(), [request]);
     stage.wait("the end of the dialog", |window| window.channels.borrow().is_none());
 }
@@ -96,7 +97,8 @@ fn an_unknown_channel_can_be_joined_from_the_empty_list() {
     assert_eq!(dialog.names(), [""; 0]);
     let button = list::button(dialog.dialog.upcast_ref(), "Join #halfop").unwrap();
     button.emit_clicked();
-    let request = Request::Join { network: "Test".to_owned(), channel: "#halfop".to_owned() };
+    let request =
+        Request::Join { network: "Test".to_owned(), channel: "#halfop".to_owned(), password: None };
     assert_eq!(stage.asked(), [request]);
 }
 

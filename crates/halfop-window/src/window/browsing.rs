@@ -97,7 +97,11 @@ impl Window {
         let network = network.to_owned();
         match known {
             Some(chat) => self.open_or_join(Place { network, chat }),
-            None => self.link.send(Request::Join { network, channel: channel.to_owned() }),
+            None => self.link.send(Request::Join {
+                network,
+                channel: channel.to_owned(),
+                password: None,
+            }),
         }
     }
 
@@ -118,6 +122,9 @@ impl Window {
                 self.show_list(&network, time, is_loading, problem.as_deref());
             }
             Notice::ShowChannels { network, search } => self.browse(&network, &search),
+            Notice::AskPassword { network, channel, is_wrong } => {
+                self.ask_for_password(Place { network, chat: channel }, is_wrong);
+            }
             _ => {}
         }
     }

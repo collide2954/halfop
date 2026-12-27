@@ -14,7 +14,11 @@ const HOUR: i64 = 60 * 60;
 fn world() -> World {
     let mut world = World::online();
     for channel in ["#gtk", "#fedora"] {
-        world.request(Request::Join { network: "Test".to_owned(), channel: channel.to_owned() });
+        world.request(Request::Join {
+            network: "Test".to_owned(),
+            channel: channel.to_owned(),
+            password: None,
+        });
         world.receive(&format!(":ada!a@test JOIN {channel}"));
     }
     world.receive(":ben!b@test PRIVMSG ada :hello");

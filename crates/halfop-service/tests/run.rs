@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use halfop_link::{NetworkSettings, Notice, Password, Query, Request, State, Term, VERSION};
 use halfop_service::run::{Paths, run};
-use halfop_service::secrets::Secrets;
+use halfop_service::secrets::{Owner, Secrets};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -221,7 +221,7 @@ async fn a_new_password_is_stored_before_the_login_reads_it() {
     let mut server = Server::accept(&listener).await;
     server.send(":t CAP * LS :sasl\n:t CAP * ACK :sasl\n").await;
     server.expect("AUTHENTICATE PLAIN").await;
-    assert_eq!(secrets.load("Test").await, Ok(Some(password)));
+    assert_eq!(secrets.load(&Owner::login("Test")).await, Ok(Some(password)));
     let file = std::fs::read_to_string(paths(folder.path()).settings).unwrap();
     assert!(!file.contains("secret"), "{file}");
 }
@@ -309,7 +309,10 @@ async fn a_deletion_leaves_nothing_and_ends_the_background_part() {
     let folder = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let secrets = Secrets::in_memory();
-    secrets.store("Old", Password("secret".to_owned())).await.unwrap();
+    let owners = [Owner::login("Old"), Owner::channel("Old", "#secret")];
+    for owner in &owners {
+        secrets.store(owner, Password("secret".to_owned())).await.unwrap();
+    }
     let background = start(&folder, secrets.clone());
     let mut window = Window::open(&folder).await;
     let settings = settings(listener.local_addr().unwrap().port());
@@ -325,7 +328,9 @@ async fn a_deletion_leaves_nothing_and_ends_the_background_part() {
     for path in [&paths.history, &paths.settings, &paths.good_settings] {
         assert!(!path.parent().unwrap().exists(), "{}", path.display());
     }
-    assert_eq!(secrets.load("Old").await, Ok(None));
+    for owner in &owners {
+        assert_eq!(secrets.load(owner).await, Ok(None));
+    }
 }
 
 #[tokio::test]

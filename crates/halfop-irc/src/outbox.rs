@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::{Key, Message};
+
 /// A server ends the connection of a client that sends too fast.
 const BURST: u32 = 5;
 const PAUSE: Duration = Duration::from_secs(2);
@@ -16,7 +18,7 @@ pub(crate) struct Outbox {
     /// The messages and commands of the user in their order.
     own: VecDeque<Entry>,
     /// The channels that the client joins by itself. They wait until the user has nothing to send.
-    joins: VecDeque<String>,
+    joins: VecDeque<(String, Option<Key>)>,
     /// The answers to other people come last.
     answers: VecDeque<String>,
     /// When the last answers were asked for.
@@ -55,14 +57,14 @@ impl Outbox {
         self.own.push_back(Entry { ticket, line });
     }
 
-    pub fn push_join(&mut self, channel: String) {
-        self.joins.push_back(channel);
+    pub fn push_join(&mut self, channel: String, key: Option<Key>) {
+        self.joins.push_back((channel, key));
     }
 
     /// Takes a channel back that still waits.
     pub fn remove_join(&mut self, is_it: impl Fn(&str) -> bool) -> bool {
         let count = self.joins.len();
-        self.joins.retain(|channel| !is_it(channel));
+        self.joins.retain(|(channel, _)| !is_it(channel));
         self.joins.len() < count
     }
 
@@ -122,11 +124,18 @@ impl Outbox {
 
     /// One line for as many channels as it can hold.
     fn join(&mut self) -> Option<String> {
-        let mut line = format!("JOIN {}", self.joins.pop_front()?);
+        let (channel, key) = self.joins.pop_front()?;
+        if let Some(Key(key)) = key {
+            // In a line for more channels, those with a password would have to be first.
+            return Some(Message::new("JOIN", [channel, key]).to_string());
+        }
+        let mut line = format!("JOIN {channel}");
         let mut count = 1;
+        let fits = |line: &str, (channel, key): &(String, Option<Key>)| {
+            key.is_none() && line.len() + channel.len() < JOIN_LENGTH
+        };
         while count < self.most_joins
-            && let Some(channel) =
-                self.joins.pop_front_if(|channel| line.len() + channel.len() < JOIN_LENGTH)
+            && let Some((channel, _)) = self.joins.pop_front_if(|join| fits(&line, join))
         {
             line.push(',');
             line.push_str(&channel);
@@ -183,7 +192,7 @@ mod tests {
         let start = Instant::now();
         let mut outbox = Outbox::default();
         for channel in 0..60 {
-            outbox.push_join(format!("#channel-{channel}"));
+            outbox.push_join(format!("#channel-{channel}"), None);
         }
         outbox.push(Some(1), "hello".to_owned());
         let sent = lines(&mut outbox, start);
@@ -193,9 +202,14 @@ mod tests {
         assert_eq!(sent[1..].iter().map(|line| line.matches('#').count()).sum::<usize>(), 60);
         outbox.most_joins = 2;
         for channel in ["#a", "#b", "#c"] {
-            outbox.push_join(channel.to_owned());
+            outbox.push_join(channel.to_owned(), None);
         }
         assert_eq!(lines(&mut outbox, start + PAUSE * 9), ["JOIN #a,#b", "JOIN #c"]);
+        for (channel, key) in [("#a", None), ("#b", Some("secret")), ("#c", None), ("#d", None)] {
+            outbox.push_join(channel.to_owned(), key.map(|key| Key(key.to_owned())));
+        }
+        let sent = lines(&mut outbox, start + PAUSE * 99);
+        assert_eq!(sent, ["JOIN #a", "JOIN #b secret", "JOIN #c,#d"]);
     }
 
     #[test]

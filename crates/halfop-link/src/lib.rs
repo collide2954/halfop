@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 18;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -94,6 +94,8 @@ pub enum Request {
     Join {
         network: String,
         channel: String,
+        /// The one that the user typed for this channel. Halfop knows an earlier one by itself.
+        password: Option<Password>,
     },
     /// Leaves a channel or closes a conversation. The history stays.
     Close {
@@ -379,6 +381,13 @@ pub enum Notice {
         /// The channels before this part belong to another list.
         is_first: bool,
         channels: Vec<ListedChannel>,
+    },
+    /// The window asks its user for the password of a channel, and then sends [`Request::Join`] with it.
+    AskPassword {
+        network: String,
+        channel: String,
+        /// The channel did not take the last one.
+        is_wrong: bool,
     },
     /// The window opens the list of channels with this search, because its user asked for it.
     ShowChannels {
@@ -766,6 +775,9 @@ pub struct Chat {
     pub mute: Option<Mute>,
     #[serde(default)]
     pub section: Section,
+    /// Why the user is not in the channel, unless Halfop is on the way into it.
+    #[serde(default)]
+    pub outside: Option<Outside>,
 }
 
 impl Chat {
@@ -792,6 +804,18 @@ pub struct Mute {
     pub until: Option<i64>,
     /// The mentions are quiet too.
     pub has_mentions: bool,
+}
+
+/// Why the user is not in a channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outside {
+    /// Someone removed the user, or the user left with another program.
+    Left,
+    /// The channel does not let the user in.
+    Refused { reason: String },
+    /// The channel needs a password that Halfop does not have.
+    Password,
 }
 
 /// The part of the list in which a chat stands.

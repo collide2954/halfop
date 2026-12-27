@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use halfop_link::{Cause, Network, State};
+use halfop_link::{Cause, Chat, Network, Outside, State};
 
 use crate::announce::announce;
 use crate::rows::Clock;
@@ -27,6 +27,9 @@ pub enum Action {
     EditNick,
     /// Joins the channels without a login.
     JoinAnyway,
+    /// Joins the open channel.
+    Join,
+    EnterPassword,
     /// Shows what is wrong in the settings file.
     ShowMistake,
 }
@@ -39,6 +42,8 @@ impl Action {
             Self::LogIn => gettext("Log In…"),
             Self::EditNick => gettext("Edit…"),
             Self::JoinAnyway => gettext("Join Anyway"),
+            Self::Join => gettext("Join"),
+            Self::EnterPassword => gettext("Enter Password…"),
             Self::ShowMistake => gettext("Show"),
         }
     }
@@ -93,6 +98,19 @@ impl Problem {
             }
         };
         Some(Self::new(text, action))
+    }
+
+    /// Why the user is not in a channel of a network that is online.
+    pub fn of_channel(chat: &Chat) -> Option<Self> {
+        let (text, action) = match chat.outside.as_ref()? {
+            Outside::Left => (gettext("You are not in this channel"), Action::Join),
+            Outside::Refused { reason } => {
+                let text = gettext("The channel does not let you in: {reason}");
+                (text.replace("{reason}", reason), Action::Join)
+            }
+            Outside::Password => (gettext("This channel has a password"), Action::EnterPassword),
+        };
+        Some(Self::new(text, Some(action)))
     }
 }
 
@@ -229,6 +247,24 @@ mod tests {
         let clock = Clock { zone: glib::TimeZone::utc(), has_24_hours: true };
         let action = Problem::of(&network, &clock).and_then(|problem| problem.action);
         assert_eq!(action, Some(Action::JoinAnyway));
+    }
+
+    #[test]
+    fn a_channel_says_why_the_user_is_not_there() {
+        let problem = |outside| Problem::of_channel(&Chat { outside, ..Chat::default() });
+        assert_eq!(problem(None), None);
+        let reason = "Cannot join channel (+i)".to_owned();
+        for (outside, text, action) in [
+            (Outside::Left, "You are not in this channel", Action::Join),
+            (
+                Outside::Refused { reason },
+                "The channel does not let you in: Cannot join channel (+i)",
+                Action::Join,
+            ),
+            (Outside::Password, "This channel has a password", Action::EnterPassword),
+        ] {
+            assert_eq!(problem(Some(outside)), Some(Problem::new(text.to_owned(), Some(action))));
+        }
     }
 
     #[test]

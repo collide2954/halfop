@@ -155,8 +155,9 @@ fn a_network_can_have_another_name() {
     world.effects.clear();
     let settings = NetworkSettings { name: "Home".to_owned(), ..network() };
     world.request(change(settings, None));
-    let moves = |effect: &Effect| matches!(effect, Effect::MovePassword { .. });
-    assert!(!world.effects.iter().any(moves), "there is no password");
+    let has_login = false;
+    let moves = Effect::MovePassword { from: name(), to: "Home".to_owned(), has_login };
+    assert!(world.effects.contains(&moves), "a channel can have a password");
     let last = world.notices().into_iter().last().unwrap();
     assert_eq!(*last, Notice::NetworkRemoved { network: name() });
     let (network, chat) = ("Home".to_owned(), "#rust".to_owned());
@@ -177,7 +178,8 @@ fn an_account_can_come_and_go() {
     assert!(world.effects.contains(&store));
     let home = "Home".to_owned();
     world.request(change(NetworkSettings { name: home.clone(), ..settings.clone() }, None));
-    assert!(world.effects.contains(&Effect::MovePassword { from: name(), to: home.clone() }));
+    let moves = Effect::MovePassword { from: name(), to: home.clone(), has_login: true };
+    assert!(world.effects.contains(&moves));
     // The windows know the length of a message by the name of its network.
     let has_room = |effect: &Effect| matches!(effect, Effect::Notice { notice: Notice::Room { network, .. }, .. } if *network == home);
     assert!(world.effects.iter().any(has_room));
@@ -544,7 +546,7 @@ fn an_absence_starts_at_the_end_of_halfop() {
     world.accept();
     // A channel that the user left has no absence.
     let (network, channel) = ("Test".to_owned(), "#gtk".to_owned());
-    world.request(Request::Join { network, channel });
+    world.request(Request::Join { network, channel, password: None });
     world.receive(":ada!a@test JOIN #gtk");
     assert_eq!(absences(&mut world, "#rust"), ["ada joined", "one", "28800 s"]);
     assert_eq!(absences(&mut world, "#gtk"), ["ada joined"]);

@@ -29,6 +29,16 @@ impl Settings {
     }
 }
 
+/// The password of a channel. Its debug text hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Key(pub String);
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Key(..)")
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Login {
     pub account: String,

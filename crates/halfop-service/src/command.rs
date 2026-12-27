@@ -15,7 +15,10 @@ pub enum Command<'a> {
         to: &'a str,
         text: &'a str,
     },
-    Join(&'a str),
+    Join {
+        channel: &'a str,
+        password: Option<&'a str>,
+    },
     /// Leaves the current chat, or the named one.
     Close(Option<&'a str>),
     Nick(&'a str),
@@ -157,7 +160,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, Wrong<'_>> {
         "deop" => role('o', false),
         "devoice" => role('v', false),
         "invite" => one_or_two().map(|(nick, channel)| Command::Invite { nick, channel }),
-        "join" => needed.map(Command::Join),
+        "join" => one_or_two().map(|(channel, password)| Command::Join { channel, password }),
         "kick" => one_or_two().map(|(nick, reason)| Command::Kick { nick, reason }),
         "me" => needed.map(Command::Act),
         "mode" => Ok(Command::Mode(rest)),
@@ -189,7 +192,10 @@ mod tests {
             assert_eq!(parse(code), Ok(Command::Say(code)));
         }
         assert_eq!(parse("/me  waves "), Ok(Command::Act("waves")));
-        assert_eq!(parse("/JOIN #rust"), Ok(Command::Join("#rust")));
+        let channel = "#rust";
+        assert_eq!(parse("/JOIN #rust"), Ok(Command::Join { channel, password: None }));
+        let password = Some("secret");
+        assert_eq!(parse("/join #rust  secret"), Ok(Command::Join { channel, password }));
         assert_eq!(parse("/part"), Ok(Command::Close(None)));
         assert_eq!(parse("/msg ben a word"), Ok(Command::Message { to: "ben", text: "a word" }));
     }

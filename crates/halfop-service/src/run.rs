@@ -28,7 +28,7 @@ use crate::hub::{ConnectionId, Effect, Hub, WindowId, memory_report, repair_repo
 use crate::notification_server;
 use crate::notifications::{Change, Click, Subject};
 use crate::program::{self, Program};
-use crate::secrets::Secrets;
+use crate::secrets::{Owner, Secrets};
 use crate::settings::SettingsFile;
 use crate::store::{Found, Store};
 use crate::window_process::WindowProcess;
@@ -59,6 +59,7 @@ pub enum Input {
     Received(ConnectionId, Vec<u8>),
     Disconnected(ConnectionId, String),
     Password(ConnectionId, Result<Option<Password>, String>),
+    Key(ConnectionId, String, Result<Option<Password>, String>),
     /// Something that the user asked for did not work.
     Problem(String),
     /// The computer goes to sleep once the lock is gone.
@@ -182,13 +183,21 @@ async fn listen(path: &Path) -> io::Result<UnixListener> {
 #[derive(Debug)]
 enum KeyringTask {
     Load(ConnectionId, String),
-    Store(String, Password),
-    Delete(String),
+    LoadKey {
+        connection: ConnectionId,
+        network: String,
+        channel: String,
+    },
+    Store(Owner, Password),
+    Delete(Owner),
+    /// Deletes the passwords of all channels of a network.
+    DeleteChannels(String),
     /// Answers with the problem, if there is one.
     DeleteAll(oneshot::Sender<Result<(), String>>),
     Move {
         from: String,
         to: String,
+        has_login: bool,
     },
 }
 
@@ -199,33 +208,45 @@ async fn use_keyring(
 ) {
     while let Some(task) = tasks.recv().await {
         let input = match task {
-            KeyringTask::Move { from, to } => match move_password(&secrets, &from, &to).await {
-                Ok(()) => continue,
-                Err(error) => {
-                    tracing::warn!(%error, "a password keeps its old name");
-                    let text = "The keyring did not rename the password, so enter it again";
-                    Input::Problem(text.to_owned())
+            KeyringTask::Move { from, to, has_login } => {
+                match move_password(&secrets, &from, &to, has_login).await {
+                    Ok(()) => continue,
+                    Err(error) => {
+                        tracing::warn!(%error, "a password keeps its old name");
+                        let text = "The keyring did not rename the password, so enter it again";
+                        Input::Problem(text.to_owned())
+                    }
                 }
-            },
+            }
             KeyringTask::DeleteAll(answer) => {
                 // Nobody waits any more if this takes too long.
                 let _ = answer.send(secrets.delete_all().await);
                 continue;
             }
             KeyringTask::Load(connection, network) => {
-                Input::Password(connection, secrets.load(&network).await)
+                Input::Password(connection, secrets.load(&Owner::Login { network }).await)
             }
-            KeyringTask::Store(network, password) => {
-                match secrets.store(&network, password).await {
-                    Ok(()) => continue,
-                    Err(error) => {
-                        tracing::warn!(%error, "a password is not stored");
-                        let text = "The keyring did not take the password, so enter it again later";
-                        Input::Problem(text.to_owned())
-                    }
+            KeyringTask::LoadKey { connection, network, channel } => {
+                let answer = secrets.load(&Owner::channel(&network, &channel)).await;
+                Input::Key(connection, channel, answer)
+            }
+            KeyringTask::Store(owner, password) => match secrets.store(&owner, password).await {
+                Ok(()) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "a password is not stored");
+                    let text = "The keyring did not take the password, so enter it again later";
+                    Input::Problem(text.to_owned())
                 }
-            }
-            KeyringTask::Delete(network) => match secrets.delete(&network).await {
+            },
+            KeyringTask::DeleteChannels(network) => match delete_channels(&secrets, &network).await
+            {
+                Ok(()) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "a password of a channel is still in the keyring");
+                    Input::Problem("The passwords of channels are still in the keyring".to_owned())
+                }
+            },
+            KeyringTask::Delete(owner) => match secrets.delete(&owner).await {
                 Ok(()) => continue,
                 Err(error) => {
                     tracing::warn!(%error, "a password is still in the keyring");
@@ -239,12 +260,41 @@ async fn use_keyring(
     }
 }
 
-async fn move_password(secrets: &Secrets, from: &str, to: &str) -> Result<(), String> {
-    if let Some(password) = secrets.load(from).await? {
-        secrets.store(to, password).await?;
-        secrets.delete(from).await?;
+/// Gives the passwords of a network and of its channels another name.
+async fn move_password(
+    secrets: &Secrets,
+    from: &str,
+    to: &str,
+    has_login: bool,
+) -> Result<(), String> {
+    let mut owners = known_channels(secrets, from).await;
+    owners.extend(has_login.then(|| Owner::login(from)));
+    for owner in owners {
+        if let Some(password) = secrets.load(&owner).await? {
+            let new = match &owner {
+                Owner::Login { .. } => Owner::login(to),
+                Owner::Channel { channel, .. } => Owner::channel(to, channel),
+            };
+            secrets.store(&new, password).await?;
+            secrets.delete(&owner).await?;
+        }
     }
     Ok(())
+}
+
+async fn delete_channels(secrets: &Secrets, network: &str) -> Result<(), String> {
+    for owner in known_channels(secrets, network).await {
+        secrets.delete(&owner).await?;
+    }
+    Ok(())
+}
+
+/// Without a keyring there are no passwords, so the user does not have to hear about it.
+async fn known_channels(secrets: &Secrets, network: &str) -> Vec<Owner> {
+    secrets.channels(network).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "the keyring cannot be searched");
+        Vec::new()
+    })
 }
 
 struct Runtime {
@@ -344,6 +394,9 @@ impl Runtime {
                 self.hub.disconnected(connection, reason, now);
             }
             Input::Password(connection, answer) => self.hub.password(connection, answer, now),
+            Input::Key(connection, channel, answer) => {
+                self.hub.key(connection, &channel, answer, now);
+            }
             Input::Problem(text) => self.hub.problem(None, None, None, text),
             Input::Sleep(lock) => {
                 self.sleep = lock.map(|lock| (lock, Instant::now() + SLEEP_LIMIT));
@@ -384,14 +437,26 @@ impl Runtime {
                 Effect::LoadPassword { connection, network } => {
                     let _ = self.keyring.send(KeyringTask::Load(connection, network));
                 }
+                Effect::LoadKey { connection, network, channel } => {
+                    let task = KeyringTask::LoadKey { connection, network, channel };
+                    let _ = self.keyring.send(task);
+                }
+                Effect::StoreKey { network, channel, password } => {
+                    let owner = Owner::channel(&network, &channel);
+                    let _ = self.keyring.send(KeyringTask::Store(owner, password));
+                }
+                Effect::DeleteKeys { network } => {
+                    let _ = self.keyring.send(KeyringTask::DeleteChannels(network));
+                }
                 Effect::StorePassword { network, password } => {
-                    let _ = self.keyring.send(KeyringTask::Store(network, password));
+                    let owner = Owner::Login { network };
+                    let _ = self.keyring.send(KeyringTask::Store(owner, password));
                 }
                 Effect::DeletePassword { network } => {
-                    let _ = self.keyring.send(KeyringTask::Delete(network));
+                    let _ = self.keyring.send(KeyringTask::Delete(Owner::Login { network }));
                 }
-                Effect::MovePassword { from, to } => {
-                    let _ = self.keyring.send(KeyringTask::Move { from, to });
+                Effect::MovePassword { from, to, has_login } => {
+                    let _ = self.keyring.send(KeyringTask::Move { from, to, has_login });
                 }
                 Effect::StartAtLogin { is_on } => {
                     if self.uses_desktop {
@@ -620,5 +685,32 @@ async fn next_line(reader: &mut BufReader<OwnedReadHalf>) -> Option<Option<Strin
         }
         is_too_long = true;
         line.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_passwords_follow_the_name_of_a_network() {
+        let secrets = Secrets::in_memory();
+        let password = Password("secret".to_owned());
+        for owner in [
+            Owner::login("Old"),
+            Owner::channel("Old", "#Secret"),
+            Owner::channel("Other", "#secret"),
+        ] {
+            secrets.store(&owner, password.clone()).await.unwrap();
+        }
+        move_password(&secrets, "Old", "New", true).await.unwrap();
+        for (network, expected) in [("Old", None), ("New", Some(password))] {
+            for owner in [Owner::login(network), Owner::channel(network, "#secret")] {
+                assert_eq!(secrets.load(&owner).await, Ok(expected.clone()), "{owner:?}");
+            }
+        }
+        delete_channels(&secrets, "New").await.unwrap();
+        assert_eq!(secrets.channels("New").await, Ok(Vec::new()));
+        assert_eq!(secrets.channels("Other").await.unwrap().len(), 1);
     }
 }

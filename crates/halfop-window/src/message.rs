@@ -191,6 +191,7 @@ mod tests {
             seen: 0,
             mute: None,
             section: Section::Network,
+            outside: None,
         }
     }
 

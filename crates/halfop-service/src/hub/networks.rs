@@ -54,6 +54,7 @@ impl Hub {
             question: None,
             presence: Presence::default(),
             listing: None,
+            typed_keys: Vec::new(),
             people,
             writers: Vec::new(),
             room: 0,
@@ -151,10 +152,8 @@ impl Hub {
         let had_login = self.networks[index].settings.account.is_some();
         if is_renamed {
             self.rename(name, &new);
-            if had_login {
-                self.effects
-                    .push_back(Effect::MovePassword { from: name.to_owned(), to: new.clone() });
-            }
+            let (from, to) = (name.to_owned(), new.clone());
+            self.effects.push_back(Effect::MovePassword { from, to, has_login: had_login });
         }
         match password {
             _ if settings.account.is_none() => {
@@ -274,6 +273,7 @@ impl Hub {
         if had_login {
             self.effects.push_back(Effect::DeletePassword { network: name.to_owned() });
         }
+        self.effects.push_back(Effect::DeleteKeys { network: name.to_owned() });
         // Without a message, only lines such as those about people who join are left, and nobody can see them again.
         let is_empty = self.store.messages(name).is_ok_and(|count| count == 0);
         if (deletes_history || is_empty)

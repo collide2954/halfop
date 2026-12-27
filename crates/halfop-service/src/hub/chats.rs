@@ -3,11 +3,12 @@
 use std::io;
 use std::time::Duration;
 
-use halfop_irc::{Client, Moment, is_service};
-use halfop_link::{Chat, Delivery, Kind, Member, Mute, Notice, Section};
+use halfop_irc::{Client, Moment, is_service, refuses_join};
+use halfop_link::{Chat, Delivery, Kind, Member, Mute, Notice, Outside, Password, Section};
 use rusqlite::ErrorCode;
 
 use super::absence::Absence;
+use super::keys::WANTS_KEY;
 use super::speech::is_person;
 use super::{ANSWER_TIME, CLOCK_ERROR, Hub, MEMBERS_PAUSE, NetworkState, WindowId, Wish};
 use crate::command;
@@ -52,6 +53,7 @@ impl ChatState {
             last_time = time;
         }
         let channel = client.channel(&stored.name);
+        let is_wanted = client.wants(&stored.name);
         Ok(Self {
             id: stored.id,
             folded: client.support().fold(&stored.name),
@@ -65,6 +67,7 @@ impl ChatState {
                 seen: stored.seen,
                 mute: stored.mute,
                 section: stored.section,
+                outside: (stored.is_channel && !is_wanted).then_some(Outside::Left),
             },
             last_line: 0,
             last_time,
@@ -111,6 +114,7 @@ impl Hub {
         window: WindowId,
         index: usize,
         channel: &str,
+        password: Option<Password>,
         now: Moment,
     ) -> Result<(), String> {
         let network = &mut self.networks[index];
@@ -121,6 +125,10 @@ impl Hub {
         if channel.is_empty() || !support.is_valid_channel(&name) {
             return Err("The name of a channel cannot contain a space or a comma".to_owned());
         }
+        if password.as_ref().is_some_and(|Password(key)| key.contains([' ', ',', '\r', '\n', '\0']))
+        {
+            return Err("The password of a channel cannot contain a space or a comma".to_owned());
+        }
         let folded = support.fold(&name);
         let known = network.chats.iter().find(|chat| chat.folded == folded);
         let known = known.map(|chat| (chat.chat.name.clone(), chat.chat.is_joined));
@@ -129,6 +137,14 @@ impl Hub {
             self.answer(window, Notice::Open { network: network_name, chat });
             return Ok(());
         }
+        if let Some(password) = password {
+            self.use_key(index, &name, password);
+        }
+        // Halfop is on the way in, until the server says otherwise.
+        if self.chat_id(index, &name).is_some() {
+            self.change_chat(index, &name, |chat| chat.outside = None);
+        }
+        let network = &mut self.networks[index];
         network.client.join(&name, now);
         if network.client.is_online() {
             self.wish(window, network_name, name);
@@ -176,7 +192,7 @@ impl Hub {
     }
 
     /// Takes the wishes for a channel, and returns their windows.
-    fn take_wishes(&mut self, index: usize, channel: &str) -> Vec<WindowId> {
+    pub(super) fn take_wishes(&mut self, index: usize, channel: &str) -> Vec<WindowId> {
         let network = &self.networks[index];
         let support = network.client.support();
         let name = &network.settings.name;
@@ -227,6 +243,7 @@ impl Hub {
                 let network = state.settings.name.clone();
                 let chat = &mut state.chats[place].chat;
                 chat.is_joined = true;
+                chat.outside = None;
                 chat.topic.clear();
                 // The chat can have another spelling from before.
                 let chat = chat.clone();
@@ -240,13 +257,19 @@ impl Hub {
             }
             Err(error) => self.store_failed(&error),
         }
+        self.keep_key(index, channel);
         self.save_channels(index);
         self.send_waiting(index, now);
     }
 
     /// The user is no longer in a channel. A chat that the user closed does not return.
     pub(super) fn left(&mut self, index: usize, channel: &str, now: Moment) {
-        self.change_chat(index, channel, |chat| chat.is_joined = false);
+        // Halfop returns by itself into the channels of a lost connection.
+        let outside = self.networks[index].client.is_online().then_some(Outside::Left);
+        self.change_chat(index, channel, |chat| {
+            chat.is_joined = false;
+            chat.outside = outside;
+        });
         self.members_changed(index, channel, now);
         self.save_channels(index);
     }
@@ -262,17 +285,27 @@ impl Hub {
     }
 
     /// The server refused something in a chat.
-    pub(super) fn refused(&mut self, index: usize, code: u16, chat: &str, text: String) {
+    pub(super) fn refused(
+        &mut self,
+        index: usize,
+        code: u16,
+        chat: &str,
+        text: String,
+        now: Moment,
+    ) {
         // The texts of the server can have a nick, so the journal gets only the number.
         let name = self.networks[index].settings.name.clone();
         tracing::info!("{name}: the server refused an action with {code}");
+        if code == WANTS_KEY {
+            self.miss_key(index, chat, now);
+            return;
+        }
         self.take_wishes(index, chat);
         self.fail_channel(index, chat, &text);
-        if self.networks[index].client.wants(chat) && self.chat_id(index, chat).is_none() {
-            // Only a chat in the sidebar can be closed, and Halfop tries this channel at each start.
-            if let Err(error) = self.open_chat(index, chat) {
-                self.store_failed(&error);
-            }
+        self.keep_chat(index, chat);
+        if refuses_join(code) && self.networks[index].client.channel(chat).is_none() {
+            let outside = Some(Outside::Refused { reason: text.clone() });
+            self.change_chat(index, chat, |chat| chat.outside = outside);
         }
         if let Some(place) = self.place_of_refusal(index, chat) {
             self.problem(None, Some(&name), Some(&place), format!("{chat}: {text}"));
@@ -280,6 +313,16 @@ impl Hub {
         }
         self.problem(None, Some(&name), Some(chat), text);
         self.save_channels(index);
+    }
+
+    /// Shows a channel in the sidebar that Halfop tries at each start, because only a chat there can be closed.
+    pub(super) fn keep_chat(&mut self, index: usize, channel: &str) {
+        if self.networks[index].client.wants(channel)
+            && self.chat_id(index, channel).is_none()
+            && let Err(error) = self.open_chat(index, channel)
+        {
+            self.store_failed(&error);
+        }
     }
 
     pub(super) fn seen(&mut self, name: &str, chat: &str, line: i64) {

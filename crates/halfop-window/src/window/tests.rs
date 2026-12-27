@@ -15,6 +15,7 @@ mod deletion;
 mod list;
 mod messages;
 mod opening;
+mod passwords;
 mod peek;
 mod people;
 mod writing;
