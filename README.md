@@ -1,0 +1,58 @@
+# Halfop
+
+An IRC app for GNOME. A part without a window keeps your connections open from login to logout, so you miss nothing while
+the window is closed.
+
+![A channel in Halfop](crates/halfop-window/tests/look/chat-light.png)
+
+Halfop is at an early stage and has no release yet. This works today:
+
+- One or more networks, always over TLS unless you turn it off for a network
+- Login with a password, which stays in the keyring of GNOME
+- Channels and private messages, with the members, their roles and the topic
+- A local history of every message
+- A new connection after sleep or a lost network
+
+Search, notifications, spell check and image previews come next. Later versions get columns with several chats, proxies,
+bots and tools for operators.
+
+## Build
+
+`packaging` has the recipe for an RPM package for Fedora 45, regular or Silverblue. Podman builds it in a container:
+
+```sh
+podman build --tag halfop-build --file packaging/Containerfile packaging
+mkdir packages
+podman run --rm --init --cap-add SYS_ADMIN --security-opt label=disable \
+    --volume "$PWD:/source:ro" --volume "$PWD/packages:/out" halfop-build /source/packaging/build.sh /out
+```
+
+Regular Fedora installs it with `dnf`, and Silverblue with `rpm-ostree` and a restart:
+
+```sh
+sudo dnf install ./packages/halfop-2*.x86_64.rpm
+```
+
+```sh
+rpm-ostree install ./packages/halfop-2*.x86_64.rpm
+```
+
+## Tests
+
+Each push builds the package, installs it in a container of both systems, and uses it there with a real IRC server. The
+test types into the window, closes it, takes the server away, logs out and logs in again.
+
+A container cannot test a real login screen, a computer that goes to sleep, or a real graphics card.
+
+| Crate | Contents |
+|:--|:--|
+| `halfop-irc` | The protocol, without a network or a clock of its own |
+| `halfop-link` | The messages between the two programs |
+| `halfop-service` | The part without a window, with the connections and the history |
+| `halfop-window` | The window |
+
+`docs/design.md` has the rules for the look of the window, and tests enforce them.
+
+## License
+
+Halfop is free software under the GNU General Public License, version 3 or later.
