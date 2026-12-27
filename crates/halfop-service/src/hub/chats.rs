@@ -492,8 +492,10 @@ impl Hub {
         if !can_open && self.chat_id(index, chat).is_none() {
             return Ok(());
         }
-        let is_mention =
-            kind.is_text() && !line.is_own && mentions(support, &line.text, network.client.nick());
+        let is_mention = kind.is_text()
+            && !line.is_own
+            && (mentions(support, &line.text, network.client.nick())
+                || self.keywords.find(support, &network.settings.name, chat, &plain(&line.text)));
         // A bouncer sends what it kept without a word that it is old.
         let is_old = line.is_old
             || network.online.is_some_and(|online| {

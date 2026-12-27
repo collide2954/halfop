@@ -204,6 +204,15 @@ says that, and the user selects a chat. The search and the message field are not
 - A pencil in the list marks a chat with a draft. The open chat has none, because its field shows the text.
 - A folded network has the pencil of its hidden chats.
 
+## Settings
+
+- The settings are GNOME's own window for them. It has the same size with each page.
+- A page shows the few settings that people change most. The others are behind "Advanced", and the search finds them there.
+- A name says what the setting does when it is on. A second line stands below it only if the name leaves a question open.
+- A setting counts at once, so there is no button to save. A removed keyword can come back with "Undo".
+- With fewer nick colors, each pair of colors stays different without the red or the green cones of the eye. A test
+  measures it.
+
 ## Hints
 
 - A button with only an icon has a tooltip, with the shortcut if there is one.

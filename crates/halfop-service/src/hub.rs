@@ -13,6 +13,7 @@ use halfop_link::{
     VERSION,
 };
 
+use crate::mention::Keywords;
 use crate::notifications::{Change, Notifications, Subject};
 use crate::settings::SettingsFile;
 use crate::store::{EncryptionRule, Store, is_damage};
@@ -219,6 +220,9 @@ pub struct Hub {
     reports: Vec<Notice>,
     last_connection: u64,
     notifications: Notifications,
+    keywords: Keywords,
+    /// The setting that systemd got last.
+    starts_at_login: bool,
     effects: VecDeque<Effect>,
     /// The time of the last input.
     now: Moment,
@@ -236,6 +240,8 @@ impl Hub {
             windows: Vec::new(),
             crashes: 0,
             notifications: Notifications::new(file.preferences().notifications.clone()),
+            keywords: Keywords::new(&file.preferences().notifications.keywords),
+            starts_at_login: file.preferences().connections.start_at_login,
             file,
             watches: Vec::new(),
             wishes: Vec::new(),
@@ -579,7 +585,7 @@ impl Hub {
     fn quit(&mut self, now: Moment) {
         for network in &mut self.networks {
             if network.client.is_online() {
-                network.client.quit(None);
+                network.client.quit(self.file.preferences().privacy.quit_text.as_deref());
             }
         }
         for index in 0..self.networks.len() {

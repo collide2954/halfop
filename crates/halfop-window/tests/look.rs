@@ -22,8 +22,9 @@ use std::time::{Duration, Instant};
 
 use crate::systemd::Systemd;
 use halfop_link::{
-    Cause, Chat, Delivery, Hit, Kind, Line, Member, Mistake, Mute, Network, NetworkSettings,
-    Notice, Password, Preferences, Request, Section, State, VERSION, decode, encode,
+    Cause, Chat, Delivery, Hit, Keyword, Kind, Line, Member, Mistake, Mute, Network,
+    NetworkSettings, Notice, Password, Preferences, Request, Section, State, VERSION, decode,
+    encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -380,6 +381,7 @@ struct Scene {
     /// The window chooses its size.
     has_own_size: bool,
     has_animations: bool,
+    preferences: Preferences,
     /// What is wrong in the settings file.
     mistake: Option<Mistake>,
     /// The networks that the repaired file adds.
@@ -593,6 +595,7 @@ fn scenes() -> Vec<Scene> {
         has_24_hours: true,
         has_own_size: false,
         has_animations: false,
+        preferences: Preferences::default(),
         mistake: None,
         repaired: Vec::new(),
         report: None,
@@ -611,6 +614,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(people_scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
+    scenes.extend(settings_scenes(&full));
     scenes.extend(crash_scenes(&full));
     scenes.extend(closing_scenes(&full));
     scenes.extend(search_scenes(&full));
@@ -697,6 +701,77 @@ fn crash_scenes(full: &Scene) -> Vec<Scene> {
             ..crashed.clone()
         },
         crashed,
+    ]
+}
+
+/// The pages of the settings, and what the settings change in a chat.
+fn settings_scenes(full: &Scene) -> Vec<Scene> {
+    const OPEN: &[&str] = &["key", "ctrl+comma"];
+    /// The display of the test has no compositor, so the window has its border inside. The settings need all of 360 pixels.
+    const WIDER: [Look; 6] = {
+        let mut looks = LOOKS;
+        looks[5].size.0 += 10;
+        looks
+    };
+    let mut preferences = Preferences::default();
+    let keyword = |text: &str| Keyword { text: text.to_owned(), ..Keyword::default() };
+    let libera = Some("Libera.Chat".to_owned());
+    preferences.notifications.keywords = vec![
+        keyword("silverblue"),
+        Keyword { is_pattern: true, network: libera.clone(), ..keyword("bz#[0-9]+") },
+        Keyword { network: libera, channel: Some("#fedora".to_owned()), ..keyword("mesa") },
+    ];
+    let settings = Scene { preferences, ..full.clone() };
+    let mut other = Preferences::default();
+    other.messages.monospace = true;
+    other.messages.few_colors = true;
+    vec![
+        Scene { name: "settings", looks: &WIDER, steps: &[OPEN, &AWAY], ..settings.clone() },
+        Scene {
+            name: "settings-advanced",
+            looks: BOTH,
+            steps: &[OPEN, &["key", "alt+a"], &AWAY],
+            ..settings.clone()
+        },
+        Scene {
+            name: "settings-notifications",
+            looks: &WIDER,
+            steps: &[OPEN, &["key", "alt+o"], &AWAY],
+            ..settings.clone()
+        },
+        Scene {
+            name: "settings-privacy",
+            looks: BOTH,
+            steps: &[OPEN, &["key", "alt+p"], &AWAY],
+            ..settings.clone()
+        },
+        Scene {
+            name: "settings-networks",
+            looks: &WIDER,
+            steps: &[OPEN, &["key", "alt+w"], &AWAY],
+            ..settings.clone()
+        },
+        Scene {
+            name: "settings-search",
+            looks: BOTH,
+            steps: &[OPEN, &["type", "when"], &AWAY],
+            rest: Duration::from_secs(1),
+            ..settings.clone()
+        },
+        Scene {
+            name: "keyword",
+            looks: BOTH,
+            steps: &[
+                OPEN,
+                &["key", "alt+o"],
+                &["key", "alt+d"],
+                &["type", "[0-9"],
+                &["key", "Tab", "space"],
+                &AWAY,
+            ],
+            ..settings.clone()
+        },
+        Scene { name: "code-font", looks: &LOOKS, preferences: other, ..full.clone() },
     ]
 }
 
@@ -1656,7 +1731,7 @@ fn greet(scene: &Scene) -> Vec<Notice> {
         .map(|(title, text)| Notice::Report { title: title.to_owned(), text: text.to_owned() });
     let mistake = Notice::SettingsFile { mistake: scene.mistake.clone() };
     let networks = Notice::Networks { networks: scene.networks.clone() };
-    let preferences = Notice::Preferences { preferences: Preferences::default() };
+    let preferences = Notice::Preferences { preferences: scene.preferences.clone() };
     [hello, mistake, preferences, networks].into_iter().chain(report).collect()
 }
 

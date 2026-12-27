@@ -36,6 +36,7 @@ mod search;
 mod search_page;
 mod selection;
 mod sending;
+mod settings;
 mod setup;
 mod sidebar;
 mod status;
@@ -94,6 +95,7 @@ fn main() -> glib::ExitCode {
             ("win.members", "F9"),
             ("win.jump", "<Control>k"),
             ("win.search", "<Control>f"),
+            ("win.settings", "<Control>comma"),
         ] {
             app.set_accels_for_action(action, &[keys]);
         }

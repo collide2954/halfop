@@ -6,8 +6,8 @@ mod world;
 use std::fs;
 
 use halfop_link::{
-    Cause, Kind, Line, Network, NetworkSettings, Notice, Password, Preferences, Request, State,
-    VERSION, WhenClosed, WindowSettings,
+    Cause, Keyword, Kind, Line, Network, NetworkSettings, Notice, Password, Preferences, Request,
+    State, VERSION, WhenClosed, WindowSettings,
 };
 use halfop_service::hub::Effect;
 use world::{WINDOW, World, network};
@@ -650,4 +650,58 @@ fn an_answer_of_the_user_is_kept_unless_the_file_has_a_mistake() {
     let is_problem = |notice: &&Notice| matches!(notice, Notice::Problem { .. });
     assert!(world.notices().iter().any(is_problem));
     assert_eq!(last(&mut world), Some(quits));
+}
+
+fn keyword(text: &str) -> Keyword {
+    Keyword { text: text.to_owned(), ..Keyword::default() }
+}
+
+fn prefer(world: &mut World, change: impl FnOnce(&mut Preferences)) {
+    let mut preferences = Preferences::default();
+    change(&mut preferences);
+    world.request(Request::ChangePreferences { preferences });
+}
+
+#[test]
+fn a_keyword_counts_as_a_mention() {
+    let mut world = World::online();
+    prefer(&mut world, |preferences| {
+        let here = Keyword { network: Some(name()), ..keyword("mesa") };
+        preferences.notifications.keywords = vec![keyword("bz#[0-9]+"), here];
+    });
+    world.receive(":ben!b@test PRIVMSG #rust :bz#1 is not a word");
+    assert_eq!(world.chat("#rust").mentions, 0);
+    world.receive(":ben!b@test PRIVMSG #rust :the new \u{2}Mesa\u{2} is out");
+    assert_eq!(world.chat("#rust").mentions, 1);
+    let settings = NetworkSettings { name: "Chat".to_owned(), ..network() };
+    world.request(change(settings, None));
+    assert!(file(&world).contains(r#"network = "Chat""#), "{}", file(&world));
+    world.receive(":ben!b@test PRIVMSG #rust :mesa again");
+    assert_eq!(world.chat("#rust").mentions, 2, "the keyword follows its network");
+}
+
+#[test]
+fn a_pattern_with_a_mistake_stops_at_the_file() {
+    let mut world = World::online();
+    let wrong = Keyword { is_pattern: true, ..keyword("[0-9") };
+    prefer(&mut world, |preferences| preferences.notifications.keywords = vec![wrong]);
+    assert!(world.problems()[0].contains("pattern"), "{:?}", world.problems());
+    assert!(!file(&world).contains("[0-9"));
+}
+
+#[test]
+fn the_user_decides_about_the_login_and_the_last_message() {
+    let mut world = World::online();
+    prefer(&mut world, |preferences| {
+        preferences.connections.start_at_login = false;
+        preferences.privacy.quit_text = Some("off to lunch".to_owned());
+    });
+    assert!(world.effects.contains(&Effect::StartAtLogin { is_on: false }));
+    world.effects.clear();
+    prefer(&mut world, |preferences| {
+        preferences.privacy.quit_text = Some("off to lunch".to_owned());
+    });
+    assert_eq!(world.effects[0], Effect::StartAtLogin { is_on: true });
+    world.request(Request::Quit);
+    assert_eq!(world.sent().last().unwrap(), "QUIT :off to lunch");
 }

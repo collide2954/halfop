@@ -32,6 +32,7 @@ use crate::people::People;
 use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Goal, Plan};
+use crate::settings::Settings;
 use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
 use crate::status::{self, Action, Problem, StatusBanner, StatusPage};
@@ -83,6 +84,7 @@ pub struct Window {
     /// The form for the first network.
     setup: Setup,
     networks: Networks,
+    settings: Settings,
     mistake: Details,
     background: Cell<Background>,
     /// When the user replaced the background part. It is away for a moment.
@@ -182,8 +184,7 @@ impl Window {
     }
 
     fn build(app: &adw::Application, link: Link, memory: Memory, weak: &Weak<Self>) -> Self {
-        let sidebar = Self::sidebar(weak);
-        let layout = lists::Layout::default();
+        let (sidebar, layout) = (Self::sidebar(weak), lists::Layout::default());
         let conversation = Self::conversation(&layout, weak, Pane::Chat);
         let clock = Clock { zone: glib::TimeZone::local(), has_24_hours: true };
         let search = Self::search(&layout, clock.clone(), &link, weak);
@@ -193,7 +194,6 @@ impl Window {
         let sender = link.clone();
         let setup = Setup::new(Vec::new(), move |request| sender.send(request));
         setup.explain();
-
         let press = |weak: &Weak<Self>| {
             let weak = weak.clone();
             move |action| {
@@ -264,6 +264,7 @@ impl Window {
             members,
             setup,
             networks,
+            settings: Window::settings(weak),
             background: Cell::default(),
             restart: Cell::default(),
             last: RefCell::default(),
@@ -724,6 +725,7 @@ impl Window {
                     Some(Change::Found { number, hits, next }) => {
                         self.search.add(number, hits, next);
                     }
+                    Some(Change::Preferences) => self.show_preferences(),
                     Some(Change::SettingsFile) => {
                         self.follow_mistake();
                         self.show_sidebar();
@@ -803,7 +805,7 @@ impl Window {
     }
 
     fn show_problem(&self, text: &str) {
-        if self.networks.show_problem(text) {
+        if self.networks.show_problem(text) || self.settings.show_problem(text) {
             return;
         }
         if self.setup.is_waiting() {
@@ -1565,6 +1567,7 @@ fn menu_bar() -> adw::HeaderBar {
     end.append(Some(&gettext("_Quit and Disconnect")), Some("app.quit"));
     menu.append_section(None, &end);
     let help = gio::Menu::new();
+    help.append(Some(&gettext("_Settings")), Some("win.settings"));
     help.append(Some(&gettext("_About Halfop")), Some("win.about"));
     menu.append_section(None, &help);
     let button = gtk::MenuButton::builder()
@@ -1626,6 +1629,7 @@ mod list;
 mod opening;
 mod peek;
 mod people;
+mod preferences;
 #[cfg(test)]
 mod tests;
 mod writers;

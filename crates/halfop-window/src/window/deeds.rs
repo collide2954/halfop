@@ -22,7 +22,10 @@ impl Window {
         let (Some(place), Some(line)) = (self.place_in(pane), lines.first()) else { return };
         match deed {
             Deed::Copy => {
-                let text = message::to_text(lines, &self.clock.borrow());
+                let model = self.model.borrow();
+                let format = model.preferences.as_ref().map(|all| all.messages.copy);
+                let text =
+                    message::to_text(lines, &self.clock.borrow(), format.unwrap_or_default());
                 self.frame.clipboard().set_text(&text);
             }
             // The conversation knows which link it is.

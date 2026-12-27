@@ -1,0 +1,399 @@
+//! The settings window. The background part has the settings file, so a change goes there and comes back.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use halfop_link::{CopyFormat, Network, Preferences, Request, WhenClosed};
+
+use crate::form;
+
+mod keywords;
+
+use keywords::Keywords;
+
+/// The way to a setting. It serves for reading and for writing.
+type Way<T> = fn(&mut Preferences) -> &mut T;
+/// Shows the value of a row.
+type Show = Box<dyn Fn(&mut Preferences)>;
+
+/// What the settings window needs from the other parts of the window.
+pub struct Handlers {
+    /// Passes a request to the background part.
+    pub send: Box<dyn Fn(Request)>,
+    pub add_network: Box<dyn Fn()>,
+    /// Opens the form of a network.
+    pub edit: Box<dyn Fn(&str)>,
+}
+
+/// The rows of the open window, which show the settings and change them.
+struct Rows {
+    current: RefCell<Preferences>,
+    shows: RefCell<Vec<Show>>,
+    /// The groups with rows that few people need.
+    advanced: RefCell<Vec<adw::PreferencesGroup>>,
+    /// The rows change because of new settings, and not because of the user.
+    is_showing: Cell<bool>,
+    handlers: Rc<Handlers>,
+}
+
+struct Open {
+    dialog: adw::PreferencesDialog,
+    rows: Rc<Rows>,
+    networks: NetworkRows,
+    keywords: Rc<Keywords>,
+}
+
+pub struct Settings {
+    handlers: Rc<Handlers>,
+    open: Rc<RefCell<Option<Open>>>,
+}
+
+impl Settings {
+    pub fn new(handlers: Handlers) -> Self {
+        Self { handlers: Rc::new(handlers), open: Rc::default() }
+    }
+
+    /// Opens the settings above a window.
+    pub fn open(
+        &self,
+        parent: &impl IsA<gtk::Widget>,
+        preferences: &Preferences,
+        networks: &[Network],
+    ) {
+        if self.open.borrow().is_some() {
+            return;
+        }
+        let rows = Rc::new(Rows {
+            current: RefCell::default(),
+            shows: RefCell::default(),
+            advanced: RefCell::default(),
+            is_showing: Cell::default(),
+            handlers: Rc::clone(&self.handlers),
+        });
+        let dialog = adw::PreferencesDialog::builder()
+            .title(gettext("Settings"))
+            .search_enabled(true)
+            // The names of all pages fit beside each other, and the window has the same height with each page.
+            .content_width(780)
+            .content_height(560)
+            .build();
+        let keywords = Keywords::new(&dialog, &rows);
+        let network_rows = NetworkRows::new(&rows.handlers);
+        dialog.add(&messages(&rows));
+        dialog.add(&notifications(&rows, &keywords.group));
+        dialog.add(&privacy(&rows));
+        dialog.add(&connections(&rows, &network_rows.group));
+        // The search of the library knows only the groups that are visible when their page comes into the dialog.
+        for group in rows.advanced.take() {
+            group.set_visible(false);
+        }
+        let open = Rc::clone(&self.open);
+        dialog.connect_closed(move |_| drop(open.take()));
+        dialog.present(Some(parent));
+        self.open.replace(Some(Open { dialog, rows, networks: network_rows, keywords }));
+        self.show(preferences);
+        self.show_networks(networks);
+    }
+
+    /// Shows the settings of the background part, which can be others than those that the user chose.
+    pub fn show(&self, preferences: &Preferences) {
+        let open = self.open.borrow();
+        let Some(open) = &*open else { return };
+        open.rows.show(preferences);
+        open.keywords.show(&preferences.notifications.keywords);
+    }
+
+    pub fn show_networks(&self, networks: &[Network]) {
+        if let Some(open) = &*self.open.borrow() {
+            open.networks.show(networks);
+            open.keywords.set_networks(networks);
+        }
+    }
+
+    /// Shows a problem with a change. Without an open settings window, the result is false.
+    pub fn show_problem(&self, text: &str) -> bool {
+        let open = self.open.borrow();
+        if let Some(open) = &*open {
+            open.dialog.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        }
+        open.is_some()
+    }
+}
+
+impl Rows {
+    fn show(&self, preferences: &Preferences) {
+        self.current.replace(preferences.clone());
+        self.is_showing.set(true);
+        for show in &*self.shows.borrow() {
+            show(&mut preferences.clone());
+        }
+        self.is_showing.set(false);
+    }
+
+    /// Changes the settings as the user wants it.
+    fn change(&self, change: impl FnOnce(&mut Preferences)) {
+        if self.is_showing.get() {
+            return;
+        }
+        let mut preferences = self.current.borrow().clone();
+        change(&mut preferences);
+        if *self.current.borrow() != preferences {
+            self.current.replace(preferences.clone());
+            (self.handlers.send)(Request::ChangePreferences { preferences });
+        }
+    }
+
+    fn follow(&self, show: impl Fn(&mut Preferences) + 'static) {
+        self.shows.borrow_mut().push(Box::new(show));
+    }
+
+    fn switch(self: &Rc<Self>, title: &str, subtitle: &str, way: Way<bool>) -> adw::SwitchRow {
+        let row = form::switch(title);
+        row.set_subtitle(subtitle);
+        let weak = Rc::downgrade(self);
+        row.connect_active_notify(move |row| {
+            if let Some(rows) = weak.upgrade() {
+                rows.change(|preferences| *way(preferences) = row.is_active());
+            }
+        });
+        let shown = row.clone();
+        self.follow(move |preferences| shown.set_active(*way(preferences)));
+        row
+    }
+
+    /// A row with a few values, of which one is selected.
+    fn choice<T: Copy + PartialEq + 'static>(
+        self: &Rc<Self>,
+        title: &str,
+        values: Vec<(T, String)>,
+        way: Way<T>,
+    ) -> adw::ComboRow {
+        let names: Vec<_> = values.iter().map(|(_, name)| name.as_str()).collect();
+        let row = adw::ComboRow::builder()
+            .title(title)
+            .use_underline(true)
+            .model(&gtk::StringList::new(&names))
+            .build();
+        let values: Rc<[T]> = values.into_iter().map(|(value, _)| value).collect();
+        let (weak, known) = (Rc::downgrade(self), Rc::clone(&values));
+        row.connect_selected_notify(move |row| {
+            let value = known.get(row.selected() as usize).copied();
+            if let (Some(rows), Some(value)) = (weak.upgrade(), value) {
+                rows.change(|preferences| *way(preferences) = value);
+            }
+        });
+        let shown = row.clone();
+        self.follow(move |preferences| {
+            let place = values.iter().position(|value| value == way(preferences));
+            shown.set_selected(place.and_then(|place| u32::try_from(place).ok()).unwrap_or(0));
+        });
+        row
+    }
+
+    /// A row with a text that can be empty. The user confirms a change with Enter or with its button.
+    fn text(self: &Rc<Self>, title: &str, way: Way<Option<String>>) -> adw::EntryRow {
+        let row = form::entry(title);
+        row.set_show_apply_button(true);
+        let weak = Rc::downgrade(self);
+        row.connect_apply(move |row| {
+            if let Some(rows) = weak.upgrade() {
+                let text = Some(form::text(row)).filter(|text| !text.is_empty());
+                rows.change(|preferences| *way(preferences) = text);
+            }
+        });
+        let shown = row.clone();
+        self.follow(move |preferences| {
+            let text = way(preferences).clone().unwrap_or_default();
+            // The user can write in this row while another setting changes.
+            if !shown.has_focus() && shown.text() != text {
+                shown.set_text(&text);
+            }
+        });
+        row
+    }
+}
+
+fn page(title: &str, icon: &str) -> adw::PreferencesPage {
+    adw::PreferencesPage::builder().title(title).use_underline(true).icon_name(icon).build()
+}
+
+fn group(title: &str, rows: &[&gtk::Widget]) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title(title).build();
+    for row in rows {
+        group.add(*row);
+    }
+    group
+}
+
+/// Adds rows that few people need. They stay hidden until the user opens them, or finds one of them with the search.
+fn add_advanced(settings: &Rows, page: &adw::PreferencesPage, rows: &[&gtk::Widget]) {
+    let more = adw::ButtonRow::builder()
+        .title(gettext("_Advanced"))
+        .use_underline(true)
+        .end_icon_name("pan-down-symbolic")
+        .build();
+    let button = group("", &[more.upcast_ref()]);
+    page.add(&button);
+    let hidden = group(&gettext("Advanced"), rows);
+    page.add(&hidden);
+    settings.advanced.borrow_mut().push(hidden.clone());
+    let (group, all) = (hidden, rows.iter().map(|row| (*row).clone()).collect::<Vec<_>>());
+    let open = Rc::new(move || {
+        button.set_visible(false);
+        group.set_visible(true);
+        for row in &all {
+            row.set_can_focus(true);
+        }
+    });
+    for row in rows {
+        // The library makes a found row ready for the focus, which tells that the user wants to see it.
+        row.set_can_focus(false);
+        let open = Rc::clone(&open);
+        row.connect_can_focus_notify(move |row| {
+            if row.can_focus() {
+                open();
+            }
+        });
+    }
+    more.connect_activated(move |_| open());
+}
+
+fn messages(rows: &Rc<Rows>) -> adw::PreferencesPage {
+    let page = page(&gettext("_Messages"), "chat-message-new-symbolic");
+    let monospace = rows.switch(
+        &gettext("Mo_nospace font"),
+        &gettext("Code and pictures made of letters keep their columns"),
+        |preferences| &mut preferences.messages.monospace,
+    );
+    let few_colors = rows.switch(
+        &gettext("_Fewer nick colors"),
+        &gettext("12 colors that stay different for people who see red or green poorly"),
+        |preferences| &mut preferences.messages.few_colors,
+    );
+    page.add(&group("", &[monospace.upcast_ref(), few_colors.upcast_ref()]));
+    let copy = rows.choice(
+        &gettext("_Copy of several messages"),
+        vec![
+            (CopyFormat::TimeNickAndText, gettext("Time, Nick and Text")),
+            (CopyFormat::NickAndText, gettext("Nick and Text")),
+            (CopyFormat::Text, gettext("Text Only")),
+        ],
+        |preferences| &mut preferences.messages.copy,
+    );
+    let emoji = rows.switch(
+        &gettext("_Emoji for typed signs"),
+        &gettext("Shows signs such as :) as a picture"),
+        |preferences| &mut preferences.messages.emoji,
+    );
+    add_advanced(rows, &page, &[copy.upcast_ref(), emoji.upcast_ref()]);
+    page
+}
+
+fn notifications(rows: &Rc<Rows>, keywords: &adw::PreferencesGroup) -> adw::PreferencesPage {
+    let page = page(&gettext("N_otifications"), "preferences-system-notifications-symbolic");
+    let text = rows.switch(
+        &gettext("Show the message _text"),
+        &gettext("Without it, a notification has only the person and the channel"),
+        |preferences| &mut preferences.notifications.show_text,
+    );
+    let sound =
+        rows.switch(&gettext("_Sound"), "", |preferences| &mut preferences.notifications.sound);
+    page.add(&group("", &[text.upcast_ref(), sound.upcast_ref()]));
+    page.add(keywords);
+    page
+}
+
+fn privacy(rows: &Rc<Rows>) -> adw::PreferencesPage {
+    let page = page(&gettext("_Privacy"), "preferences-system-privacy-symbolic");
+    let typing = rows.switch(
+        &gettext("Show others when I _type"),
+        &gettext("Only some networks pass it on"),
+        |preferences| &mut preferences.privacy.send_typing,
+    );
+    page.add(&group("", &[typing.upcast_ref()]));
+    let quit = rows.text(&gettext("Message when I _leave a network"), |preferences| {
+        &mut preferences.privacy.quit_text
+    });
+    add_advanced(rows, &page, &[quit.upcast_ref()]);
+    page
+}
+
+fn connections(rows: &Rc<Rows>, networks: &adw::PreferencesGroup) -> adw::PreferencesPage {
+    let page = page(&gettext("Net_works"), "network-server-symbolic");
+    page.add(networks);
+    let closed = rows.choice(
+        &gettext("When the window _closes"),
+        vec![
+            (None, gettext("Ask")),
+            (Some(WhenClosed::StayConnected), gettext("Stay Connected")),
+            (Some(WhenClosed::Quit), gettext("Quit")),
+        ],
+        |preferences| &mut preferences.window.when_closed,
+    );
+    let login = rows.switch(
+        &gettext("_Start when I log in"),
+        &gettext("Halfop connects without a window"),
+        |preferences| &mut preferences.connections.start_at_login,
+    );
+    page.add(&group(&gettext("Background"), &[closed.upcast_ref(), login.upcast_ref()]));
+    page
+}
+
+/// The networks with their nicks. Each row opens the form of its network.
+struct NetworkRows {
+    group: adw::PreferencesGroup,
+    rows: RefCell<Vec<adw::ActionRow>>,
+    add: adw::ButtonRow,
+    handlers: Rc<Handlers>,
+}
+
+impl NetworkRows {
+    fn new(handlers: &Rc<Handlers>) -> Self {
+        let add = adw::ButtonRow::builder()
+            .title(gettext("A_dd a Network…"))
+            .use_underline(true)
+            .start_icon_name("list-add-symbolic")
+            .build();
+        let known = Rc::clone(handlers);
+        add.connect_activated(move |_| (known.add_network)());
+        let group = group("", &[add.upcast_ref()]);
+        Self { group, rows: RefCell::default(), add, handlers: Rc::clone(handlers) }
+    }
+
+    fn show(&self, networks: &[Network]) {
+        let is_same = {
+            let rows = self.rows.borrow();
+            rows.len() == networks.len()
+                && rows.iter().zip(networks).all(|(row, network)| {
+                    row.title() == network.name && row.subtitle().as_deref() == Some(&network.nick)
+                })
+        };
+        // A row that comes again would lose the focus.
+        if is_same {
+            return;
+        }
+        for row in self.rows.take() {
+            self.group.remove(&row);
+        }
+        self.group.remove(&self.add);
+        for network in networks {
+            let row = adw::ActionRow::builder()
+                .title(&network.name)
+                .subtitle(&network.nick)
+                .use_markup(false)
+                .activatable(true)
+                .build();
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let (handlers, name) = (Rc::clone(&self.handlers), network.name.clone());
+            row.connect_activated(move |_| (handlers.edit)(&name));
+            self.group.add(&row);
+            self.rows.borrow_mut().push(row);
+        }
+        self.group.add(&self.add);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -3,7 +3,7 @@
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::gio;
-use halfop_link::{Chat, Delivery, Kind, Line};
+use halfop_link::{Chat, CopyFormat, Delivery, Kind, Line};
 
 use crate::rows::Clock;
 use crate::text;
@@ -118,22 +118,26 @@ pub fn menu(deeds: &[Deed], nick: &str) -> gio::Menu {
 }
 
 /// The text for the clipboard. One message gives only its text, and several give a line for each of them.
-pub fn to_text(lines: &[Line], clock: &Clock) -> String {
+pub fn to_text(lines: &[Line], clock: &Clock, format: CopyFormat) -> String {
     let visible = |line: &Line| text::copy(&line.text, 0, usize::MAX);
-    if let [line] = lines {
-        return visible(line);
+    if lines.len() == 1 || format == CopyFormat::Text {
+        return lines.iter().map(visible).collect::<Vec<_>>().join("\n");
     }
     let day = |line: &Line| clock.day_and_minute(line.time).0;
     let is_one_day = lines.windows(2).all(|pair| day(&pair[0]) == day(&pair[1]));
     let row = |line: &Line| {
-        let time = if is_one_day { clock.minute(line.time) } else { clock.dated(line.time) };
+        let time = match format {
+            CopyFormat::TimeNickAndText if is_one_day => clock.minute(line.time) + " ",
+            CopyFormat::TimeNickAndText => clock.dated(line.time) + " ",
+            _ => String::new(),
+        };
         // Programs for IRC write their logs in this way.
         let nick = if line.kind == Kind::Action {
             format!("* {}", line.nick)
         } else {
             format!("<{}>", line.nick)
         };
-        format!("{time} {nick} {}", visible(line))
+        format!("{time}{nick} {}", visible(line))
     };
     lines.iter().map(row).collect::<Vec<_>>().join("\n")
 }
@@ -228,13 +232,17 @@ mod tests {
     #[test]
     fn several_messages_have_their_times_and_nicks() {
         let clock = Clock { zone: glib::TimeZone::utc(), has_24_hours: true };
+        let full = CopyFormat::TimeNickAndText;
         let one = line("ben", Kind::Message, "see \u{2}https://a.test/b/\u{2}");
-        assert_eq!(to_text(std::slice::from_ref(&one), &clock), "see https://a.test/b/");
+        assert_eq!(to_text(std::slice::from_ref(&one), &clock, full), "see https://a.test/b/");
         let waves = line("ada", Kind::Action, "waves");
-        let text = to_text(&[one.clone(), waves.clone()], &clock);
+        let text = to_text(&[one.clone(), waves.clone()], &clock, full);
         assert_eq!(text, "20:14 <ben> see https://a.test/b/\n20:14 * ada waves");
+        let short = |format| to_text(&[one.clone(), waves.clone()], &clock, format);
+        assert_eq!(short(CopyFormat::NickAndText), "<ben> see https://a.test/b/\n* ada waves");
+        assert_eq!(short(CopyFormat::Text), "see https://a.test/b/\nwaves");
         let later = Line { time: START + DAY, ..waves };
-        let text = to_text(&[one, later], &clock);
+        let text = to_text(&[one, later], &clock, full);
         let ends: Vec<_> = text.lines().map(|line| line.split_once(' ').unwrap().1).collect();
         assert_eq!(ends, ["20:14 <ben> see https://a.test/b/", "20:14 * ada waves"]);
         assert_ne!(text.lines().next(), text.lines().nth(1));

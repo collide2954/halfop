@@ -249,7 +249,7 @@ fn others_hear_only_of_text_from_the_user() {
     };
     stage.write("a");
     assert_eq!(heard(), [true; 0], "the user does not want it");
-    let privacy = PrivacySettings { send_typing: true };
+    let privacy = PrivacySettings { send_typing: true, ..PrivacySettings::default() };
     let preferences = Preferences { privacy, ..Preferences::default() };
     stage.tell(Notice::Preferences { preferences });
     stage.write("b");

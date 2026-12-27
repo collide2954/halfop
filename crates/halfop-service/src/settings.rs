@@ -10,8 +10,8 @@ use std::time::SystemTime;
 use std::{fs, mem};
 
 use halfop_link::{
-    Mistake, NetworkSettings, NotificationSettings, Preferences, PrivacySettings, WindowSettings,
-    is_nick,
+    ConnectionSettings, MessageSettings, Mistake, NetworkSettings, NotificationSettings,
+    Preferences, PrivacySettings, WindowSettings, is_nick,
 };
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Table, TableLike};
@@ -47,9 +47,13 @@ struct Content {
     #[serde(default)]
     window: WindowSettings,
     #[serde(default)]
+    messages: MessageSettings,
+    #[serde(default)]
     notifications: NotificationSettings,
     #[serde(default)]
     privacy: PrivacySettings,
+    #[serde(default)]
+    connections: ConnectionSettings,
 }
 
 impl SettingsFile {
@@ -119,9 +123,10 @@ impl SettingsFile {
 
     fn take(&mut self, good: Good) {
         self.document = good.document;
-        let Content { network, window, notifications, privacy } = good.content;
+        let Content { network, window, messages, notifications, privacy, connections } =
+            good.content;
         self.networks = network;
-        self.preferences = Preferences { window, notifications, privacy };
+        self.preferences = Preferences { window, messages, notifications, privacy, connections };
     }
 
     fn save_copy(&self) {
@@ -289,6 +294,15 @@ fn parse(text: &str) -> Result<Good, Wrong> {
             return Err((place, problem));
         }
     }
+    for (index, keyword) in content.notifications.keywords.iter().enumerate() {
+        if let Err(problem) = keyword.compile() {
+            let place = document
+                .get("notifications")
+                .and_then(|part| part.get("keywords")?.get(index))
+                .and_then(Item::span);
+            return Err((place, problem));
+        }
+    }
     let document = text
         .parse()
         .map_err(|error: toml_edit::TomlError| (error.span(), first_line(error.message())))?;
@@ -370,7 +384,8 @@ mod tests {
     fn notifications_have_defaults_and_stay_after_a_change() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.toml");
-        let notifications = |show_text| NotificationSettings { show_text, sound: false };
+        let notifications =
+            |show_text| NotificationSettings { show_text, ..NotificationSettings::default() };
         assert_eq!(open(&folder).preferences().notifications, notifications(true));
         fs::write(&path, "[notifications]\nshow-text = false # at work\n").unwrap();
         open(&folder).set_network(network("Test")).unwrap();
@@ -378,6 +393,19 @@ mod tests {
         assert_eq!(file.preferences().notifications, notifications(false));
         assert_eq!(file.networks(), [network("Test")]);
         assert!(fs::read_to_string(&path).unwrap().contains("# at work"));
+    }
+
+    #[test]
+    fn the_example_of_the_manual_is_right() {
+        let manual = include_str!("../../../docs/settings.md");
+        let example = manual.split("```toml\n").nth(1).unwrap().split("```").next().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("settings.toml"), example).unwrap();
+        let file = open(&folder);
+        assert_eq!(file.mistake(), None);
+        let preferences = file.preferences();
+        assert!(preferences.messages.monospace && !preferences.connections.start_at_login);
+        assert_eq!(preferences.notifications.keywords.len(), 2);
     }
 
     #[test]

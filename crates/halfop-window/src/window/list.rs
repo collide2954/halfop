@@ -33,6 +33,7 @@ impl Window {
 
     pub(super) fn show_chats(&self) {
         self.with_list(|content| self.sidebar.show(content));
+        self.settings.show_networks(&self.model.borrow().networks);
     }
 
     /// The chats that the user sees in the list, from top to bottom.

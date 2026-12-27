@@ -46,6 +46,7 @@ impl Window {
             let people = &window.header.people;
             people.set_active(!people.is_active());
         });
+        action("settings", Self::open_settings);
         action("close", |window| window.frame.close());
         action("about", |window| about::show(&window.frame));
     }

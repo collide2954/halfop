@@ -122,6 +122,8 @@ pub enum Change {
         network: String,
         person: Box<Person>,
     },
+    /// The settings that belong to no network.
+    Preferences,
     /// The settings file has a mistake, or is right again.
     SettingsFile,
     /// The answer to a search.
@@ -360,7 +362,7 @@ impl Model {
             }
             Notice::Preferences { preferences } => {
                 self.preferences = Some(preferences);
-                None
+                Some(Change::Preferences)
             }
             Notice::Networks { networks } => {
                 self.networks = networks;

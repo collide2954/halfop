@@ -9,11 +9,12 @@ pub mod length;
 use std::fmt::{self, Debug, Formatter};
 use std::path::PathBuf;
 
+use regex::{Regex, RegexBuilder};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -437,8 +438,10 @@ const fn yes() -> bool {
 #[serde(rename_all = "kebab-case", default)]
 pub struct Preferences {
     pub window: WindowSettings,
+    pub messages: MessageSettings,
     pub notifications: NotificationSettings,
     pub privacy: PrivacySettings,
+    pub connections: ConnectionSettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,12 +459,57 @@ pub enum WhenClosed {
     Quit,
 }
 
+/// How messages look, and what a copy of them has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct MessageSettings {
+    /// Shows messages in the font for code.
+    pub monospace: bool,
+    /// Few colors for nicks, which stay different for people who see red or green poorly.
+    pub few_colors: bool,
+    /// Shows typed signs such as `:)` as emoji.
+    pub emoji: bool,
+    pub copy: CopyFormat,
+}
+
+impl Default for MessageSettings {
+    fn default() -> Self {
+        Self { monospace: false, few_colors: false, emoji: true, copy: CopyFormat::default() }
+    }
+}
+
+/// What a copy of several messages has in each line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyFormat {
+    #[default]
+    TimeNickAndText,
+    NickAndText,
+    Text,
+}
+
 /// What other people learn about the user.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
 pub struct PrivacySettings {
     /// Tells other people when the user writes, on networks that support it.
     pub send_typing: bool,
+    /// The message that others see when Halfop leaves a network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quit_text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct ConnectionSettings {
+    /// Starts with the session of the user, if a network connects by itself.
+    pub start_at_login: bool,
+}
+
+impl Default for ConnectionSettings {
+    fn default() -> Self {
+        Self { start_at_login: true }
+    }
 }
 
 /// The settings for all notifications.
@@ -471,11 +519,69 @@ pub struct NotificationSettings {
     /// Without the text, a notification has only the person and the channel.
     pub show_text: bool,
     pub sound: bool,
+    /// Words that count as the nick of the user.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<Keyword>,
 }
 
 impl Default for NotificationSettings {
     fn default() -> Self {
-        Self { show_text: true, sound: false }
+        Self { show_text: true, sound: false, keywords: Vec::new() }
+    }
+}
+
+/// A word that the user wants to hear of, in all chats, in one network or in one channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Keyword {
+    pub text: String,
+    /// The text is a regular expression.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_pattern: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    /// A channel of that network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it")]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl Keyword {
+    /// What the keyword looks for. Upper and lower case are the same, and a word matches only as a whole.
+    ///
+    /// The error is the reason in a few words.
+    pub fn compile(&self) -> Result<Regex, String> {
+        /// A pattern above this size could need too much memory. The library has no pattern that takes very long.
+        const LIMIT: usize = 1 << 20;
+        let text = self.text.trim();
+        if text.is_empty() {
+            return Err("A keyword needs a text".to_owned());
+        }
+        let pattern = if self.is_pattern {
+            text.to_owned()
+        } else {
+            // A sign such as the plus in `c++` has no edge of a word beside it.
+            let is_part = |letter: Option<char>| {
+                letter.is_some_and(|letter| letter.is_alphanumeric() || letter == '_')
+            };
+            let edge = |is_edge| if is_edge { r"\b" } else { "" };
+            let (start, end) = (is_part(text.chars().next()), is_part(text.chars().next_back()));
+            format!("{}{}{}", edge(start), regex::escape(text), edge(end))
+        };
+        let result = RegexBuilder::new(&pattern).case_insensitive(true).size_limit(LIMIT).build();
+        result.map_err(|error| match error {
+            regex::Error::CompiledTooBig(_) => "The pattern is too large".to_owned(),
+            // The last line has the reason, and those above it show the place.
+            error => {
+                let text = error.to_string();
+                let reason = text.lines().last().unwrap_or_default();
+                format!("The pattern has a mistake: {}", reason.trim_start_matches("error: "))
+            }
+        })
     }
 }
 

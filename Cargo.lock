@@ -849,6 +849,7 @@ name = "halfop-link"
 version = "2026.12.0"
 dependencies = [
  "proptest",
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -863,6 +864,7 @@ dependencies = [
  "halfop-link",
  "jiff",
  "oo7",
+ "regex",
  "rusqlite",
  "rustix",
  "rustls",

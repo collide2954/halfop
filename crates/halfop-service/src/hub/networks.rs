@@ -15,6 +15,7 @@ use super::{
     ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, UNTIL_CHANGED,
     WITH_ALL, WindowId, chats, client_settings,
 };
+use crate::mention::Keywords;
 use crate::notifications::Subject;
 use crate::settings;
 
@@ -101,7 +102,7 @@ impl Hub {
                 .push_back(Effect::StorePassword { network: settings.name.clone(), password });
         }
         self.networks.push(network);
-        if self.networks.len() == 1 {
+        if self.networks.len() == 1 && self.starts_at_login {
             self.effects.push_back(Effect::StartAtLogin { is_on: true });
         }
         let index = self.networks.len() - 1;
@@ -176,9 +177,28 @@ impl Hub {
         if let Err(error) = self.store.rename_network(name, new) {
             self.store_failed(&error);
         }
+        self.rename_in_keywords(name, new);
         self.notifications.remove_network(name);
         self.wishes.retain(|wish| wish.network != name);
         self.watches.retain(|watch| watch.network != name);
+    }
+
+    /// The keywords of a network stay with it.
+    fn rename_in_keywords(&mut self, name: &str, new: &str) {
+        let mut preferences = self.file.preferences().clone();
+        let keywords = &mut preferences.notifications.keywords;
+        let names = keywords.iter_mut().filter_map(|keyword| keyword.network.as_mut());
+        let mut has_changed = false;
+        for network in names.filter(|network| *network == name) {
+            new.clone_into(network);
+            has_changed = true;
+        }
+        if has_changed {
+            if let Err(error) = self.file.set_preferences(preferences) {
+                tracing::warn!(%error, "the keywords of a renamed network stay with its old name");
+            }
+            self.show_preferences();
+        }
     }
 
     /// Uses new settings. An open connection stays, because only the user knows a good moment for a new one.
@@ -308,8 +328,13 @@ impl Hub {
     }
 
     pub(super) fn change_preferences(&mut self, window: WindowId, preferences: Preferences) {
-        if let Err(error) = self.file.set_preferences(preferences) {
-            self.problem(Some(window), None, None, error.to_string());
+        let mut keywords = preferences.notifications.keywords.iter();
+        let wrong = keywords.find_map(|keyword| keyword.compile().err());
+        let wrong = wrong.or_else(|| {
+            self.file.set_preferences(preferences).err().map(|error| error.to_string())
+        });
+        if let Some(text) = wrong {
+            self.problem(Some(window), None, None, text);
         }
         // After a failure, the window learns that nothing has changed.
         self.show_preferences();
@@ -318,6 +343,12 @@ impl Hub {
     fn show_preferences(&mut self) {
         let preferences = self.file.preferences().clone();
         self.notifications.set_settings(preferences.notifications.clone());
+        self.keywords = Keywords::new(&preferences.notifications.keywords);
+        let starts = preferences.connections.start_at_login;
+        if self.starts_at_login != starts && !self.networks.is_empty() {
+            self.effects.push_back(Effect::StartAtLogin { is_on: starts });
+        }
+        self.starts_at_login = starts;
         self.tell(Notice::Preferences { preferences });
     }
 
@@ -644,7 +675,8 @@ impl Hub {
         if let Some(connection) = network.connection.take() {
             tracing::info!("{}: disconnected", network.settings.name);
             if network.client.is_online() {
-                network.client.quit(reason);
+                let usual = self.file.preferences().privacy.quit_text.as_deref();
+                network.client.quit(reason.or(usual));
                 while let Some(output) = network.client.poll() {
                     if let Output::Send(bytes) = output {
                         self.effects.push_back(Effect::Send { connection, bytes });

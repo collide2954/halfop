@@ -1,0 +1,58 @@
+# The settings
+
+`Ctrl+,` or "Settings" in the main menu opens the settings. A change counts at once. The search in the corner finds every setting, also those behind "Advanced".
+
+## Messages
+
+| Setting | Effect |
+|---|---|
+| Monospace font | All letters have the same width, so code and tables keep their columns |
+| Fewer nick colors | 12 colors that stay different for people who see red or green poorly, in place of 24 |
+| Copy of several messages | A copy has the time, the nick and the text, or only a part of them |
+| Emoji for typed signs | A sign such as `:)` appears as a picture |
+
+## Notifications
+
+A notification can leave out the text of the message, and it can have a sound.
+
+A message with one of your **keywords** counts as a mention. It has a number in the list and sends a notification.
+
+- A keyword is a whole word. "art" finds "The ART of it" and does not find "start".
+- A keyword counts everywhere, in one network or in one channel.
+- With "Regular expression", `bug [0-9]+` finds "bug 7" and "Bug 2391".
+
+## Privacy
+
+Halfop does not tell others that you are typing until you allow it. "Message when I leave a network" is the text that others see when you disconnect. It is empty at first.
+
+## Networks
+
+A click on a network opens its settings. Below the networks, you decide what happens when the window closes, and whether Halfop starts when you log in.
+
+## The settings file
+
+All settings are in `~/.config/halfop/settings.toml`. You can change them there while Halfop runs. It keeps your comments, and tells you the line of a mistake. Passwords are not in this file, because the keyring of the desktop has them.
+
+```toml
+[messages]
+monospace = true
+copy = "nick-and-text"
+
+[notifications]
+sound = true
+
+[[notifications.keywords]]
+text = "silverblue"
+
+[[notifications.keywords]]
+text = "bug [0-9]+"
+is-pattern = true
+network = "Libera.Chat"
+channel = "#fedora"
+
+[privacy]
+quit-text = "Bye"
+
+[connections]
+start-at-login = false
+```

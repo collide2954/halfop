@@ -163,7 +163,9 @@ fn there_are_two_sizes_and_two_weights() {
         match name.as_str() {
             "font-size" => assert_eq!(value, "0.82em"),
             "font-weight" => assert!(["normal", "600"].contains(&value.as_str()), "{value}"),
-            "font" | "font-family" | "letter-spacing" | "text-transform" => {
+            // Only the setting for code uses another font, and it is the one of the desktop.
+            "font-family" => assert_eq!(value, "var(--monospace-font-family)"),
+            "font" | "letter-spacing" | "text-transform" => {
                 panic!("the desktop decides {name}")
             }
             _ => {}
@@ -183,7 +185,8 @@ fn color_is_only_where_the_rules_allow_it() {
         assert!(!has_own_color || name == "color" || name.starts_with("--"), "{name}: {value}");
     }
     for line in STYLE.lines().filter(|line| line.contains("{ color: #")) {
-        assert!(line.trim_start().starts_with(".person-"), "{line}");
+        let line = line.trim_start();
+        assert!(line.starts_with(".person-") || line.starts_with(".few-colors "), "{line}");
     }
     for (file, code) in sources() {
         for class in ["dim-label", "card", "boxed-list", "title-1", "title-2", "accent", "opacity("]
@@ -408,9 +411,11 @@ fn each_text_that_can_be_cut_has_a_hint() {
 fn each_icon_is_known_and_each_icon_button_has_a_name() {
     let known = BTreeSet::from([
         "avatar-default-symbolic",
+        "chat-message-new-symbolic",
         "dialog-warning-symbolic",
         "document-edit-symbolic",
         "go-down-symbolic",
+        "go-next-symbolic",
         "go-previous-symbolic",
         "list-add-symbolic",
         "network-offline-symbolic",
@@ -419,12 +424,15 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "open-menu-symbolic",
         "pan-down-symbolic",
         "pan-end-symbolic",
+        "preferences-system-notifications-symbolic",
+        "preferences-system-privacy-symbolic",
         "process-stop-symbolic",
         "software-update-available-symbolic",
         "starred-symbolic",
         "system-search-symbolic",
         "system-users-symbolic",
         "view-more-symbolic",
+        "user-trash-symbolic",
     ]);
     for (file, code) in sources() {
         let icons: Vec<_> = code.split('"').filter(|text| text.ends_with("-symbolic")).collect();

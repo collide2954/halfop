@@ -53,7 +53,7 @@ fn write(world: &mut World, chat: &str, is_active: bool) {
 }
 
 fn allow(world: &mut World) {
-    let privacy = PrivacySettings { send_typing: true };
+    let privacy = PrivacySettings { send_typing: true, ..PrivacySettings::default() };
     let preferences = Preferences { privacy, ..Preferences::default() };
     world.request(Request::ChangePreferences { preferences });
     world.effects.clear();
