@@ -1075,9 +1075,10 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     }
     tool(&["windowfocus", &window]);
     tool(&["mousemove", "1200", "800"]);
+    let shown = (display, window.as_str(), program.0.id());
     for step in scene.steps {
         // On a busy computer, a key can arrive before the click that it depends on.
-        wait_until_still(display, &window, picture, Duration::from_millis(300));
+        wait_until_still(shown, picture, Duration::from_millis(300));
         if **step == REPAIR {
             let networks = scene.repaired.iter().cloned();
             networks.for_each(|network| assert!(talk.tell(&Notice::Network { network })));
@@ -1089,12 +1090,12 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
         }
     }
     // The window can still grow until here.
-    wait_until_still(display, &window, picture, Duration::from_millis(500));
+    wait_until_still(shown, picture, Duration::from_millis(500));
     if scene.has_own_size {
         // Without a compositor, a frame of 5 pixels takes a part of the size that the window has chosen.
         let [width, height, ..] = area(display, &window);
         tool(&["windowsize", &window, &(width + 10).to_string(), &(height + 10).to_string()]);
-        wait_until_still(display, &window, picture, Duration::from_millis(300));
+        wait_until_still(shown, picture, Duration::from_millis(300));
     }
     let _ = program.0.kill();
     let mut messages = String::new();
@@ -1121,8 +1122,21 @@ fn area(display: &str, window: &str) -> [i32; 4] {
         .map(|name| text.lines().find_map(|line| line.strip_prefix(name)).unwrap().parse().unwrap())
 }
 
-/// Takes pictures until two of them are equal and show something. The first one comes after a pause.
-fn wait_until_still(display: &str, window: &str, picture: &Path, pause: Duration) {
+/// The processor time that a program has used, in hundredths of a second.
+fn work(program: u32) -> u64 {
+    let text = fs::read_to_string(format!("/proc/{program}/stat")).unwrap_or_default();
+    // The name of the program can have spaces, and it ends with a bracket.
+    let values = text.rsplit(')').next().unwrap_or_default().split_whitespace();
+    values.skip(11).take(2).filter_map(|value| value.parse::<u64>().ok()).sum()
+}
+
+/// Takes pictures until two of them are equal and show something, and the program had nothing to do in between. On a
+/// busy computer, a window can look the same for a second and still not be ready. The first picture comes after a pause.
+fn wait_until_still(
+    (display, window, program): (&str, &str, u32),
+    picture: &Path,
+    pause: Duration,
+) {
     thread::sleep(pause);
     // A menu has a window of its own above this one, so the picture shows the display behind the frame.
     let [width, height, x, y] = area(display, window);
@@ -1148,9 +1162,10 @@ fn wait_until_still(display: &str, window: &str, picture: &Path, pause: Duration
     let end = Instant::now() + LIMIT;
     let mut last = take();
     loop {
+        let start = work(program);
         thread::sleep(Duration::from_millis(200));
         let next = take();
-        if next == last && has_content() {
+        if next == last && work(program) <= start + 1 && has_content() {
             return;
         }
         assert!(Instant::now() < end, "the window never comes to rest");
