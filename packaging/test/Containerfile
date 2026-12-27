@@ -13,6 +13,8 @@ RUN if command -v rpm-ostree >/dev/null; then \
     rpm --verify halfop && ldd /usr/bin/halfop /usr/libexec/halfop-service | (! grep "not found")
 RUN tools="adwaita-sans-fonts gnome-keyring ImageMagick libsecret ngircd openssl xdotool xorg-x11-server-Xvfb"; \
     if command -v rpm-ostree >/dev/null; then rpm-ostree install $tools; else dnf install -y $tools systemd; fi
+# Silverblue creates these folders at its first start, which has not happened in an image.
+RUN mkdir -p "$(realpath -m /home)" "$(realpath -m /root)" "$(realpath -m /usr/local/lib)"
 # The background part trusts the authorities of the system, and here also the one of the test.
 RUN cd /etc/pki/ca-trust/source/anchors && \
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj "/CN=Halfop test" \
