@@ -7,7 +7,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 snapshot=${2:-}
-# Paths end up in the debug information, so this folder always has the same name.
+# Paths end up in the programs, so this folder always has the same name.
 top=/var/tmp/halfop-build
 rm -rf "$top"
 mkdir -p "$top"/{SOURCES,SPECS}

@@ -56,7 +56,7 @@ jobs:
         with:
           name: packages
           path: packages
-      - run: sudo packaging/test/run.sh "$IMAGE" packages/halfop-2*.x86_64.rpm session
+      - run: sudo packaging/test/run.sh "$IMAGE" packages/halfop-*.x86_64.rpm session
         env:
           IMAGE: ${{ matrix.image }}
       - if: always()

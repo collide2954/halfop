@@ -31,11 +31,11 @@ podman run --rm --init --cap-add SYS_ADMIN --security-opt label=disable \
 Regular Fedora installs it with `dnf`, and Silverblue with `rpm-ostree` and a restart:
 
 ```sh
-sudo dnf install ./packages/halfop-2*.x86_64.rpm
+sudo dnf install ./packages/halfop-*.x86_64.rpm
 ```
 
 ```sh
-rpm-ostree install ./packages/halfop-2*.x86_64.rpm
+rpm-ostree install ./packages/halfop-*.x86_64.rpm
 ```
 
 ### Without a package
