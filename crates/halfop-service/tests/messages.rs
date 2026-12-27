@@ -1,0 +1,311 @@
+#![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
+
+mod world;
+
+use halfop_link::{Delivery, NetworkSettings, Notice, Request, State};
+use world::{WINDOW, World, network};
+
+/// The network is online and returns each message to its author.
+fn with_echo() -> World {
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    world.connect();
+    world.receive(":irc.test CAP * LS :echo-message message-tags");
+    world.receive(":irc.test CAP * ACK :echo-message message-tags");
+    welcome(&mut world);
+    world.effects.clear();
+    world
+}
+
+fn welcome(world: &mut World) {
+    world.receive(":irc.test 001 ada :Welcome");
+    world.receive(":irc.test 422 ada :No message");
+    world.receive(":ada!a@test JOIN #rust");
+    world.receive(":irc.test 366 ada #rust :End");
+}
+
+fn say(chat: &str, text: &str, is_plain: bool) -> Request {
+    let (network, chat, text) = ("Test".to_owned(), chat.to_owned(), text.to_owned());
+    Request::Say { network, chat, text, is_plain }
+}
+
+fn deliveries(world: &World) -> Vec<Delivery> {
+    let notices = world.notices().into_iter();
+    notices
+        .filter_map(|notice| match notice {
+            Notice::Line { line, .. } | Notice::LineChanged { line, .. } => {
+                Some(line.delivery.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_own_message_is_shown_at_once_and_confirmed_by_the_server() {
+    let mut world = with_echo();
+    world.say("#rust", "hello");
+    assert_eq!(world.sent(), ["PRIVMSG #rust hello"]);
+    assert_eq!(deliveries(&world), [Delivery::Waiting]);
+    world.receive("@msgid=a :ada!a@test PRIVMSG #rust :hello");
+    assert_eq!(deliveries(&world), [Delivery::Waiting, Delivery::Sent]);
+    // The history of the server has it too.
+    world.receive("@msgid=a :ada!a@test PRIVMSG #rust :hello");
+    assert_eq!(world.own_lines("#rust"), ["s hello"]);
+    world.restart();
+    assert_eq!(world.networks()[0].chats.len(), 2);
+}
+
+#[test]
+fn a_refused_message_keeps_its_reason_and_can_go_out_again() {
+    let mut world = with_echo();
+    world.say("#rust", "/me waves");
+    world.receive(":irc.test 404 ada #rust :You are muted");
+    assert_eq!(world.own_lines("#rust"), ["f (You are muted) waves"]);
+    let line = world.line("#rust", "waves");
+    let (network, chat) = ("Test".to_owned(), "#rust".to_owned());
+    world.effects.clear();
+    world.request(Request::SendAgain { network: network.clone(), chat: chat.clone(), line });
+    assert_eq!(world.sent(), ["PRIVMSG #rust :\u{1}ACTION waves\u{1}"]);
+    world.receive(":ada!a@test PRIVMSG #rust :\u{1}ACTION waves\u{1}");
+    assert_eq!(world.own_lines("#rust"), ["s waves"], "one line, at the end of the chat");
+
+    // The same works after a restart of the background part.
+    world.say("#rust", "again");
+    world.receive(":irc.test 404 ada #rust :You are muted");
+    let line = world.line("#rust", "again");
+    world.restart();
+    world.request(Request::Discard { network, chat, line });
+    assert_eq!(world.own_lines("#rust"), ["s waves"]);
+}
+
+#[test]
+fn a_server_without_copies_can_still_refuse_a_message() {
+    let mut world = World::online();
+    world.say("#rust", "one");
+    world.say("#rust", "two");
+    assert_eq!(world.own_lines("#rust"), ["s one", "s two"]);
+    world.receive(":irc.test 404 ada #rust :You are muted");
+    assert_eq!(world.own_lines("#rust"), ["s one", "f (You are muted) two"]);
+}
+
+#[test]
+fn a_message_waits_for_a_lost_network_and_then_goes_out() {
+    let mut world = with_echo();
+    world.lose();
+    world.say("#rust", "are you there?");
+    world.say("ben", "psst");
+    assert_eq!(world.returned(), []);
+    assert_eq!(world.own_lines("#rust"), ["w are you there?"]);
+    world.wait_for_connection();
+    world.connect();
+    world.receive(":irc.test CAP * LS :");
+    world.receive(":irc.test 001 ada :Welcome");
+    world.receive(":irc.test 422 ada :No message");
+    assert_eq!(world.sent()[3..], ["CAP END", "PRIVMSG ben psst", "JOIN #rust"]);
+    world.receive(":ada!a@test JOIN #rust");
+    assert_eq!(world.sent().last().unwrap(), "PRIVMSG #rust :are you there?");
+    assert_eq!(world.own_lines("#rust"), ["s are you there?"]);
+}
+
+#[test]
+fn a_message_that_waited_a_minute_needs_the_user() {
+    let mut world = World::online();
+    world.lose();
+    world.say("#rust", "hello");
+    world.wait(59);
+    assert_eq!(world.own_lines("#rust"), ["w hello"]);
+    world.wait(2);
+    assert_eq!(world.own_lines("#rust"), ["f (The network was not connected) hello"]);
+    world.accept();
+    assert!(!world.sent().iter().any(|line| line.contains("hello")));
+}
+
+#[test]
+fn no_message_of_a_long_text_disappears_with_the_connection() {
+    for has_echo in [false, true] {
+        let mut world = if has_echo { with_echo() } else { World::online() };
+        let text: Vec<_> = (0..20).map(|number| format!("line {number}")).collect();
+        world.request(say("#rust", &text.join("\n"), true));
+        world.lose();
+        let lines = world.own_lines("#rust");
+        assert_eq!(lines.len(), 20);
+        let count = |state: &str| lines.iter().filter(|line| line.starts_with(state)).count();
+        let sent = if has_echo { count("f") } else { count("s") };
+        assert!((4..=5).contains(&sent), "{lines:?}");
+        assert_eq!(count("w"), 20 - sent);
+        world.wait_for_connection();
+        world.accept();
+        world.wait(60);
+        let lines = world.own_lines("#rust");
+        assert_eq!(lines.iter().filter(|line| line.starts_with('w')).count(), 0, "{lines:?}");
+        assert!(lines.iter().zip(&text).all(|(line, text)| line.ends_with(text)), "in order");
+    }
+}
+
+#[test]
+fn a_restart_marks_what_was_not_sent() {
+    let mut world = World::online();
+    world.lose();
+    world.say("#rust", "hello");
+    world.restart();
+    let reason = "Halfop ended before it could send this message";
+    assert_eq!(world.own_lines("#rust"), [format!("f ({reason}) hello")]);
+}
+
+#[test]
+fn the_rest_of_a_long_text_can_be_stopped() {
+    let mut world = World::online();
+    let text: Vec<_> = (0..20).map(|number| number.to_string()).collect();
+    world.request(say("#rust", &text.join("\n"), true));
+    world.say("ben", "another chat");
+    let (network, chat) = ("Test".to_owned(), "#rust".to_owned());
+    world.request(Request::StopSending { network, chat });
+    let lines = world.own_lines("#rust");
+    assert!((4..=5).contains(&lines.len()) && lines.iter().all(|line| line.starts_with('s')));
+    world.effects.clear();
+    world.wait(30);
+    assert_eq!(world.sent(), ["PRIVMSG ben :another chat"]);
+}
+
+#[test]
+fn code_is_sent_as_it_is() {
+    let mut world = World::online();
+    let code = "// a comment\n/join #gtk\n/* a comment */\n  indented";
+    world.request(say("#rust", code, true));
+    world.say("#rust", "// alone");
+    world.wait(10);
+    let expected = [
+        "PRIVMSG #rust :// a comment",
+        "PRIVMSG #rust :/join #gtk",
+        "PRIVMSG #rust :/* a comment */",
+        "PRIVMSG #rust :  indented",
+        "PRIVMSG #rust :// alone",
+    ];
+    assert_eq!(world.sent(), expected);
+}
+
+#[test]
+fn a_text_that_is_much_too_long_comes_back() {
+    let mut world = World::online();
+    for text in ["word ".repeat(20_000), "a\n".repeat(501)] {
+        world.effects.clear();
+        world.request(say("#rust", &text, true));
+        assert_eq!(world.returned().len(), 1);
+        assert_eq!(world.returned()[0].0, text);
+        assert_eq!(world.sent(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_command_with_a_password_waits_too_and_never_shows_it() {
+    let mut world = World::online();
+    world.lose();
+    world.say("#rust", "/msg NickServ identify #hunter2");
+    assert_eq!(world.own_lines("#rust"), ["w /msg NickServ identify …"]);
+    world.wait_for_connection();
+    world.accept();
+    assert!(world.sent().contains(&"PRIVMSG NickServ :identify #hunter2".to_owned()));
+    let bytes = std::fs::read(world.folder.path().join("history.db")).unwrap();
+    assert!(!bytes.windows(7).any(|part| part == b"hunter2"));
+}
+
+#[test]
+fn a_waiting_message_fails_when_the_channel_does_not_let_the_user_in() {
+    let mut world = World::online();
+    world.lose();
+    world.say("#rust", "hello");
+    world.wait_for_connection();
+    world.connect();
+    world.receive(":irc.test CAP * LS :");
+    world.receive(":irc.test 001 ada :Welcome");
+    world.receive(":irc.test 422 ada :No message");
+    world.receive(":irc.test 474 ada #rust :You are banned");
+    assert_eq!(world.own_lines("#rust"), ["f (You are banned) hello"]);
+}
+
+#[test]
+fn a_locked_history_loses_no_line() {
+    let mut world = World::online();
+    let other = rusqlite::Connection::open(world.folder.path().join("history.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    world.receive(":ben!b@test PRIVMSG #rust :one");
+    world.receive(":ben!b@test PRIVMSG cleo :not for ada");
+    world.receive(":ben!b@test PRIVMSG #rust :two");
+    assert_eq!(world.problems().len(), 1, "one text for all of them");
+    world.say("#rust", "three");
+    assert_eq!(world.returned()[0].0, "three");
+    world.wait(2);
+    other.execute_batch("ROLLBACK").unwrap();
+    world.wait(2);
+    let history = world.history("#rust");
+    assert_eq!(history[history.len() - 2..], ["ben one", "ben two"]);
+}
+
+#[test]
+fn a_wrong_clock_does_not_change_the_order() {
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    world.connect();
+    world.receive(":irc.test CAP * LS :server-time message-tags");
+    world.receive(":irc.test CAP * ACK :server-time message-tags");
+    welcome(&mut world);
+    world.receive("@time=2099-01-01T00:00:00.000Z :ben!b@test PRIVMSG #rust :from 2099");
+    world.say("#rust", "one");
+    // The clock of the server is some seconds behind.
+    let time = world.now().time - std::time::Duration::from_secs(5);
+    world.receive(&format!("@time={time} :ben!b@test PRIVMSG #rust :two"));
+    world.say("#rust", "three");
+    let history = world.history("#rust");
+    let expected = ["ben from 2099", "ada one", "ben two", "ada three"];
+    assert_eq!(history[history.len() - 4..], expected);
+}
+
+#[test]
+fn a_change_of_the_rule_for_names_keeps_one_chat() {
+    let mut world = World::empty();
+    let settings = NetworkSettings { channels: vec!["#a[b]".to_owned()], ..network() };
+    world.request(Request::AddNetwork { settings, password: None });
+    let start = |world: &mut World| {
+        world.connect();
+        for line in [
+            ":irc.test CAP * LS :",
+            ":irc.test 001 ada :Welcome",
+            ":irc.test 005 ada CASEMAPPING=ascii :are supported",
+            ":irc.test 422 ada :No message",
+            ":ada!a@test JOIN #a[b]",
+        ] {
+            world.receive(line);
+        }
+    };
+    start(&mut world);
+    world.receive(":ben!b@test PRIVMSG #a[b] :one");
+    // The names stay the same while the network is away, and after a restart.
+    world.lose();
+    assert!(!world.chat("#a[b]").is_joined);
+    world.say("#a[b]", "two");
+    world.wait_for_connection();
+    start(&mut world);
+    world.restart();
+    start(&mut world);
+    world.receive(":ben!b@test PRIVMSG #a[b] :three");
+    let history = world.history("#a[b]");
+    let texts: Vec<_> = history.iter().filter(|line| !line.ends_with(' ')).collect();
+    assert_eq!(texts, ["ben one", "ada two", "ben three"]);
+    let chats = world.notices();
+    assert!(!chats.iter().any(|notice| matches!(notice, Notice::ChatClosed { .. })));
+}
+
+#[test]
+fn a_closed_chat_sends_nothing_later() {
+    let mut world = World::online();
+    world.lose();
+    world.say("ben", "hello");
+    let (network, chat) = ("Test".to_owned(), "ben".to_owned());
+    world.request(Request::Close { network, chat });
+    world.wait_for_connection();
+    world.accept();
+    assert!(!world.sent().iter().any(|line| line.contains("ben")));
+    assert!(matches!(world.state(), State::Online));
+    world.act(|hub, _, _| hub.window_closed(WINDOW));
+}

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
+use crate::delivery::Deliveries;
 use crate::outbox::Outbox;
 use crate::registration::Registration;
-use crate::service::is_service;
-use crate::{Channel, Event, Kind, Line, Lines, Message, Settings, Support};
+use crate::{CaseMapping, Channel, Event, Lines, Message, Settings, Support};
 
 /// A quiet connection gets a question after this time.
 const QUIET: Duration = Duration::from_secs(90);
@@ -50,9 +50,18 @@ pub struct Client {
     pub(crate) channels: BTreeMap<String, Channel>,
     /// The channels that the client joins after the next connection.
     pub(crate) wanted: Vec<String>,
+    /// The wanted channels that the user has not been in yet. A refusal ends the wish for them.
+    pub(crate) new: Vec<String>,
+    /// The wanted channels that did not let the user in on this connection.
+    pub(crate) refused: Vec<String>,
+    /// The channels whose end the server has not confirmed.
+    pub(crate) leaving: Vec<String>,
+    pub(crate) deliveries: Deliveries,
     /// The kinds of the open batches by their reference.
     pub(crate) batches: HashMap<String, String>,
     pub(crate) output: VecDeque<Output>,
+    /// The clock of the server is ahead of the clock of the caller by this time.
+    pub(crate) clock_error: SignedDuration,
     lines: Lines,
     outbox: Outbox,
     heard: Option<Instant>,
@@ -64,6 +73,10 @@ impl Client {
         Self {
             nick: settings.nick.clone(),
             wanted: settings.channels.clone(),
+            new: Vec::new(),
+            refused: Vec::new(),
+            leaving: Vec::new(),
+            deliveries: Deliveries::default(),
             settings,
             registration: Registration::default(),
             support: Support::default(),
@@ -71,6 +84,7 @@ impl Client {
             channels: BTreeMap::new(),
             batches: HashMap::new(),
             output: VecDeque::new(),
+            clock_error: SignedDuration::ZERO,
             lines: Lines::default(),
             outbox: Outbox::default(),
             heard: None,
@@ -83,6 +97,19 @@ impl Client {
         self.output.pop_front()
     }
 
+    /// Changes the identity for the next connection. The wanted channels stay.
+    pub fn set_settings(&mut self, settings: Settings) {
+        if !self.is_online() {
+            self.nick.clone_from(&settings.nick);
+        }
+        self.settings = settings;
+    }
+
+    /// Takes the rule for equal names from an earlier connection, until the server names it again.
+    pub fn assume(&mut self, case_mapping: CaseMapping) {
+        self.support.case_mapping = case_mapping;
+    }
+
     /// Starts on a new connection.
     pub fn open(&mut self, now: Moment) {
         self.reset();
@@ -93,6 +120,7 @@ impl Client {
     /// The connection ended.
     pub fn closed(&mut self) {
         let channels: Vec<_> = self.channels.values().map(|channel| channel.name.clone()).collect();
+        self.end_deliveries();
         self.reset();
         for channel in channels {
             self.event(Event::Left { channel });
@@ -101,11 +129,19 @@ impl Client {
 
     fn reset(&mut self) {
         self.registration = Registration::default();
-        self.support = Support::default();
+        // The names in the program that uses the client still follow the rule of this server.
+        self.support = Support {
+            case_mapping: self.support.case_mapping,
+            channel_types: std::mem::take(&mut self.support.channel_types),
+            ..Support::default()
+        };
         self.nick = self.settings.nick.clone();
         self.address = None;
         self.channels.clear();
+        self.refused.clear();
+        self.leaving.clear();
         self.batches.clear();
+        self.clock_error = SignedDuration::ZERO;
         self.lines.clear();
         self.outbox = Outbox::default();
         self.heard = None;
@@ -128,6 +164,7 @@ impl Client {
     /// Sends the lines that waited, and looks after a quiet connection.
     pub fn tick(&mut self, now: Moment) {
         self.flush(now.at);
+        self.check_deliveries(now.at);
         if let Some(asked) = self.asked {
             if now.at.duration_since(asked) >= PATIENCE {
                 self.asked = None;
@@ -157,7 +194,7 @@ impl Client {
             Some(asked) => Some(asked + PATIENCE),
             None => self.heard.map(|heard| heard + QUIET),
         };
-        [quiet, self.outbox.next()].into_iter().flatten().min()
+        [quiet, self.outbox.next(), self.deliveries.next()].into_iter().flatten().min()
     }
 
     pub fn is_online(&self) -> bool {
@@ -185,18 +222,43 @@ impl Client {
         &self.wanted
     }
 
+    /// Whether the client is on its way into a channel, or will be with the next connection.
+    pub fn is_joining(&self, channel: &str) -> bool {
+        self.wants(channel)
+            && self.channel(channel).is_none()
+            && !self.refused.iter().any(|other| self.support.is_same(other, channel))
+    }
+
     pub fn join(&mut self, channel: &str, now: Moment) {
-        self.want(channel);
+        if !self.wants(channel) {
+            self.wanted.push(channel.to_owned());
+            self.new.push(channel.to_owned());
+        }
+        self.has_left(channel);
         if self.is_online() {
             self.send(&Message::new("JOIN", [channel]), now);
         }
     }
 
     pub fn leave(&mut self, channel: &str, now: Moment) {
+        let was_wanted = self.wants(channel);
         self.forget(channel);
-        if self.channel(channel).is_some() {
+        let support = &self.support;
+        let is_waiting = self.outbox.remove_join(|other| support.is_same(other, channel));
+        // The answer to a JOIN can still be on its way.
+        let can_be_in = was_wanted && self.is_online() && !is_waiting;
+        if can_be_in || self.channel(channel).is_some() {
+            self.leaving.push(channel.to_owned());
             self.send(&Message::new("PART", [channel]), now);
         }
+    }
+
+    /// The server handled the end of a channel. The result is false if the client did not wait for it.
+    pub(crate) fn has_left(&mut self, channel: &str) -> bool {
+        let count = self.leaving.len();
+        let support = &self.support;
+        self.leaving.retain(|other| !support.is_same(other, channel));
+        self.leaving.len() < count
     }
 
     pub fn change_nick(&mut self, nick: &str, now: Moment) {
@@ -207,48 +269,14 @@ impl Client {
         self.send(&Message::new("TOPIC", [channel, topic]), now);
     }
 
-    /// Sends a message to a channel or a person. A long one becomes more than one message.
-    pub fn say(&mut self, chat: &str, text: &str, now: Moment) {
-        for part in self.parts(chat, text, 0) {
-            self.send(&Message::new("PRIVMSG", [chat, &part]), now);
-            self.show_own(chat, Kind::Message, part, now);
-        }
-    }
-
-    /// Sends an action, such as "Ada waves".
-    pub fn act(&mut self, chat: &str, text: &str, now: Moment) {
-        for part in self.parts(chat, text, "\u{1}ACTION \u{1}".len()) {
-            self.send(&Message::new("PRIVMSG", [chat, &format!("\u{1}ACTION {part}\u{1}")]), now);
-            self.show_own(chat, Kind::Action, part, now);
-        }
-    }
-
     /// Says goodbye. The server then closes the connection.
     pub fn quit(&mut self, reason: Option<&str>) {
         self.send_now(&Message::new("QUIT", reason));
     }
 
-    /// A server with `echo-message` returns each message, so the client shows only that copy.
-    fn show_own(&mut self, chat: &str, kind: Kind, text: String, now: Moment) {
-        if self.registration.has("echo-message") {
-            return;
-        }
-        let line = Line {
-            time: now.time,
-            id: None,
-            nick: self.nick.clone(),
-            account: None,
-            kind,
-            text,
-            is_own: true,
-            is_old: false,
-            is_service: is_service(chat),
-        };
-        self.event(Event::Line { chat: chat.to_owned(), line });
-    }
-
-    /// Splits a string into messages that the server does not cut.
-    fn parts(&self, chat: &str, text: &str, extra: usize) -> Vec<String> {
+    /// Splits a text into messages that the server does not cut.
+    pub fn split(&self, chat: &str, text: &str, is_action: bool) -> Vec<String> {
+        let extra = if is_action { "\u{1}ACTION \u{1}".len() } else { 0 };
         // Without its own address, the client assumes the longest one.
         let address = self.address.as_ref().map_or(10 + 1 + 63, String::len);
         let frame = ":! PRIVMSG  :\r\n".len() + self.nick.len() + address + chat.len() + extra;
@@ -259,25 +287,48 @@ impl Client {
             .collect()
     }
 
-    pub(crate) fn want(&mut self, channel: &str) {
-        if !self.wanted.iter().any(|other| self.support.is_same(other, channel)) {
-            self.wanted.push(channel.to_owned());
-        }
+    pub fn wants(&self, channel: &str) -> bool {
+        self.wanted.iter().any(|other| self.support.is_same(other, channel))
     }
 
     pub(crate) fn forget(&mut self, channel: &str) {
         let support = &self.support;
-        self.wanted.retain(|other| !support.is_same(other, channel));
+        for list in [&mut self.wanted, &mut self.new, &mut self.refused] {
+            list.retain(|other| !support.is_same(other, channel));
+        }
     }
 
     pub(crate) fn event(&mut self, event: Event) {
         self.output.push_back(Output::Event(event));
     }
 
-    /// Sends a message within the limit of the server.
+    /// Sends a command within the limit of the server.
     pub(crate) fn send(&mut self, message: &Message, now: Moment) {
-        self.outbox.push(message.to_string());
+        self.push(None, message);
         self.flush(now.at);
+    }
+
+    pub(crate) fn push(&mut self, ticket: Option<i64>, message: &Message) {
+        self.outbox.push(ticket, message.to_string());
+    }
+
+    /// Answers someone else, but not too often.
+    pub(crate) fn answer(&mut self, message: &Message, now: Moment) {
+        self.outbox.push_answer(message.to_string(), now.at);
+        self.flush(now.at);
+    }
+
+    /// Joins channels once the user has nothing to send.
+    pub(crate) fn join_later(&mut self, channels: Vec<String>, now: Moment) {
+        self.outbox.most_joins = self.support.most_joins;
+        for channel in channels {
+            self.outbox.push_join(channel);
+        }
+        self.flush(now.at);
+    }
+
+    pub(crate) fn remove_waiting(&mut self, ticket: i64) -> bool {
+        self.outbox.remove(ticket)
     }
 
     /// Sends a message before all that wait.
@@ -285,9 +336,12 @@ impl Client {
         self.output.push_back(Output::Send(format!("{message}\r\n").into_bytes()));
     }
 
-    fn flush(&mut self, now: Instant) {
-        while let Some(line) = self.outbox.pop(now) {
-            self.output.push_back(Output::Send(format!("{line}\r\n").into_bytes()));
+    pub(crate) fn flush(&mut self, now: Instant) {
+        while let Some(entry) = self.outbox.pop(now) {
+            self.output.push_back(Output::Send(format!("{}\r\n", entry.line).into_bytes()));
+            if let Some(ticket) = entry.ticket {
+                self.mark_sent(ticket, now);
+            }
         }
     }
 }

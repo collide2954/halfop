@@ -23,6 +23,7 @@ fn paths(folder: &Path) -> Paths {
         socket: folder.join("run/halfop/socket"),
         history: folder.join("data/history.db"),
         settings: folder.join("config/settings.toml"),
+        good_settings: folder.join("state/settings.toml"),
     }
 }
 
@@ -253,4 +254,53 @@ async fn a_socket_that_a_crash_left_behind_is_replaced() {
     drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
     let _background = start(&folder, Secrets::in_memory());
     Window::open(&folder).await;
+}
+
+#[tokio::test]
+async fn broken_files_do_not_keep_the_user_from_chatting() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = paths(folder.path());
+    for (path, text) in [(&paths.history, "no database"), (&paths.settings, "[[network]\n")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text.repeat(100)).unwrap();
+    }
+    let _background = start(&folder, Secrets::in_memory());
+    let mut window = Window::open(&folder).await;
+    let line = window
+        .wait(|notice| match notice {
+            Notice::SettingsFile { mistake } => Some(mistake.unwrap().line),
+            _ => None,
+        })
+        .await;
+    assert_eq!(line, Some(1));
+    let text = window
+        .wait(|notice| match notice {
+            Notice::Report { text, .. } => Some(text),
+            _ => None,
+        })
+        .await;
+    assert!(text.contains("history.damaged-"), "{text}");
+    std::fs::write(&paths.settings, "# repaired\n").unwrap();
+    let mistake = window
+        .wait(|notice| match notice {
+            Notice::SettingsFile { mistake } => Some(mistake),
+            _ => None,
+        })
+        .await;
+    assert_eq!(mistake, None);
+}
+
+#[tokio::test]
+async fn a_line_that_is_too_long_does_not_close_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let _background = start(&folder, Secrets::in_memory());
+    let mut window = Window::open(&folder).await;
+    let (network, chat) = ("Test".to_owned(), "#rust".to_owned());
+    let text = "a".repeat(3 * 1024 * 1024);
+    window.send(&Request::Say { network, chat, text, is_plain: true }).await;
+    let is_problem = |notice| matches!(notice, Notice::Problem { .. }).then_some(());
+    window.wait(is_problem).await;
+    let settings = settings(1);
+    window.send(&Request::AddNetwork { settings, password: None }).await;
+    window.wait(|notice| matches!(notice, Notice::Network { .. }).then_some(())).await;
 }

@@ -35,7 +35,7 @@ impl Wrong<'_> {
 }
 
 /// A command for a service without its passwords, so the history never has one.
-pub fn without_secrets(text: &str) -> String {
+pub fn without_secrets(service: &str, text: &str) -> String {
     const SECRETS: [&str; 14] = [
         "confirm",
         "drop",
@@ -52,17 +52,23 @@ pub fn without_secrets(text: &str) -> String {
         "setpass",
         "sidentify",
     ];
-    let is_secret = |word: &str| SECRETS.iter().any(|secret| secret.eq_ignore_ascii_case(word));
-    let mut words = text.split_whitespace();
+    // A password can start with the sign of a channel, so only these commands show the word after them.
+    const FOR_CHANNELS: [&str; 3] = ["drop", "recover", "register"];
+    let is_in =
+        |list: &[&str], word: &str| list.iter().any(|other| other.eq_ignore_ascii_case(word));
+    let mut words = text.split_whitespace().peekable();
     let mut shown: Vec<&str> = Vec::new();
     while let Some(word) = words.next() {
         shown.push(word);
         // "set password" has the secret word in the second place.
-        if shown.len() <= 2 && is_secret(word) {
-            let rest: Vec<_> = words.collect();
-            let is_name = |word: &&&str| word.starts_with('#');
-            shown.extend(rest.iter().filter(is_name));
-            if rest.iter().any(|word| !word.starts_with('#')) {
+        if shown.len() <= 2 && is_in(&SECRETS, word) {
+            if shown.len() == 1
+                && service.eq_ignore_ascii_case("chanserv")
+                && is_in(&FOR_CHANNELS, word)
+            {
+                shown.extend(words.next_if(|word| word.starts_with('#')));
+            }
+            if words.next().is_some() {
                 shown.push("…");
             }
             break;
@@ -71,11 +77,16 @@ pub fn without_secrets(text: &str) -> String {
     shown.join(" ")
 }
 
-/// Reads the input. A slash starts a command, and two slashes start a message with one.
+/// Reads the input. A slash before a letter starts a command, and two of them start a message with one.
+/// Code such as `// a comment` or `/* a comment */` stays as it is.
 pub fn parse(text: &str) -> Result<Command<'_>, Wrong<'_>> {
     let Some(command) = text.strip_prefix('/') else { return Ok(Command::Say(text)) };
-    if command.starts_with('/') {
+    let is_word = |text: &str| text.starts_with(char::is_alphabetic);
+    if command.strip_prefix('/').is_some_and(is_word) {
         return Ok(Command::Say(command));
+    }
+    if !is_word(command) {
+        return Ok(Command::Say(text));
     }
     let (name, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
     let rest = rest.trim();
@@ -103,6 +114,9 @@ mod tests {
     fn a_slash_starts_a_command() {
         assert_eq!(parse("hello /me"), Ok(Command::Say("hello /me")));
         assert_eq!(parse("//etc/fstab"), Ok(Command::Say("/etc/fstab")));
+        for code in ["// a comment", "/* a comment */", "/// for a function", "/", "//", "/ 2"] {
+            assert_eq!(parse(code), Ok(Command::Say(code)));
+        }
         assert_eq!(parse("/me  waves "), Ok(Command::Act("waves")));
         assert_eq!(parse("/JOIN #rust"), Ok(Command::Join("#rust")));
         assert_eq!(parse("/part"), Ok(Command::Close(None)));
@@ -120,17 +134,20 @@ mod tests {
 
     #[test]
     fn a_password_for_a_service_is_never_shown() {
-        for (text, shown) in [
-            ("help register", "help register"),
-            ("identify secret", "identify …"),
-            ("IDENTIFY ada secret", "IDENTIFY …"),
-            ("set password secret", "set password …"),
-            ("register #rust secret", "register #rust …"),
-            ("register #rust", "register #rust"),
-            ("op #rust ben", "op #rust ben"),
-            ("info  ben", "info ben"),
+        for (service, text, shown) in [
+            ("NickServ", "help register", "help register"),
+            ("NickServ", "identify secret", "identify …"),
+            ("NickServ", "IDENTIFY #hunter2", "IDENTIFY …"),
+            ("NickServ", "IDENTIFY ada secret", "IDENTIFY …"),
+            ("NickServ", "set password #secret", "set password …"),
+            ("NickServ", "register #secret ada@example.org", "register …"),
+            ("ChanServ", "register #rust #secret", "register #rust …"),
+            ("chanserv", "register #rust", "register #rust"),
+            ("ChanServ", "identify #rust secret", "identify …"),
+            ("ChanServ", "op #rust ben", "op #rust ben"),
+            ("NickServ", "info  ben", "info ben"),
         ] {
-            assert_eq!(without_secrets(text), shown);
+            assert_eq!(without_secrets(service, text), shown);
         }
     }
 }

@@ -1,5 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
+#[expect(dead_code, reason = "the other tests of the hub use the rest")]
 mod world;
 
 use halfop_link::{Cause, Kind, NetworkSettings, Notice, Password, Request, State, VERSION};
@@ -126,7 +127,7 @@ fn a_restart_brings_the_chats_and_the_history_back() {
     world.receive(":ben!b@test PRIVMSG ada :a private word");
     world.restart();
     world.accept();
-    assert!(world.sent().contains(&"JOIN #gtk".to_owned()));
+    assert!(world.sent().contains(&"JOIN #rust,#gtk".to_owned()));
     let networks = world.notices().into_iter().find_map(|notice| match notice {
         Notice::Networks { networks } => Some(networks),
         _ => None,
@@ -148,7 +149,7 @@ fn a_lost_connection_returns_with_longer_pauses() {
         world.connection = ConnectionId(world.connection.0 + 1);
         world.lose();
     }
-    assert!(pauses[0] <= 3, "{pauses:?}");
+    assert!((5..=6).contains(&pauses[0]), "{pauses:?}");
     assert!(pauses.windows(2).all(|pair| pair[0] <= pair[1] + 1), "{pauses:?}");
     assert!((300..=301).contains(pauses.last().unwrap()), "{pauses:?}");
 }
@@ -163,7 +164,7 @@ fn a_good_connection_starts_the_pauses_again() {
     }
     world.milliseconds += 61_000;
     world.lose();
-    assert!(world.wait_for_connection() <= 3);
+    assert!(world.wait_for_connection() <= 6);
 }
 
 #[test]
@@ -218,12 +219,32 @@ fn a_wrong_text_is_never_sent() {
     world.say("", "hello");
     world.say("#gtk", "hello");
     world.say("#rust", "/nick 1ada");
+    world.say("#rust", "/msg a,b hello");
+    world.say("#rust", "/msg = hello");
+    world.say("#rust", "/msg :ben hello");
+    world.say("#rust", "/etc/fstab has an error");
     assert_eq!(world.sent(), [""; 0]);
-    assert_eq!(world.problems().len(), 4);
-    world.lose();
+    let texts: Vec<_> = world.returned().into_iter().map(|(text, _)| text).collect();
+    let expected = [
+        "/jion #gtk",
+        "hello",
+        "hello",
+        "/nick 1ada",
+        "/msg a,b hello",
+        "/msg = hello",
+        "/msg :ben hello",
+        "/etc/fstab has an error",
+    ];
+    assert_eq!(texts, expected, "the user gets each text back");
+    world.request(Request::Disconnect { network: "Test".to_owned(), until: None });
     world.effects.clear();
     world.say("#rust", "hello");
-    assert_eq!(world.problems(), ["Not sent, because the network is not connected"]);
+    world.say("#rust", "/topic a new one");
+    let reasons = [
+        ("hello", "Not sent, because the network is not connected"),
+        ("/topic a new one", "This works only while the network is connected"),
+    ];
+    assert_eq!(world.returned(), reasons);
 }
 
 #[test]

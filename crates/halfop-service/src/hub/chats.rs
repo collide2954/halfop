@@ -1,0 +1,645 @@
+//! The chats of a network, with their lines and members.
+
+use std::time::Duration;
+
+use halfop_irc::{Client, Moment};
+use halfop_link::{Chat, Delivery, Kind, Member, Notice};
+use rusqlite::ErrorCode;
+
+use super::{ANSWER_TIME, CLOCK_ERROR, Hub, MEMBERS_PAUSE, NetworkState, WindowId, Wish};
+use crate::command;
+use crate::mention::mentions;
+use crate::notifications::{Click, MUTE_TIME, Subject, notifies};
+use crate::store::{ChatId, NewLine, Repair, Store, StoredChat, is_damage};
+
+/// A time that is this far ahead is wrong, in milliseconds.
+const FUTURE: i64 = 24 * 60 * 60 * 1000;
+/// The pause before Halfop tries to save the late lines again, and the most of them.
+const LATE_PAUSE: Duration = Duration::from_secs(1);
+const MOST_LATE: usize = 10_000;
+
+#[derive(Debug)]
+pub struct ChatState {
+    pub id: ChatId,
+    /// The form of the name that is equal for all its spellings.
+    pub folded: String,
+    pub chat: Chat,
+    /// The newest line since the start of the background part.
+    pub last_line: i64,
+    /// The time of the newest line, in milliseconds since 1970.
+    pub last_time: i64,
+    /// Seconds since 1970.
+    pub muted_until: i64,
+}
+
+impl ChatState {
+    fn load(
+        store: &Store,
+        stored: StoredChat,
+        client: &Client,
+        now: Moment,
+    ) -> rusqlite::Result<Self> {
+        let (unread, mentions) = store.unread(stored.id)?;
+        let time = now.time.as_millisecond();
+        let mut last_time = store.last_time(stored.id)?;
+        if last_time > time + FUTURE {
+            // New lines would stay before this one for years.
+            store.limit_times(stored.id, time + FUTURE, time)?;
+            last_time = time;
+        }
+        let channel = client.channel(&stored.name);
+        Ok(Self {
+            id: stored.id,
+            folded: client.support().fold(&stored.name),
+            chat: Chat {
+                is_joined: !stored.is_channel || channel.is_some(),
+                topic: channel.map_or_default(|channel| channel.topic.clone()),
+                name: stored.name,
+                is_channel: stored.is_channel,
+                unread,
+                mentions,
+                seen: stored.seen,
+            },
+            last_line: 0,
+            last_time,
+            muted_until: stored.muted_until,
+        })
+    }
+
+    /// The time of a new line. Only an old line comes before those that the user has already seen.
+    pub fn place_in_time(&self, time: i64, is_old: bool, now: Moment) -> i64 {
+        let local = now.time.as_millisecond();
+        let time = if time > local + FUTURE { local } else { time };
+        if is_old { time } else { time.max(self.last_time) }
+    }
+}
+
+/// A line that waits until the history can be written again.
+#[derive(Debug)]
+pub struct Late {
+    pub network: String,
+    chat: String,
+    line: halfop_irc::Line,
+    kind: Kind,
+}
+
+/// The open chats of a network. The page of the network is always the first one.
+pub fn load(
+    store: &Store,
+    network: &str,
+    client: &Client,
+    now: Moment,
+) -> rusqlite::Result<Vec<ChatState>> {
+    let page = store.open_chat(network, "", "", false)?;
+    let others = store.open_chats(network)?.into_iter().filter(|chat| !chat.name.is_empty());
+    std::iter::once(page)
+        .chain(others)
+        .map(|chat| ChatState::load(store, chat, client, now))
+        .collect()
+}
+
+impl Hub {
+    pub(super) fn join(
+        &mut self,
+        window: WindowId,
+        index: usize,
+        channel: &str,
+        now: Moment,
+    ) -> Result<(), String> {
+        let network = &mut self.networks[index];
+        let support = network.client.support();
+        let channel = channel.trim();
+        let name =
+            if support.is_channel(channel) { channel.to_owned() } else { format!("#{channel}") };
+        if channel.is_empty() || !support.is_valid_channel(&name) {
+            return Err("The name of a channel cannot contain a space or a comma".to_owned());
+        }
+        let folded = support.fold(&name);
+        let known = network.chats.iter().find(|chat| chat.folded == folded);
+        let known = known.map(|chat| (chat.chat.name.clone(), chat.chat.is_joined));
+        let network_name = network.settings.name.clone();
+        if let Some((chat, true)) = known {
+            self.answer(window, Notice::Open { network: network_name, chat });
+            return Ok(());
+        }
+        network.client.join(&name, now);
+        if network.client.is_online() {
+            self.wish(window, network_name, name);
+        } else {
+            // The user sees that Halfop has understood, although the network is not there yet.
+            match self.open_chat(index, &name) {
+                Ok(place) => {
+                    let chat = self.networks[index].chats[place].chat.name.clone();
+                    self.answer(window, Notice::Open { network: network_name, chat });
+                }
+                Err(error) => self.store_failed(&error),
+            }
+        }
+        self.save_channels(index);
+        self.take(index, now);
+        Ok(())
+    }
+
+    /// Opens a channel in this window once the user is in it.
+    pub(super) fn wish(&mut self, window: WindowId, network: String, channel: String) {
+        self.wishes.retain(|wish| wish.window != window);
+        self.wishes.push(Wish { window, network, channel });
+    }
+
+    /// Takes the wishes for a channel, and returns their windows.
+    fn take_wishes(&mut self, index: usize, channel: &str) -> Vec<WindowId> {
+        let network = &self.networks[index];
+        let support = network.client.support();
+        let name = &network.settings.name;
+        self.wishes
+            .extract_if(.., |wish| wish.network == *name && support.is_same(&wish.channel, channel))
+            .map(|wish| wish.window)
+            .collect()
+    }
+
+    pub(super) fn close_chat(
+        &mut self,
+        index: usize,
+        name: &str,
+        now: Moment,
+    ) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("The page of a network cannot be closed".to_owned());
+        }
+        self.forget_outgoing(index, name);
+        let network = &mut self.networks[index];
+        let folded = network.client.support().fold(name);
+        let place = network.chats.iter().position(|chat| chat.folded == folded);
+        if place.is_none() && !network.client.wants(name) {
+            return Err(format!("{name} is not open"));
+        }
+        network.client.leave(name, now);
+        if let Some(place) = place {
+            let chat = network.chats.remove(place);
+            let (network, chat_name) = (network.settings.name.clone(), chat.chat.name);
+            self.notifications
+                .remove(&Subject { network: network.clone(), chat: chat_name.clone() });
+            self.late.retain(|late| late.network != network || late.chat != chat_name);
+            if let Err(error) = self.store.close_chat(chat.id) {
+                self.store_failed(&error);
+            }
+            self.tell(Notice::ChatClosed { network, chat: chat_name });
+        }
+        self.save_channels(index);
+        self.take(index, now);
+        Ok(())
+    }
+
+    /// The user is in a channel.
+    pub(super) fn joined(&mut self, index: usize, channel: &str, now: Moment) {
+        match self.open_chat(index, channel) {
+            Ok(place) => {
+                let state = &mut self.networks[index];
+                let network = state.settings.name.clone();
+                let chat = &mut state.chats[place].chat;
+                chat.is_joined = true;
+                chat.topic.clear();
+                // The chat can have another spelling from before.
+                let chat = chat.clone();
+                let name = chat.name.clone();
+                self.tell(Notice::Chat { network: network.clone(), chat });
+                for window in self.take_wishes(index, channel) {
+                    let (network, chat) = (network.clone(), name.clone());
+                    self.answer(window, Notice::Open { network, chat });
+                }
+            }
+            Err(error) => self.store_failed(&error),
+        }
+        self.save_channels(index);
+        self.send_waiting(index, now);
+    }
+
+    /// The user is no longer in a channel. A chat that the user closed does not return.
+    pub(super) fn left(&mut self, index: usize, channel: &str, now: Moment) {
+        self.change_chat(index, channel, |chat| chat.is_joined = false);
+        self.members_changed(index, channel, now);
+        self.save_channels(index);
+    }
+
+    pub(super) fn forwarded(&mut self, index: usize, from: &str, to: &str) {
+        let network = self.networks[index].settings.name.clone();
+        for window in self.take_wishes(index, from) {
+            let text = format!("{from} leads to {to} on this network");
+            self.problem(Some(window), Some(&network), None, text);
+            self.wish(window, network.clone(), to.to_owned());
+        }
+        self.save_channels(index);
+    }
+
+    /// The server refused something in a chat.
+    pub(super) fn refused(&mut self, index: usize, code: u16, chat: &str, text: String) {
+        // The texts of the server can have a nick, so the journal gets only the number.
+        let name = self.networks[index].settings.name.clone();
+        tracing::info!("{name}: the server refused an action with {code}");
+        self.take_wishes(index, chat);
+        self.fail_channel(index, chat, &text);
+        if self.networks[index].client.wants(chat) && self.chat_id(index, chat).is_none() {
+            // Only a chat in the sidebar can be closed, and Halfop tries this channel at each start.
+            if let Err(error) = self.open_chat(index, chat) {
+                self.store_failed(&error);
+            }
+        }
+        self.problem(None, Some(&name), Some(chat), text);
+        self.save_channels(index);
+    }
+
+    pub(super) fn seen(&mut self, name: &str, chat: &str, line: i64) {
+        let Some((index, place)) = self.find_chat(name, chat) else { return };
+        let chat = &mut self.networks[index].chats[place];
+        if line <= chat.chat.seen {
+            return;
+        }
+        let stored = self.store.set_seen(chat.id, line).and_then(|()| self.store.unread(chat.id));
+        match stored {
+            Ok((unread, mentions)) => {
+                chat.chat.seen = line;
+                chat.chat.unread = unread;
+                chat.chat.mentions = mentions;
+                let chat = chat.chat.clone();
+                let subject = Subject { network: name.to_owned(), chat: chat.name.clone() };
+                self.notifications.seen(&subject, line, for_user(&chat));
+                self.tell(Notice::Chat { network: subject.network, chat });
+            }
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// The user clicked on a notification or on one of its buttons.
+    pub fn clicked(&mut self, subject: Subject, click: Click, now: Moment) {
+        let line = self.notifications.line(&subject);
+        if let Click::Open { token } = click {
+            self.effects.push_back(super::Effect::OpenWindow { subject, line, token });
+            return;
+        }
+        let Some((index, place)) = self.find_chat(&subject.network, &subject.chat) else { return };
+        let chat = &mut self.networks[index].chats[place];
+        if click == Click::MarkAsRead {
+            // A newer message that is not in the notification yet stays unread.
+            let line = line.filter(|_| self.notifications.is_waiting(&subject));
+            let line = line.unwrap_or(chat.last_line);
+            self.seen(&subject.network, &subject.chat, line);
+        } else {
+            chat.muted_until = now.time.as_second() + MUTE_TIME;
+            self.notifications.remove(&subject);
+            if let Err(error) = self.store.mute(chat.id, chat.muted_until) {
+                self.store_failed(&error);
+            }
+        }
+    }
+
+    /// Puts a line of a service where it belongs. A service never gets a chat of its own.
+    pub(super) fn service_line(
+        &mut self,
+        index: usize,
+        chat: &str,
+        mut line: halfop_irc::Line,
+        now: Moment,
+    ) {
+        let network = &self.networks[index];
+        let support = network.client.support();
+        if support.is_channel(chat) {
+            // The whole channel sees it.
+            let is_notice = line.kind == halfop_irc::Kind::Notice;
+            let kind = if is_notice { Kind::Service } else { super::kind(&line.kind) };
+            self.line(index, chat, line, kind, now);
+            return;
+        }
+        // A greeting names its channel: "[#rust] Welcome".
+        let greeting = line.text.strip_prefix('[').and_then(|text| text.split_once("] "));
+        let greeting = greeting.filter(|(channel, _)| {
+            support.is_channel(channel) && self.chat_id(index, channel).is_some()
+        });
+        let greeting = greeting.map(|(channel, text)| (channel.to_owned(), text.to_owned()));
+        let place = if let Some((channel, text)) = greeting {
+            line.text = text;
+            channel
+        } else {
+            let service = support.fold(chat);
+            let talk = network.talk.as_ref().filter(|talk| {
+                talk.service == service && now.at.duration_since(talk.start) < ANSWER_TIME
+            });
+            let place = talk.map(|talk| talk.chat.clone());
+            place.filter(|place| self.chat_id(index, place).is_some()).unwrap_or_default()
+        };
+        if line.is_own {
+            // The line says that only the service got it.
+            line.text = format!("/msg {chat} {}", command::without_secrets(chat, &line.text));
+        }
+        self.line(index, &place, line, Kind::Service, now);
+    }
+
+    /// Adds a line to a chat. While the history cannot be written, the line waits.
+    pub(super) fn line(
+        &mut self,
+        index: usize,
+        chat: &str,
+        line: halfop_irc::Line,
+        kind: Kind,
+        now: Moment,
+    ) {
+        let error = if self.late.is_empty() {
+            match self.add_line(index, chat, &line, &kind, now) {
+                Ok(()) => return,
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+        let network = self.networks[index].settings.name.clone();
+        if self.late.len() == MOST_LATE {
+            self.late.pop_front();
+        }
+        self.late.push_back(Late { network, chat: chat.to_owned(), line, kind });
+        self.next_late.get_or_insert(now.at + LATE_PAUSE);
+        if let Some(error) = error {
+            self.store_failed(&error);
+        }
+    }
+
+    /// Tries to save the lines that wait.
+    pub(super) fn save_late(&mut self, now: Moment) {
+        if self.next_late.is_none_or(|next| next > now.at) {
+            return;
+        }
+        self.next_late = None;
+        while let Some(late) = self.late.pop_front() {
+            let Some(index) = self.find(&late.network) else { continue };
+            if let Err(error) = self.add_line(index, &late.chat, &late.line, &late.kind, now) {
+                tracing::warn!(%error, "the history still cannot be written");
+                self.late.push_front(late);
+                self.next_late = Some(now.at + LATE_PAUSE);
+                break;
+            }
+        }
+    }
+
+    fn add_line(
+        &mut self,
+        index: usize,
+        chat: &str,
+        line: &halfop_irc::Line,
+        kind: &Kind,
+        now: Moment,
+    ) -> rusqlite::Result<()> {
+        let network = &self.networks[index];
+        let support = network.client.support();
+        // Only a private message opens a chat. A late line does not bring a closed channel back.
+        let can_open = kind.is_text() && !support.is_channel(chat);
+        if !can_open && self.chat_id(index, chat).is_none() {
+            return Ok(());
+        }
+        let is_mention =
+            kind.is_text() && !line.is_own && mentions(support, &line.text, network.client.nick());
+        // A bouncer sends what it kept without a word that it is old.
+        let is_old = line.is_old
+            || network.online.is_some_and(|online| {
+                online.time.as_second() - line.time.as_second() > CLOCK_ERROR
+            });
+        let place = self.open_chat(index, chat)?;
+        let network = &mut self.networks[index];
+        let state = &mut network.chats[place];
+        let new = NewLine {
+            time: state.place_in_time(line.time.as_millisecond(), is_old, now),
+            nick: &line.nick,
+            account: line.account.as_deref(),
+            kind: kind.clone(),
+            text: &line.text,
+            is_own: line.is_own,
+            is_mention,
+            message: line.id.as_deref(),
+            delivery: Delivery::Sent,
+        };
+        let Some(line) = self.store.add_line(state.id, &new)? else { return Ok(()) };
+        let (name, chat) = (network.settings.name.clone(), state.chat.name.clone());
+        let is_unread = line.kind.is_text() && !line.is_own;
+        if is_unread {
+            state.chat.unread += 1;
+            state.chat.mentions += u32::from(line.is_mention);
+        }
+        state.last_line = line.id;
+        state.last_time = state.last_time.max(line.time);
+        let is_muted = now.time.as_second() < state.muted_until;
+        if notifies(&line, &state.chat, is_old, is_muted) {
+            let subject = Subject { network: name.clone(), chat: chat.clone() };
+            let count = for_user(&state.chat);
+            self.notifications.message(subject, &state.chat, &line, count, now.at);
+        }
+        let view = is_unread.then(|| state.chat.clone());
+        self.tell(Notice::Line { network: name.clone(), chat, line });
+        if let Some(chat) = view {
+            self.tell(Notice::Chat { network: name, chat });
+        }
+        Ok(())
+    }
+
+    /// The place of a chat in its network. A new chat opens.
+    pub(super) fn open_chat(&mut self, index: usize, name: &str) -> rusqlite::Result<usize> {
+        let network = &mut self.networks[index];
+        let support = network.client.support();
+        let folded = support.fold(name);
+        if let Some(place) = network.chats.iter().position(|chat| chat.folded == folded) {
+            return Ok(place);
+        }
+        let is_channel = support.is_channel(name);
+        let stored = self.store.open_chat(&network.settings.name, &folded, name, is_channel)?;
+        let state = ChatState::load(&self.store, stored, &network.client, self.now)?;
+        let chat = state.chat.clone();
+        network.chats.push(state);
+        let place = network.chats.len() - 1;
+        let network = network.settings.name.clone();
+        self.tell(Notice::Chat { network, chat });
+        Ok(place)
+    }
+
+    /// Changes a chat that is open.
+    pub(super) fn change_chat(&mut self, index: usize, name: &str, change: impl FnOnce(&mut Chat)) {
+        let network = &mut self.networks[index];
+        let folded = network.client.support().fold(name);
+        if let Some(state) = network.chats.iter_mut().find(|chat| chat.folded == folded) {
+            change(&mut state.chat);
+            let (network, chat) = (network.settings.name.clone(), state.chat.clone());
+            self.tell(Notice::Chat { network, chat });
+        }
+    }
+
+    /// The rule for equal names is another one now, so two chats can become one.
+    pub(super) fn fold_again(&mut self, index: usize, now: Moment) {
+        let network = &mut self.networks[index];
+        let (name, support) = (network.settings.name.clone(), network.client.support().clone());
+        let case_mapping = support.case_mapping;
+        let stored = self.store.fold_again(&name, case_mapping, |name| support.fold(name));
+        match stored.and_then(|()| load(&self.store, &name, &network.client, now)) {
+            Ok(chats) => self.replace_chats(index, chats),
+            Err(error) => {
+                for chat in &mut network.chats {
+                    chat.folded = support.fold(&chat.chat.name);
+                }
+                self.store_failed(&error);
+            }
+        }
+    }
+
+    fn replace_chats(&mut self, index: usize, mut chats: Vec<ChatState>) {
+        let network = &mut self.networks[index];
+        for chat in &mut chats {
+            if let Some(old) = network.chats.iter().find(|old| old.id == chat.id) {
+                chat.last_line = old.last_line;
+            }
+        }
+        let old = std::mem::replace(&mut network.chats, chats);
+        let gone = old.into_iter().map(|chat| chat.chat.name);
+        let gone: Vec<_> =
+            gone.filter(|name| network.chats.iter().all(|chat| chat.chat.name != *name)).collect();
+        let name = network.settings.name.clone();
+        for chat in gone {
+            self.tell(Notice::ChatClosed { network: name.clone(), chat });
+        }
+        self.show_network(index);
+    }
+
+    pub(super) fn members_changed(&mut self, index: usize, channel: &str, now: Moment) {
+        let network = &self.networks[index];
+        let support = network.client.support();
+        for watch in &mut self.watches {
+            if watch.network == network.settings.name && support.is_same(&watch.chat, channel) {
+                watch.has_changed = true;
+                self.next_members.get_or_insert(now.at + MEMBERS_PAUSE);
+            }
+        }
+    }
+
+    pub(super) fn send_members(&mut self) {
+        for watch in &mut self.watches {
+            if !std::mem::take(&mut watch.has_changed) {
+                continue;
+            }
+            let network = self.networks.iter().find(|other| other.settings.name == watch.network);
+            let members = network.map_or_else(Vec::new, |network| members(network, &watch.chat));
+            self.effects.push_back(super::Effect::Notice {
+                to: Some(watch.window),
+                notice: Notice::Members {
+                    network: watch.network.clone(),
+                    chat: watch.chat.clone(),
+                    members,
+                },
+            });
+        }
+    }
+
+    /// The place of a network, and the place of the chat in it.
+    fn find_chat(&self, network: &str, name: &str) -> Option<(usize, usize)> {
+        let index = self.find(network)?;
+        let network = &self.networks[index];
+        let folded = network.client.support().fold(name);
+        Some((index, network.chats.iter().position(|chat| chat.folded == folded)?))
+    }
+
+    pub(super) fn chat_id(&self, index: usize, name: &str) -> Option<ChatId> {
+        let network = &self.networks[index];
+        let folded = network.client.support().fold(name);
+        network.chats.iter().find(|chat| chat.folded == folded).map(|chat| chat.id)
+    }
+
+    /// Reports that the history does not work. A damaged one is repaired at once.
+    pub(super) fn store_failed(&mut self, error: &rusqlite::Error) {
+        let reason = self.failure(error);
+        self.problem(None, None, None, reason);
+    }
+
+    /// What the user can know about a problem with the history.
+    pub(super) fn failure(&mut self, error: &rusqlite::Error) -> String {
+        tracing::error!(%error, "the history cannot be read or written");
+        if is_damage(error) {
+            self.repair();
+            return "The history was damaged. Halfop repaired it, so try it again".to_owned();
+        }
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+                "Another program uses the history of Halfop, so new messages appear later"
+                    .to_owned()
+            }
+            Some(ErrorCode::DiskFull) => {
+                "The disk is full, so Halfop cannot save new messages".to_owned()
+            }
+            _ => format!("The history cannot be saved: {error}"),
+        }
+    }
+
+    fn repair(&mut self) {
+        match self.store.repair() {
+            Ok(repair) => self.report(repair_report(&repair)),
+            Err(error) => {
+                tracing::error!(%error, "the history cannot be repaired");
+                if let Ok(store) = Store::in_memory() {
+                    self.store = store;
+                }
+                self.report(memory_report(&error.to_string()));
+            }
+        }
+        let now = self.now;
+        for index in 0..self.networks.len() {
+            let network = &self.networks[index];
+            match load(&self.store, &network.settings.name, &network.client, now) {
+                Ok(chats) => {
+                    self.replace_chats(index, chats);
+                    let channels = self.networks[index].client.channels();
+                    let channels: Vec<_> = channels.map(|channel| channel.name.clone()).collect();
+                    for channel in channels {
+                        // The next line of this chat tries it again.
+                        let _ = self.open_chat(index, &channel);
+                    }
+                }
+                Err(error) => tracing::error!(%error, "the chats cannot be read"),
+            }
+        }
+    }
+}
+
+/// Says what a repair saved.
+pub fn repair_report(repair: &Repair) -> Notice {
+    let Repair { kept, copied, lost } = repair;
+    let lost = match lost {
+        0 => "No other message is known to be lost.".to_owned(),
+        1 => "One line is lost.".to_owned(),
+        lost => format!("About {lost} lines are lost."),
+    };
+    Notice::Report {
+        title: "The History Was Damaged".to_owned(),
+        text: format!(
+            "Halfop copied {copied} lines into a new file. {lost} The damaged file is still there: {}",
+            kept.display()
+        ),
+    }
+}
+
+/// Says that nothing is saved.
+pub fn memory_report(reason: &str) -> Notice {
+    Notice::Report {
+        title: "The History Is Not Available".to_owned(),
+        text: format!(
+            "You can chat, but Halfop forgets new messages when it ends. The reason: {reason}"
+        ),
+    }
+}
+
+/// The number of unread messages for the user, which the window shows beside the chat.
+const fn for_user(chat: &Chat) -> u32 {
+    if chat.is_channel { chat.mentions } else { chat.unread }
+}
+
+fn members(network: &NetworkState, chat: &str) -> Vec<Member> {
+    let Some(channel) = network.client.channel(chat) else { return Vec::new() };
+    let members = channel.members(network.client.support()).into_iter();
+    members
+        .map(|member| Member {
+            nick: member.nick.clone(),
+            sign: member.signs.chars().take(1).collect(),
+            is_away: member.is_away,
+        })
+        .collect()
+}

@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use halfop_link::{Chat, Kind, Line};
+use halfop_link::{Cause, Chat, Kind, Line};
 
 use crate::settings::NotificationSettings;
 
@@ -70,7 +70,8 @@ enum News {
     Away {
         reason: String,
     },
-    LoginRefused {
+    Refused {
+        cause: Cause,
         reason: String,
     },
 }
@@ -79,7 +80,7 @@ impl News {
     const fn line(&self) -> Option<i64> {
         match self {
             Self::Message { line, .. } => Some(*line),
-            Self::Away { .. } | Self::LoginRefused { .. } => None,
+            Self::Away { .. } | Self::Refused { .. } => None,
         }
     }
 }
@@ -106,6 +107,10 @@ pub struct Notifications {
 impl Notifications {
     pub const fn new(settings: NotificationSettings) -> Self {
         Self { settings, is_online: true, entries: Vec::new(), changes: VecDeque::new() }
+    }
+
+    pub fn set_settings(&mut self, settings: NotificationSettings) {
+        self.settings = settings;
     }
 
     pub fn poll(&mut self) -> Option<Change> {
@@ -168,10 +173,10 @@ impl Notifications {
         }
     }
 
-    /// The network waits for another login from the user.
-    pub fn login_refused(&mut self, network: &str, reason: &str, now: Instant) {
+    /// The network waits for a decision of the user.
+    pub fn refused(&mut self, network: &str, cause: Cause, reason: &str, now: Instant) {
         let entry = self.entry(Subject::network(network));
-        entry.waiting = Some(News::LoginRefused { reason: reason.to_owned() });
+        entry.waiting = Some(News::Refused { cause, reason: reason.to_owned() });
         entry.due = Some(now);
     }
 
@@ -265,7 +270,14 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
             format!("{network} is unreachable"),
             format!("{}. Halfop keeps trying.", reason.trim_end_matches('.')),
         ),
-        News::LoginRefused { reason } => (format!("Cannot log in to {network}"), reason.clone()),
+        News::Refused { cause, reason } => {
+            let title = match cause {
+                Cause::Login => format!("Cannot log in to {network}"),
+                Cause::Nick => format!("{network} needs another nick"),
+                Cause::Ban => format!("{network} does not let you in"),
+            };
+            (title, reason.clone())
+        }
     };
     let has_buttons = matches!(news, News::Message { .. });
     Notification { title, body, has_buttons, has_sound }

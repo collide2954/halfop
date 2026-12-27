@@ -1,0 +1,528 @@
+//! The networks with their settings and connections.
+
+use std::collections::VecDeque;
+use std::io;
+use std::time::{Duration, Instant};
+
+use halfop_irc::{Client, Login, Moment, Output};
+use halfop_link::{Cause, NetworkSettings, Notice, Password, State};
+
+use super::{
+    ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, WindowId, chats,
+    client_settings,
+};
+use crate::notifications::Subject;
+use crate::settings;
+
+impl Hub {
+    pub(super) fn new_network(&self, settings: NetworkSettings) -> rusqlite::Result<NetworkState> {
+        let mut client = Client::new(client_settings(&settings, None));
+        // The names of the history follow the rule that the server named last.
+        let stored = self.store.network(&settings.name)?;
+        client.assume(stored.case_mapping);
+        Ok(NetworkState {
+            chats: chats::load(&self.store, &settings.name, &client, self.now)?,
+            settings,
+            client,
+            state: State::Offline,
+            connection: None,
+            outgoing: Vec::new(),
+            sent: VecDeque::new(),
+            talk: None,
+            asker: None,
+            attempts: 0,
+            online: None,
+            next_attempt: None,
+            offline_until: stored.offline_until,
+        })
+    }
+
+    /// What is wrong in new settings. The name can be that of the network itself.
+    fn problem_in(&self, settings: &NetworkSettings, name: Option<&str>) -> Option<String> {
+        let problem = settings::check(settings).map(|(_, problem)| problem);
+        problem.or_else(|| {
+            let is_taken = name != Some(&settings.name) && self.find(&settings.name).is_some();
+            is_taken.then(|| "Another network has this name".to_owned())
+        })
+    }
+
+    pub(super) fn add_network(
+        &mut self,
+        window: WindowId,
+        mut settings: NetworkSettings,
+        password: Option<Password>,
+        now: Moment,
+    ) {
+        settings.name = String::from(settings.name.trim());
+        if let Some(text) = self.problem_in(&settings, None) {
+            self.problem(Some(window), Some(&settings.name), None, text);
+            return;
+        }
+        let network = self.new_network(settings.clone()).map_err(io::Error::other);
+        let saved = network.and_then(|network| {
+            self.file.set_network(settings.clone())?;
+            Ok(network)
+        });
+        let network = match saved {
+            Ok(network) => NetworkState { asker: Some(window), ..network },
+            Err(error) => {
+                self.problem(Some(window), Some(&settings.name), None, error.to_string());
+                return;
+            }
+        };
+        if let Some(password) = password {
+            self.effects
+                .push_back(Effect::StorePassword { network: settings.name.clone(), password });
+        }
+        self.networks.push(network);
+        if self.networks.len() == 1 {
+            self.effects.push_back(Effect::StartAtLogin { is_on: true });
+        }
+        let index = self.networks.len() - 1;
+        self.show_network(index);
+        self.answer(window, Notice::Open { network: settings.name.clone(), chat: String::new() });
+        if let Some(channel) = settings.channels.into_iter().next() {
+            self.wish(window, settings.name, channel);
+        }
+        self.connect(index, now);
+    }
+
+    /// Sends the settings of a network for a form.
+    pub(super) fn show_settings(&mut self, window: WindowId, name: &str) {
+        let Some(index) = self.find(name) else { return };
+        let settings = self.networks[index].settings.clone();
+        match self.store.messages(name) {
+            Ok(messages) => self.answer(window, Notice::Settings { settings, messages }),
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    pub(super) fn change_network(
+        &mut self,
+        window: WindowId,
+        name: &str,
+        mut settings: NetworkSettings,
+        password: Option<Password>,
+        now: Moment,
+    ) {
+        let Some(index) = self.find(name) else { return };
+        settings.name = String::from(settings.name.trim());
+        // The form can be older than the last join.
+        settings.channels = self.networks[index].client.wanted().to_vec();
+        let new = settings.name.clone();
+        let is_renamed = new != name;
+        let problem = self.problem_in(&settings, Some(name)).or_else(|| {
+            self.file.change_network(name, settings.clone()).err().map(|error| error.to_string())
+        });
+        if let Some(text) = problem {
+            self.problem(Some(window), Some(name), None, text);
+            return;
+        }
+        let had_login = self.networks[index].settings.account.is_some();
+        if is_renamed {
+            self.rename(name, &new);
+        }
+        match password {
+            _ if settings.account.is_none() => {
+                if had_login {
+                    self.effects.push_back(Effect::DeletePassword { network: new.clone() });
+                }
+            }
+            Some(password) => {
+                self.effects.push_back(Effect::StorePassword { network: new.clone(), password });
+            }
+            None => {}
+        }
+        self.networks[index].asker = Some(window);
+        self.apply(index, settings, now);
+        self.show_network(index);
+        if is_renamed {
+            self.answer(window, Notice::Open { network: new, chat: String::new() });
+            self.tell(Notice::NetworkRemoved { network: name.to_owned() });
+        }
+    }
+
+    /// Moves all that belongs to a network to its new name.
+    fn rename(&mut self, name: &str, new: &str) {
+        if let Err(error) = self.store.rename_network(name, new) {
+            self.store_failed(&error);
+        }
+        self.notifications.remove_network(name);
+        self.wishes.retain(|wish| wish.network != name);
+        self.watches.retain(|watch| watch.network != name);
+        self.effects.push_back(Effect::MovePassword { from: name.to_owned(), to: new.to_owned() });
+    }
+
+    /// Uses new settings. An open connection stays, because only the user knows a good moment for a new one.
+    fn apply(&mut self, index: usize, settings: NetworkSettings, now: Moment) {
+        let network = &mut self.networks[index];
+        let old = std::mem::replace(&mut network.settings, settings);
+        let settings = client_settings(&network.settings, None);
+        match network.state {
+            State::Offline => network.client.set_settings(settings),
+            State::Online => {
+                if old.nick != network.settings.nick {
+                    network.client.change_nick(&network.settings.nick, now);
+                }
+                network.client.set_settings(settings);
+                self.take(index, now);
+            }
+            State::Connecting | State::Waiting { .. } | State::Refused { .. } => {
+                if network.connection.is_some() {
+                    self.disconnect(index, now);
+                }
+                self.networks[index].attempts = 0;
+                self.connect(index, now);
+            }
+        }
+    }
+
+    /// Keeps the new login, and connects with it.
+    pub(super) fn log_in(
+        &mut self,
+        window: WindowId,
+        name: &str,
+        account: String,
+        password: Password,
+        now: Moment,
+    ) {
+        let Some(index) = self.find(name) else { return };
+        let settings =
+            NetworkSettings { account: Some(account), ..self.networks[index].settings.clone() };
+        if let Err(error) = self.file.set_network(settings.clone()) {
+            self.problem(Some(window), Some(name), None, error.to_string());
+            return;
+        }
+        self.networks[index].settings = settings;
+        self.effects.push_back(Effect::StorePassword { network: name.to_owned(), password });
+        if self.networks[index].connection.is_some() {
+            self.disconnect(index, now);
+        }
+        self.networks[index].attempts = 0;
+        self.networks[index].asker = Some(window);
+        self.connect(index, now);
+    }
+
+    pub(super) fn remove_network(
+        &mut self,
+        window: WindowId,
+        name: &str,
+        deletes_history: bool,
+        now: Moment,
+    ) {
+        let Some(index) = self.find(name) else { return };
+        if let Err(error) = self.file.remove_network(name) {
+            self.problem(Some(window), Some(name), None, error.to_string());
+            return;
+        }
+        self.forget(index, now);
+        self.effects.push_back(Effect::DeletePassword { network: name.to_owned() });
+        if deletes_history && let Err(error) = self.store.delete_network(name) {
+            self.store_failed(&error);
+        }
+        if self.networks.is_empty() {
+            self.effects.push_back(Effect::StartAtLogin { is_on: false });
+        }
+    }
+
+    /// Ends a network that is no longer in the settings.
+    fn forget(&mut self, index: usize, now: Moment) {
+        self.disconnect(index, now);
+        let network = self.networks.remove(index);
+        let name = network.settings.name;
+        self.notifications.remove_network(&name);
+        self.late.retain(|late| late.network != name);
+        self.tell(Notice::NetworkRemoved { network: name });
+    }
+
+    /// Whether a change of the settings file matters now. A mistake can be repaired without a window.
+    pub fn follows_file(&self) -> bool {
+        !self.windows.is_empty() || self.file.mistake().is_some()
+    }
+
+    /// Follows the settings file after the user changed it with another program.
+    pub fn check_file(&mut self, now: Moment) {
+        self.now = now;
+        if !self.file.refresh() {
+            return;
+        }
+        self.notifications.set_settings(self.file.notifications().clone());
+        let new = self.file.networks().to_vec();
+        for index in (0..self.networks.len()).rev() {
+            let name = &self.networks[index].settings.name;
+            if new.iter().all(|settings| settings.name != *name) {
+                // The history and the password stay, because the name can come back.
+                self.forget(index, now);
+            }
+        }
+        for settings in new {
+            let Some(index) = self.find(&settings.name) else {
+                self.add_from_file(settings, now);
+                continue;
+            };
+            if self.networks[index].settings != settings {
+                self.follow_channels(index, &settings.channels, now);
+                self.apply(index, settings, now);
+                self.show_network(index);
+            }
+        }
+        self.tell(Notice::SettingsFile { mistake: self.file.mistake().cloned() });
+    }
+
+    fn add_from_file(&mut self, settings: NetworkSettings, now: Moment) {
+        match self.new_network(settings) {
+            Ok(network) => {
+                let connects = network.settings.connect;
+                self.networks.push(network);
+                let index = self.networks.len() - 1;
+                self.show_network(index);
+                if connects {
+                    self.connect(index, now);
+                }
+            }
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// Joins and leaves channels until they are those of the settings.
+    fn follow_channels(&mut self, index: usize, channels: &[String], now: Moment) {
+        let client = &mut self.networks[index].client;
+        let support = client.support().clone();
+        let is_in = |list: &[String], name: &str| list.iter().any(|one| support.is_same(one, name));
+        let old = client.wanted().to_vec();
+        for channel in channels.iter().filter(|channel| !is_in(&old, channel)) {
+            client.join(channel, now);
+        }
+        for channel in old.iter().filter(|channel| !is_in(channels, channel)) {
+            client.leave(channel, now);
+        }
+        self.take(index, now);
+    }
+
+    /// Writes the channels to the settings file, so that the next start joins them again.
+    pub(super) fn save_channels(&mut self, index: usize) {
+        let network = &mut self.networks[index];
+        let channels = network.client.wanted().to_vec();
+        if network.settings.channels == channels {
+            return;
+        }
+        let name = network.settings.name.clone();
+        network.settings.channels.clone_from(&channels);
+        if let Err(error) = self.file.set_channels(&name, &channels) {
+            self.problem(None, Some(&name), None, error.to_string());
+        }
+    }
+
+    pub(super) fn connect_by_hand(&mut self, window: WindowId, index: usize, now: Moment) {
+        let network = &mut self.networks[index];
+        if network.state == State::Connecting {
+            return;
+        }
+        if network.connection.is_some() {
+            self.disconnect(index, now);
+        }
+        self.networks[index].attempts = 0;
+        self.networks[index].asker = Some(window);
+        self.connect(index, now);
+    }
+
+    /// Stays offline until this time, or until the user connects again.
+    pub(super) fn disconnect_by_hand(&mut self, index: usize, until: Option<i64>, now: Moment) {
+        self.disconnect(index, now);
+        self.fail_waiting(index, "You disconnected the network");
+        let network = &mut self.networks[index];
+        network.offline_until = until.unwrap_or(i64::MAX);
+        let stored = self.store.set_offline_until(&network.settings.name, network.offline_until);
+        if let Err(error) = stored {
+            self.store_failed(&error);
+        }
+        self.show_network(index);
+    }
+
+    /// When a network comes back that the user disconnected for a while.
+    pub(super) fn end_of_pause(&self, network: &NetworkState) -> Option<Instant> {
+        if network.state != State::Offline || [0, i64::MAX].contains(&network.offline_until) {
+            return None;
+        }
+        let seconds = network.offline_until - self.now.time.as_second();
+        Some(self.now.at + Duration::from_secs(u64::try_from(seconds).unwrap_or_default()))
+    }
+
+    /// Connects the networks whose pause is over.
+    pub(super) fn end_pauses(&mut self, now: Moment) {
+        for index in 0..self.networks.len() {
+            if self.end_of_pause(&self.networks[index]).is_some_and(|end| end <= now.at) {
+                self.connect(index, now);
+            }
+        }
+    }
+
+    pub(super) fn connect(&mut self, index: usize, now: Moment) {
+        self.last_connection += 1;
+        let connection = ConnectionId(self.last_connection);
+        let network = &mut self.networks[index];
+        network.connection = Some(connection);
+        network.next_attempt = None;
+        if std::mem::take(&mut network.offline_until) != 0
+            && let Err(error) = self.store.set_offline_until(&network.settings.name, 0)
+        {
+            tracing::warn!(%error, "the end of a pause cannot be saved");
+        }
+        let name = network.settings.name.clone();
+        if let State::Refused { .. } = std::mem::replace(&mut network.state, State::Connecting) {
+            self.notifications.remove(&Subject::network(&name));
+        }
+        if network.settings.account.is_some() {
+            self.effects.push_back(Effect::LoadPassword { connection, network: name });
+        } else {
+            self.open(index, connection, None);
+        }
+        self.show_network(index);
+        self.take(index, now);
+    }
+
+    fn open(&mut self, index: usize, connection: ConnectionId, login: Option<Login>) {
+        let network = &mut self.networks[index];
+        network.client.set_settings(client_settings(&network.settings, login));
+        let NetworkSettings { name, host, port, tls, .. } = network.settings.clone();
+        let way = if tls { "with TLS" } else { "without encryption" };
+        tracing::info!("{name}: connecting to {host} on port {port} {way}");
+        self.effects.push_back(Effect::Open { connection, host, port, tls });
+    }
+
+    /// The answer to [`Effect::LoadPassword`].
+    pub fn password(
+        &mut self,
+        connection: ConnectionId,
+        answer: Result<Option<Password>, String>,
+        now: Moment,
+    ) {
+        self.now = now;
+        let Some(index) = self.find_connection(connection) else { return };
+        let account = self.networks[index].settings.account.clone().unwrap_or_default();
+        match answer {
+            Ok(Some(Password(password))) => {
+                self.open(index, connection, Some(Login { account, password }));
+            }
+            Ok(None) => {
+                let reason = "The keyring lacks a password for this network".to_owned();
+                tracing::warn!(
+                    "{}: no password in the keyring",
+                    self.networks[index].settings.name
+                );
+                self.refuse(index, Cause::Login, reason, now);
+            }
+            Err(error) => {
+                let name = &self.networks[index].settings.name;
+                tracing::warn!("{name}: the keyring cannot be read: {error}");
+                let reason = format!("The keyring cannot be read: {error}");
+                self.refuse(index, Cause::Login, reason, now);
+            }
+        }
+    }
+
+    pub fn connected(&mut self, connection: ConnectionId, now: Moment) {
+        self.now = now;
+        if let Some(index) = self.find_connection(connection) {
+            self.networks[index].client.open(now);
+            self.take(index, now);
+        }
+    }
+
+    pub fn received(&mut self, connection: ConnectionId, bytes: &[u8], now: Moment) {
+        self.now = now;
+        if let Some(index) = self.find_connection(connection) {
+            self.networks[index].client.receive(bytes, now);
+            self.take(index, now);
+        }
+    }
+
+    /// A connection ended, or never began.
+    pub fn disconnected(&mut self, connection: ConnectionId, reason: String, now: Moment) {
+        self.now = now;
+        let Some(index) = self.find_connection(connection) else { return };
+        let network = &mut self.networks[index];
+        network.connection = None;
+        network.asker = None;
+        network.client.closed();
+        if network.online.take().is_some_and(|online| now.at.duration_since(online.at) >= GOOD) {
+            network.attempts = 0;
+        }
+        let pause = FIRST_PAUSE.saturating_mul(1 << network.attempts.min(16)).min(LONGEST_PAUSE);
+        // Without a difference, all networks and all users would return at the same moment.
+        let spread = u64::from(now.time.subsec_nanosecond().unsigned_abs()) % 1000;
+        let pause = pause + Duration::from_millis(spread);
+        network.attempts += 1;
+        network.next_attempt = Some(now.at + pause);
+        let name = &network.settings.name;
+        tracing::warn!("{name}: {reason}. The next attempt is in {} s", pause.as_secs());
+        self.notifications.away(name, &reason, now.at);
+        let until = now.time.as_second() + i64::try_from(pause.as_secs()).unwrap_or_default();
+        network.state = State::Waiting { until, reason };
+        self.take(index, now);
+        self.show_network(index);
+    }
+
+    /// The connection of the computer to the internet came back or went away.
+    pub fn set_online(&mut self, is_online: bool, now: Moment) {
+        self.notifications.set_online(is_online, now.at);
+        if is_online {
+            self.wake(now);
+        }
+    }
+
+    /// The computer woke up, or its network came back. Waiting networks connect at once.
+    pub fn wake(&mut self, now: Moment) {
+        self.now = now;
+        tracing::info!("The computer or its network is back");
+        self.notifications.wake(now.at);
+        for index in 0..self.networks.len() {
+            let network = &mut self.networks[index];
+            if network.next_attempt.is_some() {
+                network.attempts = 0;
+                self.connect(index, now);
+            } else {
+                network.client.check(now);
+                self.take(index, now);
+            }
+        }
+        self.end_pauses(now);
+    }
+
+    pub(super) fn disconnect(&mut self, index: usize, now: Moment) {
+        let network = &mut self.networks[index];
+        network.next_attempt = None;
+        network.online = None;
+        network.state = State::Offline;
+        self.notifications.remove(&Subject::network(&network.settings.name));
+        if let Some(connection) = network.connection.take() {
+            tracing::info!("{}: disconnected", network.settings.name);
+            if network.client.is_online() {
+                network.client.quit(None);
+                while let Some(output) = network.client.poll() {
+                    if let Output::Send(bytes) = output {
+                        self.effects.push_back(Effect::Send { connection, bytes });
+                    }
+                }
+            }
+            self.effects.push_back(Effect::Close { connection });
+        }
+        self.networks[index].client.closed();
+        self.take(index, now);
+        self.show_network(index);
+    }
+
+    /// Stops until the user changes something.
+    pub(super) fn refuse(&mut self, index: usize, cause: Cause, reason: String, now: Moment) {
+        self.disconnect(index, now);
+        self.fail_waiting(index, "The network does not let you in");
+        let network = &mut self.networks[index];
+        let name = &network.settings.name;
+        tracing::warn!("{name}: waiting for the user");
+        if network.asker.is_none() {
+            self.notifications.refused(name, cause, &reason, now.at);
+        }
+        network.state = State::Refused { reason, cause };
+        self.show_network(index);
+    }
+}

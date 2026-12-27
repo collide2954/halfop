@@ -1,11 +1,14 @@
 //! The changes that each message of the server makes.
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::channel::{Channel, Member};
 use crate::client::{Client, Moment};
 use crate::service::{is_from_service, is_service};
-use crate::{Event, Kind, Line, Message};
+use crate::{Event, Kind, Line, Message, Output};
+
+/// A message needs a moment to arrive, so a smaller difference is no error of a clock.
+const CLOCK_TOLERANCE: SignedDuration = SignedDuration::from_secs(3);
 
 impl Client {
     pub(crate) fn handle(&mut self, message: &Message, now: Moment) {
@@ -20,10 +23,15 @@ impl Client {
             "902" | "904" | "905" | "906" if !self.is_online() => {
                 self.refuse_login(message.command.parse().ok(), last(message));
             }
-            "001" => self.handle_welcome(message),
+            "001" => self.handle_welcome(message, now),
             "005" => self.handle_support(message),
             "376" | "422" => self.finish_registration(now),
-            "432" | "433" | "436" | "437" => self.handle_refused_nick(message),
+            "432" | "433" | "436" | "437" if !self.support.is_channel(message.param(1)) => {
+                self.handle_refused_nick(message);
+            }
+            // OFTC and others accept a login only after the connection.
+            "900" if self.is_online() => self.join_refused(now),
+            "465" => self.stop(last(message)),
             "BATCH" => self.handle_batch(message),
             "JOIN" => self.handle_join(message, now),
             "PART" => self.handle_part(message, now),
@@ -43,6 +51,7 @@ impl Client {
                 member.account = account(message.param(0));
             }),
             "PRIVMSG" | "NOTICE" => self.handle_text(message, now),
+            "ERROR" if is_ban(last(message)) => self.stop(last(message)),
             "ERROR" => self.event(Event::Server { text: last(message).to_owned() }),
             "FAIL" | "WARN" | "NOTE" => {
                 self.event(Event::Server { text: last(message).to_owned() });
@@ -51,7 +60,13 @@ impl Client {
         }
     }
 
-    fn handle_welcome(&mut self, message: &Message) {
+    fn handle_welcome(&mut self, message: &Message, now: Moment) {
+        // All times then follow the clock of this computer, so lines of both sides have one order.
+        if let Some(time) = time(message) {
+            let error = time.duration_since(now.time);
+            let is_small = error.abs() < CLOCK_TOLERANCE;
+            self.clock_error = if is_small { SignedDuration::ZERO } else { error };
+        }
         message.param(0).clone_into(&mut self.nick);
         self.registration.is_done = true;
         self.event(Event::Online { nick: self.nick.clone() });
@@ -60,13 +75,25 @@ impl Client {
 
     fn handle_support(&mut self, message: &Message) {
         let end = message.params.len().saturating_sub(1);
-        let before = self.support.network.clone();
+        let (before, case_mapping) = (self.support.network.clone(), self.support.case_mapping);
         self.support.read(message.params.iter().take(end).skip(1).map(String::as_str));
         if let Some(name) =
             self.support.network.clone().filter(|name| Some(name) != before.as_ref())
         {
             self.event(Event::Network { name });
         }
+        if self.support.case_mapping != case_mapping {
+            let channels = std::mem::take(&mut self.channels).into_values();
+            self.channels =
+                channels.map(|channel| (self.support.fold(&channel.name), channel)).collect();
+            self.event(Event::CaseMapping);
+        }
+    }
+
+    /// The network does not want the user, so the client does not come back by itself.
+    fn stop(&mut self, text: &str) {
+        self.event(Event::Banned { text: text.to_owned() });
+        self.output.push_back(Output::Close);
     }
 
     fn finish_registration(&mut self, now: Moment) {
@@ -74,16 +101,22 @@ impl Client {
         if !self.channels.is_empty() {
             return;
         }
-        for channel in self.wanted.clone() {
-            self.send(&Message::new("JOIN", [channel]), now);
-        }
+        self.join_later(self.wanted.clone(), now);
+    }
+
+    /// Tries the channels again that did not let the user in without a login.
+    fn join_refused(&mut self, now: Moment) {
+        let refused = std::mem::take(&mut self.refused);
+        self.join_later(refused, now);
     }
 
     fn handle_refused_nick(&mut self, message: &Message) {
         if self.is_online() {
-            self.event(Event::Server { text: format!("{}: {}", message.param(1), last(message)) });
+            let code = message.command.parse().unwrap_or_default();
+            let text = format!("{}: {}", message.param(1), last(message));
+            self.event(Event::Refused { code, chat: String::new(), text });
         } else {
-            self.take_next_nick();
+            self.take_next_nick(message);
         }
     }
 
@@ -99,12 +132,23 @@ impl Client {
     fn handle_join(&mut self, message: &Message, now: Moment) {
         let (nick, name) = (message.from(), message.param(0));
         if self.is_me(nick) {
+            // The user can close a channel before the server has handled the way in.
+            let support = &self.support;
+            if !support.is_valid_channel(name)
+                || self.leaving.iter().any(|other| support.is_same(other, name))
+            {
+                return;
+            }
             if let Some(source) = &message.source
                 && let (Some(user), Some(host)) = (&source.user, &source.host)
             {
                 self.address = Some(format!("{user}@{host}"));
             }
-            self.want(name);
+            // A server can put the user into a channel that nobody asked for. The settings stay without it.
+            let support = &self.support;
+            for list in [&mut self.new, &mut self.refused] {
+                list.retain(|other| !support.is_same(other, name));
+            }
             self.channels.insert(self.support.fold(name), Channel::new(name));
             self.event(Event::Joined { channel: name.to_owned() });
         }
@@ -120,6 +164,9 @@ impl Client {
 
     fn handle_part(&mut self, message: &Message, now: Moment) {
         let (nick, name) = (message.from(), message.param(0));
+        if self.is_me(nick) {
+            self.has_left(name);
+        }
         self.show(name, message, Kind::Leave, message.param(1).to_owned(), now);
         self.remove(nick, name);
     }
@@ -177,6 +224,10 @@ impl Client {
     fn handle_mode(&mut self, message: &Message, now: Moment) {
         let name = message.param(0);
         if !self.support.is_channel(name) {
+            // Some networks tell the user about a login only with this mode.
+            if self.is_me(name) && has_login_mode(message.param(1)) {
+                self.join_refused(now);
+            }
             return;
         }
         self.show(name, message, Kind::Mode, message.params[1..].join(" "), now);
@@ -290,13 +341,16 @@ impl Client {
                 }
             }
         };
+        if is_own && self.confirm(chat, text, message.tag("msgid")) {
+            return;
+        }
         self.show(chat, message, kind, text.to_owned(), now);
     }
 
     fn answer_version(&mut self, nick: &str, now: Moment) {
         if let Some(version) = &self.settings.version {
             let answer = format!("\u{1}VERSION {version}\u{1}");
-            self.send(&Message::new("NOTICE", [nick, &answer]), now);
+            self.answer(&Message::new("NOTICE", [nick, &answer]), now);
         }
     }
 
@@ -304,20 +358,22 @@ impl Client {
         let Ok(number) = command.parse::<u16>() else { return };
         let chat = message.param(1);
         if number == 470 {
-            self.forget(chat);
             let (from, to) = (chat.to_owned(), message.param(2).to_owned());
+            if self.wants(&from) && self.support.is_valid_channel(&to) {
+                self.forget(&from);
+                if !self.wants(&to) {
+                    self.wanted.push(to.clone());
+                    self.new.push(to.clone());
+                }
+            }
             self.event(Event::Forwarded { from, to });
             return;
         }
         let is_chat = message.params.len() > 2
-            && (self.support.is_channel(chat) || matches!(number, 401 | 404));
-        if (400..600).contains(&number) && is_chat {
-            if matches!(number, 403 | 405 | 471 | 473 | 474 | 475 | 477) {
-                // The next connection would get the same answer.
-                self.forget(chat);
-            }
-            let (chat, text) = (chat.to_owned(), last(message).to_owned());
-            self.event(Event::Refused { code: number, chat, text });
+            && (self.support.is_channel(chat)
+                || matches!(number, 401 | 404 | 477 | 486 | 531 | 716));
+        if ((400..600).contains(&number) || number == 716) && is_chat {
+            self.handle_refusal(number, chat, last(message));
             return;
         }
         let text = match number {
@@ -337,9 +393,34 @@ impl Client {
         self.event(Event::Server { text });
     }
 
+    /// The server refused something in a chat.
+    fn handle_refusal(&mut self, code: u16, chat: &str, text: &str) {
+        if code == 442 && self.has_left(chat) {
+            return;
+        }
+        let is_join = matches!(code, 403 | 405 | 437 | 471 | 473 | 474 | 475 | 476 | 477 | 489)
+            && self.channel(chat).is_none()
+            && self.support.is_channel(chat);
+        if is_join {
+            let support = &self.support;
+            if self.new.iter().any(|new| support.is_same(new, chat)) {
+                // The user hears about it now, and asks again or not.
+                self.forget(chat);
+            } else if self.wants(chat)
+                && !self.refused.iter().any(|other| support.is_same(other, chat))
+            {
+                // The channel can be full, or the login comes later.
+                self.refused.push(chat.to_owned());
+            }
+        } else if self.refuse_message(chat, text) {
+            return;
+        }
+        self.event(Event::Refused { code, chat: chat.to_owned(), text: text.to_owned() });
+    }
+
     /// Adds a line to a chat.
     fn show(&mut self, chat: &str, message: &Message, kind: Kind, text: String, now: Moment) {
-        let time = message.tag("time").and_then(|time| time.parse::<Timestamp>().ok());
+        let time = time(message).and_then(|time| time.checked_sub(self.clock_error).ok());
         let is_old = message
             .tag("batch")
             .and_then(|batch| self.batches.get(batch))
@@ -373,9 +454,32 @@ impl Client {
     }
 }
 
+fn time(message: &Message) -> Option<Timestamp> {
+    message.tag("time").and_then(|time| time.parse().ok())
+}
+
 /// A star stands for a person without a login.
 fn account(name: &str) -> Option<String> {
     (name != "*" && !name.is_empty()).then(|| name.to_owned())
+}
+
+/// Networks announce a ban in the text of the last message. Other reasons to close a connection pass.
+fn is_ban(text: &str) -> bool {
+    const SIGNS: [&str; 7] = ["k-line", "g-line", "z-line", "d-line", "gline", "kline", "banned"];
+    let text = text.to_lowercase();
+    SIGNS.iter().any(|sign| text.contains(sign))
+}
+
+/// Whether the modes of a person now say that this person is logged in.
+fn has_login_mode(modes: &str) -> bool {
+    let mut is_set = true;
+    modes.chars().any(|mode| match mode {
+        '+' | '-' => {
+            is_set = mode == '+';
+            false
+        }
+        _ => is_set && matches!(mode, 'r' | 'R'),
+    })
 }
 
 fn last(message: &Message) -> &str {

@@ -1,0 +1,336 @@
+#![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
+
+#[expect(dead_code, reason = "the other tests of the hub use the rest")]
+mod world;
+
+use std::fs;
+
+use halfop_link::{Cause, NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_service::hub::Effect;
+use world::{WINDOW, World, network};
+
+fn name() -> String {
+    "Test".to_owned()
+}
+
+fn change(settings: NetworkSettings, password: Option<&str>) -> Request {
+    let password = password.map(|password| Password(password.to_owned()));
+    Request::ChangeNetwork { network: name(), settings, password }
+}
+
+fn opens(world: &World) -> Vec<&str> {
+    let effects = world.effects.iter();
+    effects
+        .filter_map(|effect| match effect {
+            Effect::Open { host, .. } => Some(host.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn file(world: &World) -> String {
+    fs::read_to_string(world.folder.path().join("settings.toml")).unwrap()
+}
+
+#[test]
+fn a_nick_that_nobody_can_have_waits_for_the_user() {
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    world.connect();
+    for _ in 0..20 {
+        let nick = world.sent().last().unwrap().strip_prefix("NICK ").unwrap_or("ada").to_owned();
+        world.receive(&format!(":irc.test 433 * {nick} :Nickname is already in use"));
+    }
+    assert!(world.sent().len() < 15, "{:?}", world.sent());
+    let State::Refused { reason, cause: Cause::Nick } = world.state() else {
+        panic!("{:?}", world.state())
+    };
+    assert_eq!(reason, "You cannot have the nick ada: Nickname is already in use");
+    assert_eq!(world.hub.next_tick(), None, "no attempt follows");
+    world.effects.clear();
+    world.request(change(NetworkSettings { nick: "lovelace".to_owned(), ..network() }, None));
+    assert_eq!(opens(&world), ["irc.test"], "a new nick starts another attempt");
+}
+
+#[test]
+fn a_ban_ends_the_attempts() {
+    let mut world = World::online();
+    world.receive("ERROR :Closing Link: home.test (K-Lined)");
+    assert!(matches!(world.state(), State::Refused { cause: Cause::Ban, .. }));
+    assert_eq!(world.hub.next_tick().filter(|next| *next > world.now().at), None);
+    world.effects.clear();
+    world.wait(600);
+    assert_eq!(opens(&world), [""; 0]);
+    world.request(Request::Connect { network: name() });
+    assert_eq!(opens(&world), ["irc.test"]);
+}
+
+#[test]
+fn a_disconnected_network_stays_so_until_the_user_connects() {
+    let mut world = World::online();
+    world.request(Request::Disconnect { network: name(), until: None });
+    assert_eq!(world.state(), &State::Offline);
+    for _ in 0..2 {
+        world.restart();
+        world.act(|hub, _, now| hub.wake(now));
+        world.wait(600);
+        assert_eq!(opens(&world), [""; 0]);
+    }
+    assert!(file(&world).contains("connect = true"), "the switch for the login stays");
+    world.request(Request::Connect { network: name() });
+    world.restart();
+    assert_eq!(world.networks()[0].state, State::Connecting);
+}
+
+#[test]
+fn a_network_can_be_away_for_an_hour() {
+    let mut world = World::online();
+    let until = world.now().time.as_second() + 3600;
+    world.request(Request::Disconnect { network: name(), until: Some(until) });
+    let away = |world: &World| {
+        world.notices().into_iter().rev().find_map(|notice| match notice {
+            Notice::Network { network } => Some(network.offline_until),
+            Notice::Networks { networks } => Some(networks[0].offline_until),
+            _ => None,
+        })
+    };
+    assert_eq!(away(&world), Some(Some(until)));
+    world.wait(1800);
+    world.restart();
+    assert_eq!(away(&world), Some(Some(until)));
+    world.wait(1795);
+    assert_eq!(opens(&world), [""; 0]);
+    world.wait(10);
+    assert_eq!(opens(&world), ["irc.test"]);
+    assert_eq!(away(&world), Some(None));
+}
+
+#[test]
+fn settings_go_to_a_form_and_come_back() {
+    let mut world = World::online();
+    world.receive(":ben!b@test PRIVMSG #rust :hello");
+    world.effects.clear();
+    world.request(Request::Settings { network: name() });
+    let [Notice::Settings { settings, messages: 1 }] = world.notices()[..] else {
+        panic!("{:?}", world.effects)
+    };
+    assert_eq!(*settings, network());
+    // The form was open while the user joined another channel.
+    world.say("", "/join #gtk");
+    world.receive(":ada!a@test JOIN #gtk");
+    world.effects.clear();
+    let second_nick = Some("ada2".to_owned());
+    let settings = NetworkSettings { nick: "lovelace".to_owned(), second_nick, ..network() };
+    world.request(change(settings, None));
+    assert_eq!(world.sent(), ["NICK lovelace"]);
+    assert_eq!(opens(&world), [""; 0]);
+    let text = file(&world);
+    assert!(text.contains("nick = \"lovelace\"") && text.contains("#gtk"), "{text}");
+}
+
+#[test]
+fn a_new_server_waits_for_the_user_while_the_old_one_works() {
+    let mut world = World::online();
+    let settings = NetworkSettings { host: "other.test".to_owned(), ..network() };
+    world.request(change(settings.clone(), None));
+    assert!(world.sent().is_empty() && opens(&world).is_empty());
+    world.request(Request::Connect { network: name() });
+    assert_eq!(world.sent(), ["QUIT"]);
+    assert_eq!(opens(&world), ["other.test"]);
+
+    let mut world = World::online();
+    world.lose();
+    world.effects.clear();
+    world.request(change(settings, None));
+    assert_eq!(opens(&world), ["other.test"], "a waiting network has nothing to lose");
+}
+
+#[test]
+fn a_network_can_have_another_name() {
+    let mut world = World::online();
+    world.receive(":ben!b@test PRIVMSG #rust :hello");
+    world.effects.clear();
+    let settings = NetworkSettings { name: "Home".to_owned(), ..network() };
+    world.request(change(settings, None));
+    let from_to = Effect::MovePassword { from: name(), to: "Home".to_owned() };
+    assert!(world.effects.contains(&from_to));
+    let last = world.notices().into_iter().last().unwrap();
+    assert_eq!(*last, Notice::NetworkRemoved { network: name() });
+    let (network, chat) = ("Home".to_owned(), "#rust".to_owned());
+    world.effects.clear();
+    world.request(Request::History { network, chat, before: None, limit: 9 });
+    assert!(matches!(world.notices()[..], [Notice::History { lines, .. }] if lines.len() == 2));
+    world.restart();
+    assert_eq!(world.networks()[0].name, "Home");
+}
+
+#[test]
+fn an_account_can_come_and_go() {
+    let mut world = World::online();
+    let settings = NetworkSettings { account: Some("ada".to_owned()), ..network() };
+    world.request(change(settings, Some("secret")));
+    let password = Password("secret".to_owned());
+    let store = Effect::StorePassword { network: name(), password };
+    assert!(world.effects.contains(&store));
+    world.request(change(network(), None));
+    assert!(world.effects.contains(&Effect::DeletePassword { network: name() }));
+    assert!(!file(&world).contains("account"));
+}
+
+#[test]
+fn wrong_changes_have_no_effect() {
+    let mut world = World::online();
+    let other = NetworkSettings { name: "Other".to_owned(), ..network() };
+    world.request(Request::AddNetwork { settings: other.clone(), password: None });
+    let before = file(&world);
+    for settings in [
+        other,
+        NetworkSettings { name: String::new(), ..network() },
+        NetworkSettings { nick: "a da".to_owned(), ..network() },
+        NetworkSettings { second_nick: Some("José".to_owned()), ..network() },
+    ] {
+        world.effects.clear();
+        world.request(change(settings, None));
+        assert_eq!((world.effects.len(), world.problems().len()), (1, 1));
+        assert_eq!(file(&world), before);
+    }
+}
+
+#[test]
+fn the_history_goes_only_if_the_user_wants_it() {
+    for deletes_history in [false, true] {
+        let mut world = World::online();
+        world.receive(":ben!b@test PRIVMSG #rust :hello");
+        world.request(Request::RemoveNetwork { network: name(), deletes_history });
+        world.request(Request::AddNetwork { settings: network(), password: None });
+        world.accept();
+        let has_old = world.history("#rust").contains(&"ben hello".to_owned());
+        assert_eq!(has_old, !deletes_history);
+    }
+}
+
+#[test]
+fn a_channel_that_refuses_the_user_stays_and_can_be_closed() {
+    let mut world = World::online();
+    world.restart();
+    world.connect();
+    world.receive(":irc.test CAP * LS :");
+    world.receive(":irc.test 001 ada :Welcome");
+    world.receive(":irc.test 422 ada :No message");
+    world.receive(":irc.test 477 ada #rust :You need a registered nick");
+    assert!(file(&world).contains("\"#rust\""));
+    // The login comes later, for example with a command for a service.
+    world.effects.clear();
+    world.receive(":irc.test 900 ada ada!a@test ada :You are now logged in");
+    assert_eq!(world.sent(), ["JOIN #rust"]);
+    world.receive(":irc.test 477 ada #rust :You need a registered nick");
+    world.request(Request::Close { network: name(), chat: "#rust".to_owned() });
+    assert!(!file(&world).contains("#rust"));
+}
+
+#[test]
+fn a_kick_is_saved_and_a_closed_channel_stays_closed() {
+    let mut world = World::online();
+    world.receive(":ben!b@test KICK #rust ada :no");
+    assert!(!world.chat("#rust").is_joined);
+    assert!(!file(&world).contains("#rust"), "the next start does not go back");
+
+    let mut world = World::online();
+    world.request(Request::Close { network: name(), chat: "#rust".to_owned() });
+    world.effects.clear();
+    world.receive(":ben!b@test PRIVMSG #rust :one more word");
+    world.receive(":irc.test 332 ada #rust :A topic");
+    world.receive(":ada!a@test JOIN #rust");
+    world.receive(":ada!a@test PART #rust");
+    let is_chat = |notice: &&Notice| matches!(notice, Notice::Chat { .. } | Notice::Line { .. });
+    assert_eq!(world.notices().iter().filter(|notice| is_chat(notice)).count(), 0);
+}
+
+#[test]
+fn a_server_cannot_fill_the_settings() {
+    let mut world = World::online();
+    for number in 0..50 {
+        world.receive(&format!(":ada!a@test JOIN #spam{number}"));
+    }
+    assert!(!file(&world).contains("spam"));
+}
+
+#[test]
+fn a_channel_can_be_joined_before_the_network_is_there() {
+    let mut world = World::online();
+    world.lose();
+    world.effects.clear();
+    world.say("", "/join #gtk");
+    assert!(!world.chat("#gtk").is_joined);
+    let open = Notice::Open { network: name(), chat: "#gtk".to_owned() };
+    assert!(world.notices().contains(&&open));
+    world.wait_for_connection();
+    world.accept();
+    assert!(world.sent().contains(&"JOIN #rust,#gtk".to_owned()));
+    world.receive(":ada!a@test JOIN #gtk");
+    assert!(world.chat("#gtk").is_joined);
+}
+
+#[test]
+fn a_changed_file_has_an_effect_at_once() {
+    let mut world = World::online();
+    let path = world.folder.path().join("settings.toml");
+    let good = file(&world);
+    let edit = |world: &mut World, text: &str| {
+        fs::write(&path, text).unwrap();
+        world.effects.clear();
+        world.act(|hub, _, now| hub.check_file(now));
+    };
+    edit(&mut world, &good.replace("[\"#rust\"]", "[\"#gtk\"]"));
+    assert_eq!(world.sent(), ["JOIN #gtk", "PART #rust"]);
+    let more = "\n[[network]]\nname = \"Two\"\nhost = \"two.test\"\nnick = \"ada\"\n";
+    edit(&mut world, &format!("{good}{more}"));
+    assert_eq!(opens(&world), ["two.test"]);
+    edit(&mut world, &good);
+    let removed = Notice::NetworkRemoved { network: "Two".to_owned() };
+    assert!(world.notices().contains(&&removed));
+}
+
+#[test]
+fn a_mistake_in_the_file_is_shown_until_it_is_repaired() {
+    let mut world = World::online();
+    let path = world.folder.path().join("settings.toml");
+    let good = file(&world);
+    fs::write(&path, format!("{good}wrong = \n")).unwrap();
+    world.effects.clear();
+    world.act(|hub, _, now| hub.check_file(now));
+    let line = |world: &World| {
+        world.notices().into_iter().find_map(|notice| match notice {
+            Notice::SettingsFile { mistake } => Some(mistake.as_ref().and_then(|wrong| wrong.line)),
+            _ => None,
+        })
+    };
+    let last = u32::try_from(good.lines().count() + 1).unwrap();
+    assert_eq!(line(&world), Some(Some(last)));
+    // The next start has the last good settings, and each window hears of the mistake.
+    world.restart();
+    assert_eq!(line(&world), Some(Some(last)));
+    assert_eq!(world.networks().len(), 1);
+    world.act(|hub, _, _| hub.window_closed(WINDOW));
+    assert!(world.hub.follows_file(), "the user can repair it without a window");
+    fs::write(&path, &good).unwrap();
+    world.effects.clear();
+    world.act(|hub, _, now| hub.check_file(now));
+    assert_eq!(line(&world), Some(None));
+    assert!(!world.hub.follows_file());
+}
+
+#[test]
+fn a_report_waits_for_the_first_window() {
+    let mut world = World::online();
+    world.act(|hub, _, _| hub.window_closed(WINDOW));
+    let report = Notice::Report { title: "A".to_owned(), text: "B".to_owned() };
+    world.effects.clear();
+    world.act(|hub, _, _| hub.report(report.clone()));
+    assert_eq!(world.effects, []);
+    for count in [1, 0] {
+        world.effects.clear();
+        world.request(Request::Hello { version: VERSION });
+        assert_eq!(world.notices().iter().filter(|notice| ***notice == report).count(), count);
+    }
+}

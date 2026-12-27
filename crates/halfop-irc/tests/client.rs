@@ -134,7 +134,7 @@ fn a_client_introduces_itself_and_joins_its_channels() {
     world.receive(":irc.test CAP * ACK :multi-prefix server-time");
     world.sent.clear();
     world.welcome("ada");
-    assert_eq!(world.sent, ["JOIN #rust", "JOIN #gtk"]);
+    assert_eq!(world.sent, ["JOIN #rust,#gtk"]);
     assert!(world.events.contains(&Event::Online { nick: "ada".to_owned() }));
     assert!(world.events.contains(&Event::Network { name: "Test".to_owned() }));
 }
@@ -198,8 +198,8 @@ fn a_taken_nick_leads_to_the_second_one() {
     settings.second_nick = Some("ada2".to_owned());
     let mut world = World::new(settings);
     world.sent.clear();
-    for _ in 0..3 {
-        world.receive(":irc.test 433 * ada :Nickname is already in use");
+    for nick in ["ada", "ada2", "ada_"] {
+        world.receive(&format!(":irc.test 433 * {nick} :Nickname is already in use"));
     }
     assert_eq!(world.sent, ["NICK ada2", "NICK ada_", "NICK ada__"]);
     world.welcome("ada__");
@@ -264,13 +264,11 @@ fn a_line_of_a_service_is_marked() {
     world.receive(":nickserv!s@test NOTICE ada :registered");
     world.receive(":ben!b@services-of-ben.test NOTICE ada :hello");
     world.receive(":Observer!b@test NOTICE ada :hello");
-    world.act(|client, now| client.say("ChanServ", "help", now));
-    world.act(|client, now| client.say("ben", "help", now));
     let marks = world.events.iter().filter_map(|event| match event {
         Event::Line { line, .. } => Some(line.is_service),
         _ => None,
     });
-    assert_eq!(marks.collect::<Vec<_>>(), [true, true, true, false, false, true, false]);
+    assert_eq!(marks.collect::<Vec<_>>(), [true, true, true, false, false]);
 }
 
 #[test]
@@ -281,7 +279,9 @@ fn a_forwarded_channel_is_not_a_refused_one() {
     world.receive(":irc.test 470 ada #c++ ##c++ :Forwarding to another channel");
     let (from, to) = ("#c++".to_owned(), "##c++".to_owned());
     assert_eq!(world.events, [Event::Forwarded { from, to }]);
-    world.act(|client, _| assert_eq!(client.wanted(), ["#rust"]));
+    world.act(|client, _| assert_eq!(client.wanted(), ["#rust", "##c++"]));
+    world.receive(":irc.test 470 ada #other ##trap :Forwarding to another channel");
+    assert_eq!(world.client.wanted(), ["#rust", "##c++"], "nobody asked for it");
 }
 
 #[test]
@@ -295,37 +295,119 @@ fn only_a_question_for_the_version_gets_an_answer() {
 }
 
 #[test]
-fn an_own_message_is_shown_once() {
+fn an_own_message_is_confirmed_once() {
+    let sent = |ticket, id: Option<&str>| Event::Sent { ticket, id: id.map(str::to_owned) };
     let mut world = World::in_channel("");
-    world.act(|client, now| client.say("#rust", "hello", now));
-    assert_eq!(world.texts(), ["#rust ada hello"]);
+    world.act(|client, now| client.say(7, "#rust", "hello", false, now));
+    assert_eq!(
+        (&*world.sent, &*world.events),
+        (&["PRIVMSG #rust hello".to_owned()][..], &[sent(7, None)][..])
+    );
 
-    let mut world = World::in_channel("echo-message server-time");
-    world.act(|client, now| client.say("#rust", "hello", now));
-    assert!(world.texts().is_empty(), "the server returns it");
-    world.receive("@time=2026-12-27T00:00:00.000Z :ada!~a@home.test PRIVMSG #rust :hello");
-    world.receive(":ada!~a@home.test PRIVMSG ben :a private word");
-    assert_eq!(world.texts(), ["#rust ada hello", "ben ada a private word"]);
-    let (_, line) = world.lines()[0];
-    assert!(line.is_own);
-    assert_eq!(line.time, "2026-12-27T00:00:00Z".parse().unwrap());
+    let mut world = World::in_channel("echo-message message-tags");
+    world.act(|client, now| {
+        client.say(1, "#rust", "one", false, now);
+        client.say(2, "#rust", "two", false, now);
+        client.say(3, "#Rust", "waves", true, now);
+    });
+    assert_eq!(world.events, [], "the server has not returned them");
+    // The server takes the colors away, and an answer for the second one is still the second one.
+    for (id, text) in [("b", "two"), ("a", "one without colors"), ("c", "\u{1}ACTION waves\u{1}")] {
+        world.receive(&format!("@msgid={id} :ada!~a@home.test PRIVMSG #rust :{text}"));
+    }
+    assert_eq!(world.events, [sent(2, Some("b")), sent(1, Some("a")), sent(3, Some("c"))]);
+    world.receive(":ada!~a@home.test PRIVMSG ben :from another program");
+    assert_eq!(world.texts(), ["ben ada from another program"]);
+}
+
+#[test]
+fn a_refused_message_has_its_reason() {
+    let refused = |ticket| Event::NotSent { ticket, reason: Some("You are muted".to_owned()) };
+    for extensions in ["", "echo-message"] {
+        let mut world = World::in_channel(extensions);
+        world.act(|client, now| client.say(1, "#rust", "fine", false, now));
+        if !extensions.is_empty() {
+            world.receive(":ada!~a@home.test PRIVMSG #rust :fine");
+        }
+        world.act(|client, now| client.say(2, "#rust", "not fine", false, now));
+        world.events.clear();
+        world.receive(":irc.test 404 ada #rust :You are muted");
+        assert_eq!(world.events, [refused(2)]);
+    }
+    let mut world = World::in_channel("echo-message");
+    world.act(|client, now| client.say(5, "ben", "psst", false, now));
+    world.receive(":irc.test 401 ada ben :No such nick");
+    let reason = Some("No such nick".to_owned());
+    assert_eq!(world.events, [Event::NotSent { ticket: 5, reason }]);
+}
+
+#[test]
+fn a_lost_connection_names_each_message_that_did_not_arrive() {
+    for extensions in ["", "echo-message"] {
+        let mut world = World::in_channel(extensions);
+        world.act(|client, now| {
+            for ticket in 0..12 {
+                client.say(ticket, "#rust", &format!("text {ticket}"), false, now);
+            }
+        });
+        // The channel of the start took one of the five places.
+        assert_eq!(world.sent.len(), 4);
+        world.act(|client, _| client.closed());
+        let unsent = |ticket: i64, has_reason: bool| {
+            world.events.iter().any(|event| {
+                matches!(event, Event::NotSent { ticket: other, reason }
+                    if *other == ticket && reason.is_some() == has_reason)
+            })
+        };
+        assert!((4..12).all(|ticket| unsent(ticket, false)), "{:?}", world.events);
+        assert!((0..4).all(|ticket| unsent(ticket, true) != extensions.is_empty()));
+    }
+}
+
+#[test]
+fn a_message_without_an_answer_does_not_wait_for_ever() {
+    let mut world = World::in_channel("echo-message");
+    world.act(|client, now| client.say(1, "#rust", "lost", false, now));
+    let next = world.client.next_tick().unwrap();
+    assert!(next <= world.start + Duration::from_secs(60));
+    world.wait(59);
+    assert_eq!(world.events, []);
+    world.wait(1);
+    assert!(matches!(world.events[..], [Event::NotSent { ticket: 1, reason: Some(_) }]));
+}
+
+#[test]
+fn a_waiting_message_can_be_taken_back() {
+    let mut world = World::in_channel("");
+    for ticket in 0..7 {
+        world.act(|client, now| client.say(ticket, "#rust", &ticket.to_string(), false, now));
+    }
+    world.act(|client, _| assert!(client.take_back(5) && !client.take_back(0)));
+    world.wait(30);
+    assert!(world.sent.contains(&"PRIVMSG #rust 6".to_owned()));
+    assert!(!world.sent.contains(&"PRIVMSG #rust 5".to_owned()));
+    world.events.clear();
+    world.act(|client, _| client.closed());
+    assert_eq!(world.events, [Event::Left { channel: "#rust".to_owned() }]);
 }
 
 #[test]
 fn a_long_text_becomes_messages_that_the_server_does_not_cut() {
     let mut world = World::in_channel("");
     let text = "word and more words ".repeat(60);
-    world.act(|client, now| client.say("#rust", &format!("first\n\n{text}"), now));
+    let parts = world.client.split("#rust", &format!("first\n\n{text}"), false);
+    assert_eq!(parts[0], "first");
+    assert!(parts.len() > 3);
+    for part in &parts {
+        world.act(|client, now| client.say(1, "#rust", part, false, now));
+    }
     world.wait(60);
-    assert_eq!(world.sent[0], "PRIVMSG #rust first");
-    let sent: Vec<_> = world.sent.iter().filter(|line| line.starts_with("PRIVMSG")).collect();
-    assert!(sent.len() > 3);
-    for line in &sent {
+    for line in world.sent.iter().filter(|line| line.starts_with("PRIVMSG")) {
         assert!(format!(":ada!~a@home.test {line}\r\n").len() <= 512);
     }
-    let received: String =
-        sent[1..].iter().map(|line| line.strip_prefix("PRIVMSG #rust :").unwrap()).collect();
-    assert_eq!(received.replace(' ', ""), text.replace(' ', ""));
+    assert_eq!(parts[1..].concat().replace(' ', ""), text.replace(' ', ""));
+    let action = world.client.split("#rust", &"a".repeat(2000), true);
+    assert!(action[0].len() < 512 - "PRIVMSG #rust :\u{1}ACTION \u{1}".len());
 }
 
 #[test]
@@ -372,6 +454,179 @@ fn a_kick_and_a_refused_channel_wait_for_the_user() {
 }
 
 #[test]
+fn a_refused_channel_from_before_stays_wanted() {
+    let mut world = World::in_channel("");
+    world.act(|client, _| client.closed());
+    world.act(Client::open);
+    world.welcome("ada");
+    world.receive(":irc.test 477 ada #rust :You need a registered nick");
+    assert_eq!(world.client.wanted(), ["#rust"]);
+    assert!(matches!(world.events.last(), Some(Event::Refused { code: 477, .. })));
+    // Each network has its own way to say that the login worked.
+    for login in [":irc.test 900 ada ada!a@home ada :You are now logged in", ":ada MODE ada :+iR"] {
+        world.sent.clear();
+        world.receive(login);
+        assert_eq!(world.sent, ["JOIN #rust"], "{login}");
+        world.receive(":irc.test 477 ada #rust :You need a registered nick");
+    }
+    world.sent.clear();
+    world.receive(":ada MODE ada :-R+i");
+    assert_eq!(world.sent, [""; 0]);
+}
+
+#[test]
+fn a_server_cannot_add_channels_that_nobody_wants() {
+    let mut world = World::in_channel("");
+    for name in ["#forced", "#a,b", "no-channel"] {
+        world.receive(&format!(":ada!~a@home.test JOIN :{name}"));
+    }
+    assert_eq!(world.client.wanted(), ["#rust"]);
+    let joined = |name: &str| Event::Joined { channel: name.to_owned() };
+    assert!(world.events.contains(&joined("#forced")));
+    assert!(
+        !world.events.contains(&joined("#a,b")) && !world.events.contains(&joined("no-channel"))
+    );
+}
+
+#[test]
+fn a_channel_that_the_user_left_does_not_come_back() {
+    let mut world = World::in_channel("");
+    world.act(|client, now| client.join("#gtk", now));
+    world.act(|client, now| client.leave("#gtk", now));
+    assert_eq!(world.sent, ["JOIN #gtk", "PART #gtk"]);
+    world.receive(":ada!~a@home.test JOIN #gtk");
+    world.receive(":ada!~a@home.test PART #gtk");
+    assert!(!world.events.iter().any(|event| matches!(event, Event::Joined { .. })));
+    world.act(|client, now| client.join("#gtk", now));
+    world.receive(":ada!~a@home.test JOIN #gtk");
+    assert!(world.events.contains(&Event::Joined { channel: "#gtk".to_owned() }));
+}
+
+#[test]
+fn a_nick_that_the_server_never_accepts_ends_the_attempt() {
+    let mut world = World::new(Settings::new("José"));
+    world.sent.clear();
+    world.receive(":irc.test 432 * José :Erroneous nickname");
+    let (nick, text) = ("José".to_owned(), "Erroneous nickname".to_owned());
+    assert_eq!(world.events, [Event::NickRefused { nick, text }]);
+    assert!(world.is_closed && world.sent.is_empty());
+}
+
+#[test]
+fn a_wrong_nick_leads_to_the_second_one_and_its_further_forms() {
+    let mut settings = Settings::new("José");
+    settings.second_nick = Some("jose".to_owned());
+    let mut world = World::new(settings);
+    world.sent.clear();
+    world.receive(":irc.test 432 * José :Erroneous nickname");
+    world.receive(":irc.test 433 * jose :Nickname is already in use");
+    assert_eq!(world.sent, ["NICK jose", "NICK jose_"]);
+}
+
+#[test]
+fn a_taken_nick_at_the_length_limit_of_the_server_gets_a_shorter_start() {
+    // One server cuts a long nick, and another one refuses it.
+    for (first, second) in [
+        ("433 * adalovelace :In use", "433 * adalovelace :In use"),
+        ("433 * adalovelace :In use", "432 * adalovelace_ :Too long"),
+    ] {
+        let mut world = World::new(Settings::new("adalovelace"));
+        world.sent.clear();
+        world.receive(&format!(":irc.test {first}"));
+        world.receive(&format!(":irc.test {second}"));
+        assert_eq!(world.sent, ["NICK adalovelace_", "NICK adalovelac_"]);
+    }
+}
+
+#[test]
+fn a_server_that_refuses_each_nick_gets_few_of_them() {
+    let mut world = World::new(Settings::new("ada"));
+    world.sent.clear();
+    for _ in 0..100 {
+        if world.is_closed {
+            break;
+        }
+        let nick = world.sent.last().map_or("ada", |line| line.strip_prefix("NICK ").unwrap());
+        world.receive(&format!(":irc.test 433 * {nick} :Nickname is already in use"));
+    }
+    assert!(world.is_closed);
+    assert!(world.sent.len() <= 8, "{:?}", world.sent);
+    assert_eq!(
+        world.sent.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        world.sent.len()
+    );
+}
+
+#[test]
+fn a_banned_user_is_told_so() {
+    for line in [
+        ":irc.test 465 ada :You are banned from this server",
+        "ERROR :Closing Link: home.test (K-Lined)",
+    ] {
+        let mut world = World::in_channel("");
+        world.receive(line);
+        assert!(matches!(world.events[..], [Event::Banned { .. }]), "{line}");
+        assert!(world.is_closed);
+    }
+    let mut world = World::in_channel("");
+    world.receive("ERROR :Closing Link: home.test (Ping timeout: 240 seconds)");
+    assert!(matches!(world.events[..], [Event::Server { .. }]));
+}
+
+#[test]
+fn questions_of_strangers_never_delay_the_user() {
+    let mut world = World::in_channel("");
+    for _ in 0..200 {
+        world.receive(":eve!e@test PRIVMSG ada :\u{1}VERSION\u{1}");
+    }
+    assert_eq!(world.sent.len(), 3);
+    world.act(|client, now| client.say(1, "#rust", "hello", false, now));
+    assert_eq!(world.sent.last().unwrap(), "PRIVMSG #rust hello");
+}
+
+#[test]
+fn a_message_goes_before_the_channels_of_a_start() {
+    let mut settings = Settings::new("ada");
+    settings.channels = (0..60).map(|number| format!("#channel-with-a-name-{number}")).collect();
+    let mut world = World::new(settings);
+    world.receive(":irc.test CAP * LS :");
+    world.sent.clear();
+    world.welcome("ada");
+    assert_eq!(world.sent.iter().filter(|line| line.starts_with("JOIN")).count(), 4);
+    let channels: usize = world.sent.iter().map(|line| line.matches('#').count()).sum();
+    assert_eq!(channels, 60);
+    world.sent.clear();
+    world.wait(2);
+    world.act(|client, now| client.say(1, "#rust", "hello", false, now));
+    assert_eq!(world.sent, ["PRIVMSG #rust hello"]);
+}
+
+#[test]
+fn names_follow_the_rule_of_the_server_after_the_connection() {
+    let mut world = World::in_channel("");
+    world.events.clear();
+    world.receive(":irc.test 005 ada CASEMAPPING=ascii :are supported");
+    assert_eq!(world.events, [Event::CaseMapping]);
+    assert!(world.client.channel("#RUST").is_some());
+    world.act(|client, _| client.closed());
+    assert!(!world.client.support().is_same("#a[b]", "#a{b}"));
+}
+
+#[test]
+fn times_follow_the_clock_of_this_computer() {
+    // The clock of the computer is 1970-01-01T00:16:40Z, and the server is two minutes ahead.
+    for (welcome, shown) in [("00:18:40", "00:16:50"), ("00:16:41", "00:18:50")] {
+        let mut world = World::new(Settings::new("ada"));
+        world.receive(":irc.test CAP * LS :server-time");
+        world.receive(":irc.test CAP * ACK :server-time");
+        world.receive(&format!("@time=1970-01-01T{welcome}.000Z :irc.test 001 ada :Welcome"));
+        world.receive("@time=1970-01-01T00:18:50.000Z :ben!b@test PRIVMSG ada :hello");
+        let (_, line) = world.lines()[0];
+        assert_eq!(line.time, format!("1970-01-01T{shown}Z").parse().unwrap());
+    }
+}
+
+#[test]
 fn a_silent_connection_is_closed() {
     let mut world = World::in_channel("");
     world.wait(89);
@@ -400,7 +655,7 @@ fn a_check_finds_a_dead_connection_soon() {
 fn the_next_tick_is_never_in_the_past() {
     let mut world = World::in_channel("");
     for text in 0..9 {
-        world.act(|client, now| client.say("#rust", &text.to_string(), now));
+        world.act(|client, now| client.say(text, "#rust", &text.to_string(), false, now));
     }
     for _ in 0..300 {
         let Some(next) = world.client.next_tick() else { break };

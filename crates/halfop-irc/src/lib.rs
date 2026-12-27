@@ -6,6 +6,7 @@
 
 mod channel;
 mod client;
+mod delivery;
 mod event;
 mod line;
 mod message;

@@ -23,6 +23,8 @@ pub struct Support {
     pub modes_with_param: String,
     /// The modes of a channel that have a parameter only when they are set.
     pub modes_with_param_when_set: String,
+    /// The most channels in one `JOIN`.
+    pub most_joins: usize,
     /// The length of a line in bytes, with its line break and without its tags.
     pub line_length: usize,
 }
@@ -36,6 +38,7 @@ impl Default for Support {
             roles: vec![('o', '@'), ('v', '+')],
             modes_with_param: "beIk".to_owned(),
             modes_with_param_when_set: "l".to_owned(),
+            most_joins: usize::MAX,
             line_length: 512,
         }
     }
@@ -73,6 +76,11 @@ impl Support {
                         .unwrap_or_default()
                         .clone_into(&mut self.modes_with_param_when_set);
                 }
+                "TARGMAX" => {
+                    let most = value.split(',').find_map(|limit| limit.strip_prefix("JOIN:"));
+                    self.most_joins =
+                        most.and_then(|most| most.parse().ok()).unwrap_or(usize::MAX).max(1);
+                }
                 "LINELEN" => {
                     if let Ok(length) = value.parse::<usize>() {
                         self.line_length = length.clamp(512, 16_384);
@@ -85,6 +93,13 @@ impl Support {
 
     pub fn is_channel(&self, name: &str) -> bool {
         name.starts_with(|first| self.channel_types.contains(first))
+    }
+
+    /// Whether a channel can have this name at all. A server can send anything.
+    pub fn is_valid_channel(&self, name: &str) -> bool {
+        self.is_channel(name)
+            && name.len() <= 200
+            && !name.contains(|letter: char| letter == ',' || letter == ' ' || letter.is_control())
     }
 
     /// The form of a name that is equal for all its spellings.
@@ -133,16 +148,30 @@ mod tests {
             "PREFIX=(qaohv)~&@%+",
             "CHANMODES=eIbq,k,flj,CFLMPQ",
             "CHANTYPES=#",
+            "TARGMAX=NAMES:1,JOIN:4,WHOIS:",
             "UNKNOWN",
         ]);
         assert_eq!(support.network.as_deref(), Some("Libera.Chat"));
         assert_eq!(support.split_signs("@%ada"), ("@%", "ada"));
+        assert_eq!(support.most_joins, 4);
+        support.read(["TARGMAX=JOIN:,KICK:1"]);
+        assert_eq!(support.most_joins, usize::MAX);
         assert_eq!(support.split_signs("ada"), ("", "ada"));
         assert_eq!(support.rank("%"), 3);
         assert_eq!(support.rank(""), 5);
         assert_eq!(support.modes_with_param, "eIbqk");
         assert_eq!(support.modes_with_param_when_set, "flj");
         assert!(support.is_channel("#rust") && !support.is_channel("&rust"));
+    }
+
+    #[test]
+    fn a_channel_needs_a_sign_and_a_short_name() {
+        let support = Support::default();
+        assert!(support.is_valid_channel("#rust") && support.is_valid_channel("&é"));
+        for name in ["rust", "", "#a b", "#a,b", "#a\u{7}"] {
+            assert!(!support.is_valid_channel(name), "{name}");
+        }
+        assert!(!support.is_valid_channel(&format!("#{}", "a".repeat(300))));
     }
 
     #[test]

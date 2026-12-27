@@ -51,8 +51,8 @@ fn the_journal_has_events_without_nicks_and_texts() {
         [
             "INFO Test: connecting to irc.test on port 6697 with TLS",
             "INFO Test: online",
-            "INFO Test: the server refused an action with 404",
-            "WARN Test: lost. The next attempt is in 2 s",
+            "INFO Test: a message did not arrive",
+            "WARN Test: lost. The next attempt is in 5 s",
             "INFO The computer or its network is back",
             "INFO Test: connecting to irc.test on port 6697 with TLS",
             "WARN Test: the server refused the login with 904",

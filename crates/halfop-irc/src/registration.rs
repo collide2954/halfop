@@ -28,6 +28,11 @@ const KNOWN: [&str; 16] = [
     "standard-replies",
 ];
 
+/// What follows the nick of the user when others have it. The list ends, because a server that refuses
+/// everything would otherwise get nicks without end.
+const NICK_ENDS: [&str; 6] = ["_", "__", "1", "2", "3", "4"];
+const MOST_NICKS: usize = 8;
+
 /// The server takes an answer to `AUTHENTICATE` in parts of this length.
 const PART: usize = 400;
 
@@ -36,8 +41,12 @@ pub(crate) struct Registration {
     pub is_done: bool,
     offered: BTreeSet<String>,
     enabled: BTreeSet<String>,
-    /// The number of nicks that the server refused.
-    refused_nicks: usize,
+    /// The nicks that the server refused.
+    refused_nicks: Vec<String>,
+    /// Those of them that no one can have on this server.
+    wrong_nicks: Vec<String>,
+    /// The longest nick of the server, once a refusal shows it.
+    nick_length: Option<usize>,
 }
 
 impl Registration {
@@ -153,16 +162,51 @@ impl Client {
         self.output.push_back(Output::Close);
     }
 
-    /// Takes the second nick, and then the first one with a sign for each further attempt.
-    pub(crate) fn take_next_nick(&mut self) {
-        let attempt = self.registration.refused_nicks;
-        self.registration.refused_nicks += 1;
-        self.nick = match (&self.settings.second_nick, attempt) {
-            (Some(second), 0) => second.clone(),
-            (Some(_), _) => format!("{}{}", self.settings.nick, "_".repeat(attempt)),
-            (None, _) => format!("{}{}", self.settings.nick, "_".repeat(attempt + 1)),
-        };
-        self.send_now(&Message::new("NICK", [self.nick.as_str()]));
+    /// The server does not give the nick to the user, so the client takes another one.
+    pub(crate) fn take_next_nick(&mut self, message: &Message) {
+        let sent = std::mem::take(&mut self.nick);
+        let (refused, text) = (message.param(1), message.params.last().map_or("", String::as_str));
+        let second = self.settings.second_nick.as_ref();
+        if refused.len() < sent.len() && !refused.is_empty() && sent.starts_with(refused) {
+            // The server cut the nick, so a longer one is the same again.
+            self.registration.nick_length = Some(refused.len());
+        } else if message.command == "432" {
+            if sent == self.settings.nick || Some(&sent) == second {
+                self.registration.wrong_nicks.push(sent.clone());
+            } else {
+                // Only the length can be wrong here, because the nick without its end was in use.
+                self.registration.nick_length = Some(sent.len().saturating_sub(1));
+            }
+        }
+        self.registration.refused_nicks.push(sent);
+        if let Some(nick) = self.next_nick() {
+            self.send_now(&Message::new("NICK", [nick.as_str()]));
+            self.nick = nick;
+        } else {
+            let nick = self.settings.nick.clone();
+            self.nick.clone_from(&nick);
+            self.event(Event::NickRefused { nick, text: text.to_owned() });
+            self.output.push_back(Output::Close);
+        }
+    }
+
+    /// The second nick, and then the first good one with a sign for each further attempt.
+    fn next_nick(&self) -> Option<String> {
+        let Registration { refused_nicks, wrong_nicks, nick_length, .. } = &self.registration;
+        if refused_nicks.len() >= MOST_NICKS {
+            return None;
+        }
+        let second = self.settings.second_nick.as_ref();
+        let start = [Some(&self.settings.nick), second]
+            .into_iter()
+            .flatten()
+            .find(|nick| !wrong_nicks.contains(nick))?;
+        let limit = nick_length.unwrap_or(usize::MAX);
+        let ends = NICK_ENDS.iter().map(|end| {
+            let room = limit.saturating_sub(end.len()).min(start.len());
+            format!("{}{end}", &start[..start.floor_char_boundary(room)])
+        });
+        second.cloned().into_iter().chain(ends).find(|nick| !refused_nicks.contains(nick))
     }
 }
 

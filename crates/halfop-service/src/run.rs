@@ -10,14 +10,15 @@ use std::time::Duration;
 use halfop_irc::Moment;
 use halfop_link::{Notice, Password, Request};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
 use crate::connection::{self, Address};
 use crate::desktop;
-use crate::hub::{ConnectionId, Effect, Hub, WindowId};
+use crate::hub::{ConnectionId, Effect, Hub, WindowId, memory_report, repair_report};
 use crate::notification_server;
 use crate::notifications::{Change, Click, Subject};
 use crate::program::{self, Program};
@@ -27,6 +28,8 @@ use crate::store::Store;
 
 /// A message of a window is never this long.
 const LINE_LIMIT: u64 = 1024 * 1024;
+/// How often Halfop looks for a change of the settings file.
+const FILE_PAUSE: Duration = Duration::from_secs(2);
 /// The time for the goodbye to all servers.
 const GOODBYE_LIMIT: Duration = Duration::from_secs(2);
 
@@ -55,6 +58,8 @@ pub struct Paths {
     pub socket: PathBuf,
     pub history: PathBuf,
     pub settings: PathBuf,
+    /// A copy of the last settings without a mistake.
+    pub good_settings: PathBuf,
 }
 
 impl Paths {
@@ -71,6 +76,7 @@ impl Paths {
             socket: halfop_link::socket_path().ok_or_else(|| missing("XDG_RUNTIME_DIR"))?,
             history: folder("XDG_DATA_HOME", ".local/share")?.join("halfop/history.db"),
             settings: folder("XDG_CONFIG_HOME", ".config")?.join("halfop/settings.toml"),
+            good_settings: folder("XDG_STATE_HOME", ".local/state")?.join("halfop/settings.toml"),
         })
     }
 }
@@ -78,9 +84,20 @@ impl Paths {
 /// Runs until the user quits or the session ends.
 pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Result<()> {
     let listener = listen(&paths.socket).await?;
-    let store = Store::open(&paths.history)?;
-    let file = SettingsFile::open(&paths.settings)?;
-    let hub = Hub::new(store, file, Moment::now())?;
+    // A problem with a file must not keep the user from chatting. The window explains it.
+    let (store, report) = match Store::open_or_repair(&paths.history) {
+        Ok((store, repair)) => (store, repair.as_ref().map(repair_report)),
+        Err(error) => {
+            tracing::error!(%error, "the history cannot be opened");
+            let store = Store::in_memory().map_err(io::Error::other)?;
+            (store, Some(memory_report(&error.to_string())))
+        }
+    };
+    let file = SettingsFile::open(&paths.settings, &paths.good_settings);
+    let mut hub = Hub::new(store, file, Moment::now())?;
+    if let Some(report) = report {
+        hub.report(report);
+    }
     let (sender, inputs) = unbounded_channel();
     let (notifications, changes) = unbounded_channel();
     if uses_desktop {
@@ -127,6 +144,7 @@ enum KeyringTask {
     Load(ConnectionId, String),
     Store(String, Password),
     Delete(String),
+    Move { from: String, to: String },
 }
 
 async fn use_keyring(
@@ -136,6 +154,12 @@ async fn use_keyring(
 ) {
     while let Some(task) = tasks.recv().await {
         let input = match task {
+            KeyringTask::Move { from, to } => match move_password(&secrets, &from, &to).await {
+                Ok(()) => continue,
+                Err(error) => {
+                    Input::Problem(format!("The keyring did not rename the password: {error}"))
+                }
+            },
             KeyringTask::Load(connection, network) => {
                 Input::Password(connection, secrets.load(&network).await)
             }
@@ -160,6 +184,14 @@ async fn use_keyring(
     }
 }
 
+async fn move_password(secrets: &Secrets, from: &str, to: &str) -> Result<(), String> {
+    if let Some(password) = secrets.load(from).await? {
+        secrets.store(to, password).await?;
+        secrets.delete(from).await?;
+    }
+    Ok(())
+}
+
 struct Runtime {
     hub: Hub,
     program: Option<Program>,
@@ -181,6 +213,8 @@ impl Runtime {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut last_window = 0;
+        let mut file_check = interval(FILE_PAUSE);
+        file_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.apply();
         while !self.exits {
             let next = self.hub.next_tick().map(Instant::from_std);
@@ -197,6 +231,9 @@ impl Runtime {
                     self.add_window(WindowId(last_window), window?.0);
                 }
                 () = tick => self.hub.tick(Moment::now()),
+                _ = file_check.tick(), if self.hub.follows_file() => {
+                    self.hub.check_file(Moment::now());
+                }
                 _ = terminate.recv() => self.quit(),
                 _ = interrupt.recv() => self.quit(),
             }
@@ -267,6 +304,9 @@ impl Runtime {
                 Effect::DeletePassword { network } => {
                     let _ = self.keyring.send(KeyringTask::Delete(network));
                 }
+                Effect::MovePassword { from, to } => {
+                    let _ = self.keyring.send(KeyringTask::Move { from, to });
+                }
                 Effect::StartAtLogin { is_on } => {
                     if self.uses_desktop {
                         tokio::spawn(async move {
@@ -328,23 +368,17 @@ impl Runtime {
         });
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                let count = (&mut reader).take(LINE_LIMIT).read_line(&mut line).await;
-                if !matches!(count, Ok(count) if count > 0) {
-                    break;
-                }
-                match halfop_link::decode(&line) {
-                    Ok(request) => {
-                        if inputs.send(Input::Request(window, request)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) => {
+            while let Some(line) = next_line(&mut reader).await {
+                let input = match line.as_deref().map(halfop_link::decode) {
+                    Some(Ok(request)) => Input::Request(window, request),
+                    Some(Err(error)) => {
                         tracing::warn!(%error, "a window sent something unknown");
-                        break;
+                        Input::Problem("Halfop did not understand its own window".to_owned())
                     }
+                    None => Input::Problem("This text is too long for a chat".to_owned()),
+                };
+                if inputs.send(input).is_err() {
+                    break;
                 }
             }
             let _ = inputs.send(Input::WindowClosed(window));
@@ -365,5 +399,22 @@ impl Runtime {
             }
         })
         .await;
+    }
+}
+
+/// Reads the next line of a window. A line that is too long is skipped, so the connection stays.
+async fn next_line(reader: &mut BufReader<OwnedReadHalf>) -> Option<Option<String>> {
+    let mut line = Vec::new();
+    let mut is_too_long = false;
+    loop {
+        let count = (&mut *reader).take(LINE_LIMIT).read_until(b'\n', &mut line).await.ok()?;
+        if line.ends_with(b"\n") {
+            return Some(String::from_utf8(line).ok().filter(|_| !is_too_long));
+        }
+        if count == 0 {
+            return None;
+        }
+        is_too_long = true;
+        line.clear();
     }
 }

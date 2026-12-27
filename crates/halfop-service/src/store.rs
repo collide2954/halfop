@@ -1,14 +1,17 @@
 //! The history on the disk.
 
 use std::fs::{self, OpenOptions, Permissions};
+use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use halfop_link::{Delivery, Kind, Line, Position};
-use rusqlite::{Connection, OptionalExtension as _, Result, Row, params};
+use halfop_irc::CaseMapping;
+use halfop_link::{Delivery, Kind, Line, MOST_COUNTED, Position};
+use rusqlite::{Connection, ErrorCode, OptionalExtension as _, Result, Row, params};
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -52,7 +55,23 @@ const MIGRATIONS: [&str; 3] = [
     -- The chat has no notifications before this time, in seconds since 1970.
     ALTER TABLE chat ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+    -- How far a message of the user has come, with the reason of a failure.
+    ALTER TABLE line ADD COLUMN delivery INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE line ADD COLUMN reason TEXT;
+    CREATE INDEX line_waiting ON line (id) WHERE delivery = 1;
+    -- The rule for equal names, as the server named it last.
+    ALTER TABLE network ADD COLUMN case_mapping INTEGER NOT NULL DEFAULT 0;
+    -- The user disconnected the network until this time, in seconds since 1970.
+    ALTER TABLE network ADD COLUMN offline_until INTEGER NOT NULL DEFAULT 0;
+",
 ];
+
+/// The time that another program can lock the database at the start, and later while messages arrive.
+const FIRST_PATIENCE: Duration = Duration::from_secs(5);
+const PATIENCE: Duration = Duration::from_millis(200);
+/// The time that a backup stays.
+const BACKUP_TIME: Duration = Duration::from_hours(30 * 24);
 
 /// The ID of a chat in the database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,51 +99,204 @@ pub struct NewLine<'a> {
     pub is_mention: bool,
     /// The ID that the server gave the message.
     pub message: Option<&'a str>,
+    pub delivery: Delivery,
+}
+
+/// What the history knows about a network, apart from its chats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredNetwork {
+    pub case_mapping: CaseMapping,
+    /// Seconds since 1970.
+    pub offline_until: i64,
+}
+
+/// The result of a repair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repair {
+    /// The damaged file under its new name.
+    pub kept: PathBuf,
+    pub copied: u64,
+    /// The number of lines that cannot be read. It is not exact.
+    pub lost: u64,
 }
 
 #[derive(Debug)]
 pub struct Store {
     database: Connection,
+    path: Option<PathBuf>,
 }
 
 impl Store {
     /// Opens the database, or creates it so that only the user can read it.
-    pub fn open(path: &Path) -> std::io::Result<Self> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Self::connect(path).map_err(io::Error::other)
+    }
+
+    /// Opens the database. A damaged one goes into a new file as far as it can be read.
+    pub fn open_or_repair(path: &Path) -> io::Result<(Self, Option<Repair>)> {
+        match Self::connect(path) {
+            Ok(store) => Ok((store, None)),
+            Err(error) if is_damage(&error) => {
+                let mut store = Self {
+                    database: Connection::open_in_memory().map_err(io::Error::other)?,
+                    path: Some(path.to_owned()),
+                };
+                let repair = store.repair()?;
+                Ok((store, Some(repair)))
+            }
+            Err(error) => Err(io::Error::other(error)),
         }
-        let file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
-        file.set_permissions(Permissions::from_mode(0o600))?;
-        drop(file);
-        Connection::open(path).and_then(Self::prepare).map_err(std::io::Error::other)
     }
 
     pub fn in_memory() -> Result<Self> {
-        Connection::open_in_memory().and_then(Self::prepare)
+        let mut database = Connection::open_in_memory()?;
+        prepare(&mut database, None)?;
+        Ok(Self { database, path: None })
     }
 
-    fn prepare(mut database: Connection) -> Result<Self> {
-        database.pragma_update(None, "journal_mode", "WAL")?;
-        database.pragma_update(None, "synchronous", "NORMAL")?;
-        database.pragma_update(None, "foreign_keys", true)?;
-        let version: usize = database.pragma_query_value(None, "user_version", |row| {
-            row.get::<_, i64>(0).map(|version| usize::try_from(version).unwrap_or(usize::MAX))
-        })?;
-        if version > MIGRATIONS.len() {
-            // An older program must not write into the database of a newer one.
-            return Err(rusqlite::Error::InvalidQuery);
+    fn connect(path: &Path) -> Result<Self> {
+        create_private(path).map_err(failure)?;
+        let mut database = Connection::open(path)?;
+        database.busy_timeout(FIRST_PATIENCE)?;
+        prepare(&mut database, Some(path))?;
+        database.busy_timeout(PATIENCE)?;
+        delete_old_backups(path);
+        Ok(Self { database, path: Some(path.to_owned()) })
+    }
+
+    /// Moves the damaged file aside, and copies what is readable into a new one. The IDs stay the same.
+    pub fn repair(&mut self) -> io::Result<Repair> {
+        let path = self.path.clone().ok_or(io::ErrorKind::Unsupported)?;
+        // The old file has to be closed before it moves.
+        self.database = Connection::open_in_memory().map_err(io::Error::other)?;
+        let kept = free_name(&path, "damaged");
+        for end in ["", "-wal", "-shm"] {
+            let with_end = |path: &Path| PathBuf::from(format!("{}{end}", path.display()));
+            match fs::rename(with_end(&path), with_end(&kept)) {
+                Err(error) if end.is_empty() => return Err(error),
+                _ => {}
+            }
         }
-        for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
-            let change = database.transaction()?;
-            change.execute_batch(migration)?;
-            change.pragma_update(
-                None,
-                "user_version",
-                i64::try_from(index + 1).unwrap_or(i64::MAX),
+        *self = Self::connect(&path).map_err(io::Error::other)?;
+        let (copied, lost) = copy(&kept, &self.database).map_err(io::Error::other)?;
+        Ok(Repair { kept, copied, lost })
+    }
+
+    pub fn network(&self, name: &str) -> Result<StoredNetwork> {
+        let stored = self
+            .database
+            .prepare_cached("SELECT case_mapping, offline_until FROM network WHERE name = ?1")?
+            .query_row([name], |row| {
+                let case_mapping = match row.get(0)? {
+                    1 => CaseMapping::Ascii,
+                    2 => CaseMapping::StrictRfc1459,
+                    _ => CaseMapping::Rfc1459,
+                };
+                Ok(StoredNetwork { case_mapping, offline_until: row.get(1)? })
+            })
+            .optional()?;
+        Ok(stored
+            .unwrap_or(StoredNetwork { case_mapping: CaseMapping::default(), offline_until: 0 }))
+    }
+
+    pub fn set_offline_until(&self, network: &str, until: i64) -> Result<()> {
+        self.database
+            .prepare_cached("UPDATE network SET offline_until = ?2 WHERE name = ?1")?
+            .execute(params![network, until])?;
+        Ok(())
+    }
+
+    /// Follows another rule for equal names. Two chats that are now the same become one.
+    pub fn fold_again(
+        &self,
+        network: &str,
+        case_mapping: CaseMapping,
+        fold: impl Fn(&str) -> String,
+    ) -> Result<()> {
+        let change = self.database.unchecked_transaction()?;
+        let number = match case_mapping {
+            CaseMapping::Rfc1459 => 0,
+            CaseMapping::Ascii => 1,
+            CaseMapping::StrictRfc1459 => 2,
+        };
+        change.execute(
+            "UPDATE network SET case_mapping = ?2 WHERE name = ?1",
+            params![network, number],
+        )?;
+        let chats: Vec<(i64, String, String)> = change
+            .prepare(
+                "SELECT chat.id, chat.name, folded FROM chat
+                 JOIN network ON network.id = chat.network WHERE network.name = ?1",
+            )?
+            .query_map([network], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_>>()?;
+        for (id, name, folded) in chats {
+            let new = fold(&name);
+            if new == folded {
+                continue;
+            }
+            let other: Option<i64> = change
+                .query_row(
+                    "SELECT id FROM chat WHERE folded = ?2
+                     AND network = (SELECT network FROM chat WHERE id = ?1)",
+                    params![id, new],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(other) = other {
+                change.execute(
+                    "UPDATE OR IGNORE line SET chat = ?2 WHERE chat = ?1",
+                    params![id, other],
+                )?;
+                change.execute(
+                    "UPDATE chat SET is_open = max(chat.is_open, old.is_open),
+                     seen = max(chat.seen, old.seen)
+                     FROM (SELECT is_open, seen FROM chat WHERE id = ?1) AS old WHERE id = ?2",
+                    params![id, other],
+                )?;
+                change.execute("DELETE FROM chat WHERE id = ?1", [id])?;
+            } else {
+                change.execute("UPDATE chat SET folded = ?2 WHERE id = ?1", params![id, new])?;
+            }
+        }
+        change.commit()
+    }
+
+    /// Gives a network another name. An old history with that name gets a number after it.
+    pub fn rename_network(&self, name: &str, new: &str) -> Result<()> {
+        // The name is free in the settings, so only the history of a removed network can have it.
+        let is_free = self.database.query_row(
+            "SELECT count(*) FROM network WHERE name = ?1",
+            [new],
+            |row| row.get::<_, i64>(0),
+        )? == 0;
+        if !is_free {
+            self.database.execute(
+                "UPDATE network SET name = name || ' (' || id || ')' WHERE name = ?1",
+                [new],
             )?;
-            change.commit()?;
         }
-        Ok(Self { database })
+        self.database.execute("UPDATE network SET name = ?2 WHERE name = ?1", [name, new])?;
+        Ok(())
+    }
+
+    /// Deletes a network with all its chats.
+    pub fn delete_network(&self, name: &str) -> Result<()> {
+        self.database.execute("DELETE FROM network WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
+    /// The number of messages of a network, up to [`MOST_COUNTED`].
+    pub fn messages(&self, network: &str) -> Result<u64> {
+        self.database.query_row(
+            "SELECT count(*) FROM (
+                 SELECT 1 FROM network JOIN chat ON chat.network = network.id
+                 JOIN line ON line.chat = chat.id
+                 WHERE network.name = ?1 AND kind <= 2 LIMIT ?2
+             )",
+            params![network, i64::try_from(MOST_COUNTED).unwrap_or(i64::MAX)],
+            |row| row.get::<_, i64>(0).map(i64::unsigned_abs),
+        )
     }
 
     /// The open chats of a network in the order in which they came.
@@ -175,8 +347,8 @@ impl Store {
             .database
             .prepare_cached(
                 "INSERT INTO line
-                 (chat, time, nick, account, kind, who, text, is_own, is_mention, message)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 (chat, time, nick, account, kind, who, text, is_own, is_mention, message, delivery)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT DO NOTHING RETURNING id",
             )?
             .query_row(
@@ -191,6 +363,7 @@ impl Store {
                     line.is_own,
                     line.is_mention,
                     line.message,
+                    delivery_to_number(&line.delivery).0,
                 ],
                 |row| row.get(0),
             )
@@ -203,7 +376,7 @@ impl Store {
             text: line.text.to_owned(),
             is_own: line.is_own,
             is_mention: line.is_mention,
-            delivery: Delivery::Sent,
+            delivery: line.delivery.clone(),
         }))
     }
 
@@ -213,25 +386,77 @@ impl Store {
         let mut lines = self
             .database
             .prepare_cached(
-                "SELECT id, time, nick, kind, who, text, is_own, is_mention FROM line
+                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
                  WHERE chat = ?1 AND (time, id) < (?2, ?3)
                  ORDER BY time DESC, id DESC LIMIT ?4",
             )?
-            .query_map(params![chat.0, before.time, before.id, limit], |row| {
-                Ok(Line {
-                    id: row.get(0)?,
-                    time: row.get(1)?,
-                    nick: row.get(2)?,
-                    kind: number_to_kind(row.get(3)?, row.get(4)?),
-                    text: row.get(5)?,
-                    is_own: row.get(6)?,
-                    is_mention: row.get(7)?,
-                    delivery: Delivery::Sent,
-                })
-            })?
+            .query_map(params![chat.0, before.time, before.id, limit], read_line)?
             .collect::<Result<Vec<_>>>()?;
         lines.reverse();
         Ok(lines)
+    }
+
+    /// Notes how far a message has come, and the ID that the server gave it.
+    pub fn set_delivery(
+        &self,
+        line: i64,
+        delivery: &Delivery,
+        message: Option<&str>,
+    ) -> Result<Option<Line>> {
+        let (number, reason) = delivery_to_number(delivery);
+        let set = |message: Option<&str>| {
+            self.database
+                .prepare_cached(
+                    "UPDATE OR IGNORE line
+                     SET delivery = ?2, reason = ?3, message = coalesce(?4, message) WHERE id = ?1
+                     RETURNING id, time, nick, kind, who, text, is_own, is_mention, delivery, reason",
+                )?
+                .query_row(params![line, number, reason, message], read_line)
+                .optional()
+        };
+        // The server can have sent the message again from its history.
+        Ok(match set(message)? {
+            None if message.is_some() => set(None)?,
+            line => line,
+        })
+    }
+
+    pub fn line(&self, chat: ChatId, line: i64) -> Result<Option<Line>> {
+        self.database
+            .prepare_cached(
+                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
+                 WHERE id = ?2 AND chat = ?1",
+            )?
+            .query_row([chat.0, line], read_line)
+            .optional()
+    }
+
+    pub fn delete_line(&self, line: i64) -> Result<()> {
+        self.database.prepare_cached("DELETE FROM line WHERE id = ?1")?.execute([line])?;
+        Ok(())
+    }
+
+    /// Ends the wait of all messages from the last run of the program.
+    pub fn fail_waiting(&self, reason: &str) -> Result<()> {
+        self.database
+            .execute("UPDATE line SET delivery = 2, reason = ?1 WHERE delivery = 1", [reason])?;
+        Ok(())
+    }
+
+    /// The time of the last line of a chat.
+    pub fn last_time(&self, chat: ChatId) -> Result<i64> {
+        self.database
+            .prepare_cached("SELECT coalesce(max(time), 0) FROM line WHERE chat = ?1")?
+            .query_row([chat.0], |row| row.get(0))
+    }
+
+    /// Gives this time to the lines that are later than the limit.
+    pub fn limit_times(&self, chat: ChatId, limit: i64, time: i64) -> Result<()> {
+        self.database.execute(
+            "UPDATE line SET time = ?3 WHERE chat = ?1 AND time > ?2",
+            params![chat.0, limit, time],
+        )?;
+        Ok(())
     }
 
     /// Notes the last line that the user has seen. It never goes back.
@@ -259,6 +484,174 @@ impl Store {
                  AND NOT is_own AND kind <= 2",
             )?
             .query_row([chat.0], |row| Ok((row.get(0)?, row.get(1)?)))
+    }
+}
+
+/// Brings a database to the current version.
+fn prepare(database: &mut Connection, path: Option<&Path>) -> Result<()> {
+    database.pragma_update(None, "journal_mode", "WAL")?;
+    database.pragma_update(None, "synchronous", "NORMAL")?;
+    database.pragma_update(None, "foreign_keys", true)?;
+    let version: usize = database.pragma_query_value(None, "user_version", |row| {
+        row.get::<_, i64>(0).map(|version| usize::try_from(version).unwrap_or(usize::MAX))
+    })?;
+    if version > MIGRATIONS.len() {
+        // An older program must not write into the database of a newer one.
+        let text = "it belongs to a newer version of Halfop";
+        return Err(failure(io::Error::new(io::ErrorKind::Unsupported, text)));
+    }
+    if let Some(path) = path.filter(|_| (1..MIGRATIONS.len()).contains(&version)) {
+        let backup = free_name(path, "backup");
+        create_private(&backup).map_err(failure)?;
+        database.execute("VACUUM INTO ?1", [backup.to_string_lossy()])?;
+    }
+    for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
+        let change = database.transaction()?;
+        change.execute_batch(migration)?;
+        change.pragma_update(None, "user_version", i64::try_from(index + 1).unwrap_or(i64::MAX))?;
+        change.commit()?;
+    }
+    Ok(())
+}
+
+fn failure(error: io::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+}
+
+/// The file itself is broken, so another attempt fails too.
+pub fn is_damage(error: &rusqlite::Error) -> bool {
+    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+}
+
+/// Creates an empty file that only the user can read, or takes the rights of others from an old one.
+fn create_private(path: &Path) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+    file.set_permissions(Permissions::from_mode(0o600))
+}
+
+/// A name beside the database that no file has, such as `history.backup-2026-12-27.db`.
+fn free_name(path: &Path, word: &str) -> PathBuf {
+    let date = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
+    let name = |number: u32| {
+        let number = if number == 1 { String::new() } else { format!("-{number}") };
+        path.with_extension(format!("{word}-{date}{number}.db"))
+    };
+    (1..1000).map(name).find(|path| !path.exists()).unwrap_or_else(|| name(1000))
+}
+
+fn delete_old_backups(path: &Path) {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_stem()) else { return };
+    let start = format!("{}.backup-", name.to_string_lossy());
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let age = file.metadata().and_then(|data| data.modified()).ok();
+        let is_old = age.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > BACKUP_TIME);
+        if is_old && file.file_name().to_string_lossy().starts_with(&start) {
+            // Another start tries again.
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
+/// Copies the readable rows of a damaged database. Returns the numbers of copied and of lost lines.
+fn copy(from: &Path, to: &Connection) -> Result<(u64, u64)> {
+    /// The rows of one attempt, and the attempts without any row before the end.
+    const STEP: i64 = 500;
+    const MOST_EMPTY: u32 = 200;
+    let old = Connection::open(from)?;
+    let change = to.unchecked_transaction()?;
+    copy_rows(&old, &change, "network", "id, name", 2);
+    copy_rows(&old, &change, "chat", "id, network, folded, name, is_channel, is_open, seen", 7);
+    let columns = "id, chat, time, nick, account, kind, who, text, is_own, is_mention, message";
+    let all = format!("SELECT {columns} FROM line WHERE id > ?1 AND id <= ?2");
+    let last = old.query_row("SELECT max(id) FROM line", [], |row| row.get::<_, Option<i64>>(0));
+    let end_of_all = last.map_or(i64::MAX - STEP, Option::unwrap_or_default);
+    let (mut copied, mut missing, mut start, mut empty) = (0, 0, 0, 0);
+    while start < end_of_all && empty < MOST_EMPTY {
+        let end = start + STEP;
+        let count = if let Ok(count) = copy_lines(&old, &change, &all, start, end) {
+            count
+        } else {
+            // One broken place hides the rows around it, so each row gets its own attempt.
+            let mut count = 0;
+            for id in start..end.min(end_of_all) {
+                match copy_lines(&old, &change, &all, id, id + 1) {
+                    Ok(one) => count += one,
+                    Err(_) => missing += 1,
+                }
+            }
+            count
+        };
+        empty = if count == 0 { empty + 1 } else { 0 };
+        copied += count;
+        start = end;
+    }
+    change.commit()?;
+    Ok((copied, missing))
+}
+
+fn copy_rows(old: &Connection, new: &Connection, table: &str, columns: &str, count: usize) {
+    let marks = vec!["?"; count].join(", ");
+    let copy = || -> Result<()> {
+        let mut rows = old.prepare(&format!("SELECT {columns} FROM {table}"))?;
+        let mut rows = rows.query([])?;
+        let mut insert =
+            new.prepare(&format!("INSERT OR IGNORE INTO {table} ({columns}) VALUES ({marks})"))?;
+        while let Some(row) = rows.next()? {
+            let values = (0..count).map(|index| row.get::<_, rusqlite::types::Value>(index));
+            insert.execute(rusqlite::params_from_iter(values.collect::<Result<Vec<_>>>()?))?;
+        }
+        Ok(())
+    };
+    // The rows before the broken place are there.
+    if let Err(error) = copy() {
+        tracing::warn!(%error, "a part of the table {table} is lost");
+    }
+}
+
+fn copy_lines(old: &Connection, new: &Connection, all: &str, start: i64, end: i64) -> Result<u64> {
+    let mut rows = old.prepare_cached(all)?;
+    let rows = rows.query_map([start, end], |row| {
+        (0..11).map(|index| row.get(index)).collect::<Result<Vec<rusqlite::types::Value>>>()
+    })?;
+    let rows = rows.collect::<Result<Vec<_>>>()?;
+    let mut insert = new.prepare_cached(
+        "INSERT OR IGNORE INTO line
+         (id, chat, time, nick, account, kind, who, text, is_own, is_mention, message)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    let mut count = 0;
+    for row in rows {
+        // A line whose chat is lost has no place.
+        count += insert.execute(rusqlite::params_from_iter(row)).unwrap_or_default() as u64;
+    }
+    Ok(count)
+}
+
+fn read_line(row: &Row<'_>) -> Result<Line> {
+    Ok(Line {
+        id: row.get(0)?,
+        time: row.get(1)?,
+        nick: row.get(2)?,
+        kind: number_to_kind(row.get(3)?, row.get(4)?),
+        text: row.get(5)?,
+        is_own: row.get(6)?,
+        is_mention: row.get(7)?,
+        delivery: match row.get(8)? {
+            1 => Delivery::Waiting,
+            2 => Delivery::Failed { reason: row.get::<_, Option<String>>(9)?.unwrap_or_default() },
+            _ => Delivery::Sent,
+        },
+    })
+}
+
+const fn delivery_to_number(delivery: &Delivery) -> (i64, Option<&String>) {
+    match delivery {
+        Delivery::Sent => (0, None),
+        Delivery::Waiting => (1, None),
+        Delivery::Failed { reason } => (2, Some(reason)),
     }
 }
 
@@ -321,6 +714,7 @@ mod tests {
             is_own: false,
             is_mention: false,
             message: None,
+            delivery: Delivery::Sent,
         }
     }
 
@@ -354,11 +748,141 @@ mod tests {
         for name in ["#rust", "ChanServ", "ben"] {
             store.open_chat("Test", &name.to_lowercase(), name, name.starts_with('#')).unwrap();
         }
-        store.database.execute_batch("ALTER TABLE chat DROP COLUMN muted_until").unwrap();
+        let old = "ALTER TABLE chat DROP COLUMN muted_until; DROP INDEX line_waiting;
+             ALTER TABLE line DROP COLUMN delivery; ALTER TABLE line DROP COLUMN reason;
+             ALTER TABLE network DROP COLUMN case_mapping;
+             ALTER TABLE network DROP COLUMN offline_until;";
+        store.database.execute_batch(old).unwrap();
         store.database.pragma_update(None, "user_version", 1).unwrap();
         drop(store);
         let chats = Store::open(&path).unwrap().open_chats("Test").unwrap();
         assert_eq!(chats.iter().map(|chat| &*chat.name).collect::<Vec<_>>(), ["#rust", "ben"]);
+        let backups = fs::read_dir(folder.path()).unwrap().map(Result::unwrap);
+        let backups: Vec<_> = backups
+            .filter(|file| file.file_name().to_string_lossy().starts_with("history.backup-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        // The copy is still an old database, so an older program can read it.
+        let backup = Connection::open(backups[0].path()).unwrap();
+        let count: i64 =
+            backup.query_row("SELECT count(*) FROM chat", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 3);
+        let old = std::time::SystemTime::now() - BACKUP_TIME - Duration::from_secs(1);
+        fs::File::open(backups[0].path()).unwrap().set_modified(old).unwrap();
+        Store::open(&path).unwrap();
+        assert!(!backups[0].path().exists());
+    }
+
+    #[test]
+    fn a_damaged_history_keeps_what_can_be_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let store = Store::open(&path).unwrap();
+        let chat = store.open_chat("Test", "#rust", "#rust", true).unwrap().id;
+        let text = "word ".repeat(40);
+        store.database.execute_batch("BEGIN").unwrap();
+        for time in 0..3000 {
+            store.add_line(chat, &line(time, &text)).unwrap();
+        }
+        store.database.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        drop(store);
+        // Some pages in the middle of the file.
+        let mut bytes = fs::read(&path).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 5 * 4096].fill(0xa5);
+        fs::write(&path, bytes).unwrap();
+
+        // The start only reads the first pages, so the damage shows later.
+        let (mut store, repair) = Store::open_or_repair(&path).unwrap();
+        assert_eq!(repair, None);
+        let error = store.lines(chat, None, 3000).unwrap_err();
+        assert!(is_damage(&error), "{error}");
+        let repair = store.repair().unwrap();
+        assert!(repair.copied > 2700 && repair.lost > 0, "{repair:?}");
+        assert_eq!(repair.copied + repair.lost, 3000);
+        assert!(repair.kept.exists());
+        let lines = store.lines(chat, None, 5000).unwrap();
+        assert_eq!(lines.len() as u64, repair.copied);
+        assert_eq!((lines[0].time, lines[0].id), (0, 1));
+        assert!(store.add_line(chat, &line(9999, "new")).unwrap().is_some());
+
+        // Nothing of this file is a database.
+        drop(store);
+        fs::write(&path, "nonsense ".repeat(9000)).unwrap();
+        let (store, repair) = Store::open_or_repair(&path).unwrap();
+        assert_eq!(repair.unwrap().copied, 0);
+        assert!(store.open_chat("Test", "#rust", "#rust", true).is_ok());
+    }
+
+    #[test]
+    fn a_message_of_the_user_shows_how_far_it_came() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.open_chat("Test", "#rust", "#rust", true).unwrap().id;
+        let add = |delivery| {
+            let line = NewLine { is_own: true, delivery, ..line(1, "hello") };
+            store.add_line(chat, &line).unwrap().unwrap()
+        };
+        let (one, two) = (add(Delivery::Waiting), add(Delivery::Waiting));
+        assert_eq!(one.delivery, Delivery::Waiting);
+        let sent = store.set_delivery(one.id, &Delivery::Sent, Some("a")).unwrap().unwrap();
+        assert_eq!(sent, Line { delivery: Delivery::Sent, ..one.clone() });
+        // Another line has this ID already.
+        assert!(store.set_delivery(two.id, &Delivery::Sent, Some("a")).unwrap().is_some());
+        let three = add(Delivery::Waiting);
+        store.fail_waiting("the end").unwrap();
+        let failed = Delivery::Failed { reason: "the end".to_owned() };
+        assert_eq!(store.line(chat, three.id).unwrap().unwrap().delivery, failed);
+        store.delete_line(three.id).unwrap();
+        assert_eq!(store.lines(chat, None, 9).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn another_rule_for_names_joins_a_divided_history() {
+        let store = Store::in_memory().unwrap();
+        let old = store.open_chat("Test", "#a{b}", "#a[b]", true).unwrap().id;
+        store.add_line(old, &line(1, "one")).unwrap();
+        let new = store.open_chat("Test", "#a[b]", "#a[b]", true).unwrap().id;
+        store.add_line(new, &line(2, "two")).unwrap();
+        let alone = store.open_chat("Test", "c^", "c~", false).unwrap().id;
+        store.fold_again("Test", CaseMapping::Ascii, str::to_ascii_lowercase).unwrap();
+        assert_eq!(store.network("Test").unwrap().case_mapping, CaseMapping::Ascii);
+        let chats = store.open_chats("Test").unwrap();
+        assert_eq!(chats.iter().map(|chat| chat.id).collect::<Vec<_>>(), [new, alone]);
+        assert_eq!(texts(&store.lines(new, None, 9).unwrap()), ["one", "two"]);
+        assert_eq!(store.open_chat("Test", "c~", "c~", false).unwrap().id, alone);
+    }
+
+    #[test]
+    fn a_network_can_have_another_name_or_go() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.open_chat("Old", "#rust", "#rust", true).unwrap().id;
+        store.add_line(chat, &line(1, "one")).unwrap();
+        store.add_line(chat, &NewLine { kind: Kind::Join, ..line(2, "") }).unwrap();
+        store.set_offline_until("Old", 7).unwrap();
+        store.open_chat("New", "#gone", "#gone", true).unwrap();
+        store.rename_network("Old", "New").unwrap();
+        assert_eq!(store.open_chats("New").unwrap()[0].id, chat);
+        assert_eq!(store.network("New").unwrap().offline_until, 7);
+        assert_eq!((store.messages("New").unwrap(), store.messages("Old").unwrap()), (1, 0));
+        store.delete_network("New").unwrap();
+        assert_eq!(store.lines(chat, None, 9).unwrap(), []);
+    }
+
+    #[test]
+    fn a_locked_database_delays_the_program_only_a_moment() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let store = Store::open(&path).unwrap();
+        let chat = store.open_chat("Test", "#rust", "#rust", true).unwrap().id;
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let start = std::time::Instant::now();
+        let error = store.add_line(chat, &line(1, "one")).unwrap_err();
+        assert_eq!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        other.execute_batch("ROLLBACK").unwrap();
+        assert!(store.add_line(chat, &line(1, "one")).is_ok());
     }
 
     #[test]

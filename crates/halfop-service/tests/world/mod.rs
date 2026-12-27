@@ -2,7 +2,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use halfop_irc::Moment;
-use halfop_link::{Chat, NetworkSettings, Notice, Request, State, VERSION};
+use halfop_link::{
+    Chat, Delivery, Kind, Network, NetworkSettings, Notice, Request, State, VERSION,
+};
 use halfop_service::hub::{ConnectionId, Effect, Hub, WindowId};
 use halfop_service::settings::SettingsFile;
 use halfop_service::store::Store;
@@ -17,6 +19,8 @@ pub struct World {
     start: Instant,
     pub milliseconds: u64,
     pub connection: ConnectionId,
+    /// The connection that the hub opened last.
+    opened: Option<ConnectionId>,
     pub effects: Vec<Effect>,
 }
 
@@ -37,7 +41,7 @@ pub fn network() -> NetworkSettings {
 
 fn hub(folder: &Path, now: Moment) -> Hub {
     let store = Store::open(&folder.join("history.db")).unwrap();
-    let file = SettingsFile::open(&folder.join("settings.toml")).unwrap();
+    let file = SettingsFile::open(&folder.join("settings.toml"), &folder.join("good.toml"));
     Hub::new(store, file, now).unwrap()
 }
 
@@ -52,6 +56,7 @@ impl World {
             start,
             milliseconds: 0,
             connection: ConnectionId(0),
+            opened: None,
             effects: Vec::new(),
         };
         world.request(Request::Hello { version: VERSION });
@@ -84,11 +89,7 @@ impl World {
     }
 
     pub fn connect(&mut self) {
-        let mut connections = self.effects.iter().filter_map(|effect| match effect {
-            Effect::Open { connection, .. } => Some(*connection),
-            _ => None,
-        });
-        self.connection = connections.next_back().unwrap();
+        self.connection = self.opened.take().unwrap();
         self.act(Hub::connected);
     }
 
@@ -102,7 +103,12 @@ impl World {
     pub fn act(&mut self, action: impl FnOnce(&mut Hub, ConnectionId, Moment)) {
         let now = self.now();
         action(&mut self.hub, self.connection, now);
-        self.effects.extend(std::iter::from_fn(|| self.hub.next_effect()));
+        for effect in std::iter::from_fn(|| self.hub.next_effect()) {
+            if let Effect::Open { connection, .. } = effect {
+                self.opened = Some(connection);
+            }
+            self.effects.push(effect);
+        }
     }
 
     pub fn request(&mut self, request: Request) {
@@ -133,6 +139,69 @@ impl World {
             assert!(self.milliseconds - start < 1_000_000, "no attempt");
         }
         (self.milliseconds - start) / 1000
+    }
+
+    /// Lets time pass in steps of a second.
+    pub fn wait(&mut self, seconds: u64) {
+        for _ in 0..seconds {
+            self.milliseconds += 1000;
+            self.act(|hub, _, now| hub.tick(now));
+        }
+    }
+
+    /// The texts that the background part gave back, with the reasons.
+    pub fn returned(&self) -> Vec<(&str, &str)> {
+        self.notices()
+            .into_iter()
+            .filter_map(|notice| match notice {
+                Notice::Returned { text, reason, .. } => Some((text.as_str(), reason.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The own lines of a chat, each with the first letter of its state: sent, waiting or failed.
+    pub fn own_lines(&mut self, chat: &str) -> Vec<String> {
+        let (network, chat) = ("Test".to_owned(), chat.to_owned());
+        self.effects.clear();
+        self.request(Request::History { network, chat, before: None, limit: 1000 });
+        let [Notice::History { lines, .. }] = self.notices()[..] else {
+            panic!("{:?}", self.effects)
+        };
+        let lines = lines.iter().filter(|line| line.is_own && line.kind != Kind::Join);
+        lines
+            .map(|line| {
+                let state = match &line.delivery {
+                    Delivery::Sent => "s".to_owned(),
+                    Delivery::Waiting => "w".to_owned(),
+                    Delivery::Failed { reason } => format!("f ({reason})"),
+                };
+                format!("{state} {}", line.text)
+            })
+            .collect()
+    }
+
+    /// The ID of the last line with this text.
+    pub fn line(&mut self, chat: &str, text: &str) -> i64 {
+        let (network, chat) = ("Test".to_owned(), chat.to_owned());
+        self.effects.clear();
+        self.request(Request::History { network, chat, before: None, limit: 1000 });
+        let [Notice::History { lines, .. }] = self.notices()[..] else {
+            panic!("{:?}", self.effects)
+        };
+        lines.iter().rfind(|line| line.text == text).unwrap().id
+    }
+
+    /// The networks from the last greeting.
+    pub fn networks(&self) -> &[Network] {
+        self.notices()
+            .into_iter()
+            .rev()
+            .find_map(|notice| match notice {
+                Notice::Networks { networks } => Some(networks),
+                _ => None,
+            })
+            .unwrap()
     }
 
     pub fn sent(&self) -> Vec<String> {

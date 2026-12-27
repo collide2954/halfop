@@ -15,6 +15,8 @@ pub enum Event {
     Network {
         name: String,
     },
+    /// The rule for equal names is another one than before.
+    CaseMapping,
     /// The client is in a channel.
     Joined {
         channel: String,
@@ -41,6 +43,16 @@ pub enum Event {
         chat: String,
         line: Line,
     },
+    /// The server has this message of the user, with the ID that it gave.
+    Sent {
+        ticket: i64,
+        id: Option<String>,
+    },
+    /// The server does not have this message. Without a reason, it never went out.
+    NotSent {
+        ticket: i64,
+        reason: Option<String>,
+    },
     /// A notice from the server that belongs to none of the chats.
     Server {
         text: String,
@@ -49,6 +61,15 @@ pub enum Event {
     Refused {
         code: u16,
         chat: String,
+        text: String,
+    },
+    /// The server refused each nick, so the client gave up.
+    NickRefused {
+        nick: String,
+        text: String,
+    },
+    /// The network does not want the user. Another attempt makes it worse.
+    Banned {
         text: String,
     },
     /// The server refused the login. Another attempt needs other settings.
