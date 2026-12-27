@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The socket of the background part, in a folder that only the user can open.
 pub fn socket_path() -> Option<PathBuf> {
@@ -39,8 +39,21 @@ pub enum Request {
         settings: NetworkSettings,
         password: Option<Password>,
     },
+    /// Removes a network with its password. The history stays, unless the user deletes it too.
     RemoveNetwork {
         network: String,
+        #[serde(default)]
+        deletes_history: bool,
+    },
+    /// Requests the settings of a network for a form.
+    Settings {
+        network: String,
+    },
+    /// Replaces the settings of a network. Without a password, the stored one stays.
+    ChangeNetwork {
+        network: String,
+        settings: NetworkSettings,
+        password: Option<Password>,
     },
     Connect {
         network: String,
@@ -51,8 +64,11 @@ pub enum Request {
         account: String,
         password: Password,
     },
+    /// Ends the connection until this time in seconds since 1970, or until the user connects again.
     Disconnect {
         network: String,
+        #[serde(default)]
+        until: Option<i64>,
     },
     Join {
         network: String,
@@ -63,11 +79,31 @@ pub enum Request {
         network: String,
         chat: String,
     },
-    /// Sends a message, or runs a command such as `/me waves`.
+    /// Sends a message, or runs a command such as `/me waves`. Each line is a message of its own.
     Say {
         network: String,
         chat: String,
         text: String,
+        /// The text is no command, although it can start with a slash.
+        #[serde(default)]
+        is_plain: bool,
+    },
+    /// Removes all messages of a chat that still wait.
+    StopSending {
+        network: String,
+        chat: String,
+    },
+    /// Sends a line again whose [`Delivery`] failed.
+    SendAgain {
+        network: String,
+        chat: String,
+        line: i64,
+    },
+    /// Removes a line that was never sent.
+    Discard {
+        network: String,
+        chat: String,
+        line: i64,
     },
     /// Requests the newest lines, or for those before a line.
     History {
@@ -126,6 +162,40 @@ pub enum Notice {
         chat: String,
         line: Line,
     },
+    /// A line has another [`Delivery`] than before.
+    LineChanged {
+        network: String,
+        chat: String,
+        line: Line,
+    },
+    LineRemoved {
+        network: String,
+        chat: String,
+        line: i64,
+    },
+    /// The background part did not take the text of a [`Request::Say`], so the user gets it back.
+    Returned {
+        network: String,
+        chat: String,
+        text: String,
+        reason: String,
+    },
+    /// The answer to [`Request::Settings`].
+    Settings {
+        settings: NetworkSettings,
+        /// The number of stored messages, for the question before a removal.
+        messages: u64,
+    },
+    /// The settings file has a mistake, or is right again. The last good settings stay in use, and nothing
+    /// writes to the file until the user repairs it.
+    SettingsFile {
+        mistake: Option<Mistake>,
+    },
+    /// Something happened while no window was open, and the user has to know it.
+    Report {
+        title: String,
+        text: String,
+    },
     /// The answer to [`Request::History`], from the oldest line to the newest.
     History {
         network: String,
@@ -150,6 +220,25 @@ pub enum Notice {
         chat: Option<String>,
         text: String,
     },
+}
+
+/// A mistake in the settings file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Mistake {
+    pub path: String,
+    /// The first line is 1.
+    pub line: Option<u32>,
+    pub text: String,
+}
+
+/// Whether a nick has only the characters that each server allows.
+pub fn is_nick(nick: &str) -> bool {
+    let is_sign = |letter: char| "[]\\`_^{|}".contains(letter);
+    nick.starts_with(|first: char| first.is_ascii_alphabetic() || is_sign(first))
+        && nick
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || letter == '-' || is_sign(letter))
 }
 
 /// The settings of a network, as they are in the settings file.
@@ -255,6 +344,20 @@ pub struct Line {
     pub is_own: bool,
     #[serde(default)]
     pub is_mention: bool,
+    #[serde(default)]
+    pub delivery: Delivery,
+}
+
+/// How far a message of the user has come. A line of someone else is always `Sent`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Delivery {
+    #[default]
+    Sent,
+    /// The message goes out by itself soon.
+    Waiting,
+    /// The user decides whether the message goes out again.
+    Failed { reason: String },
 }
 
 impl Line {
@@ -317,6 +420,7 @@ mod tests {
             network: "Test".to_owned(),
             chat: "#rust".to_owned(),
             text: "one\ntwo".to_owned(),
+            is_plain: false,
         };
         let line = encode(&request).unwrap();
         assert_eq!(line.matches('\n').count(), 1);
@@ -339,6 +443,16 @@ mod tests {
             decode::<NetworkSettings>(r#"{"name": "a", "host": "b", "nick": "c", "tsl": false}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_nick_has_only_characters_that_each_server_allows() {
+        for nick in ["ada", "[ada]", "_ada-9", "a^b`c{|}", "Ada\\"] {
+            assert!(is_nick(nick), "{nick}");
+        }
+        for nick in ["", "José", "9ada", "-ada", "a b", "a.b", "ada!", "#ada", "a,b", "a\u{7}"] {
+            assert!(!is_nick(nick), "{nick}");
+        }
     }
 
     /// Without this, a window cannot tell the user that an older background part still runs.

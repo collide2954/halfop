@@ -262,7 +262,7 @@ impl Hub {
             Request::AddNetwork { settings, password } => {
                 self.add_network(window, settings, password, now);
             }
-            Request::RemoveNetwork { network } => self.remove_network(window, &network, now),
+            Request::RemoveNetwork { network, .. } => self.remove_network(window, &network, now),
             Request::Connect { network } => {
                 if let Some(index) = self.find(&network)
                     && self.networks[index].connection.is_none()
@@ -275,7 +275,7 @@ impl Hub {
             Request::LogIn { network, account, password } => {
                 self.log_in(window, &network, account, password, now);
             }
-            Request::Disconnect { network } => {
+            Request::Disconnect { network, .. } => {
                 if let Some(index) = self.find(&network) {
                     self.disconnect(index, now);
                 }
@@ -290,7 +290,7 @@ impl Hub {
                     self.close_chat(index, &chat, now);
                 }
             }
-            Request::Say { network, chat, text } => {
+            Request::Say { network, chat, text, .. } => {
                 if let Some(index) = self.find(&network) {
                     self.say(window, index, &chat, &text, now);
                 }
@@ -319,6 +319,11 @@ impl Hub {
                 self.send_members();
             }
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
+            Request::Settings { .. }
+            | Request::ChangeNetwork { .. }
+            | Request::SendAgain { .. }
+            | Request::StopSending { .. }
+            | Request::Discard { .. } => tracing::warn!("this request has no effect yet"),
             Request::Quit => {
                 for network in &mut self.networks {
                     if network.client.is_online() {
@@ -343,7 +348,7 @@ impl Hub {
         settings.name = String::from(settings.name.trim());
         let problem = if settings.name.is_empty() || settings.host.trim().is_empty() {
             Some("A network needs a name and a server")
-        } else if !is_nick(&settings.nick) {
+        } else if !halfop_link::is_nick(&settings.nick) {
             Some("This nick has a character that IRC does not allow")
         } else if self.find(&settings.name).is_some() {
             Some("Another network has this name")
@@ -707,7 +712,7 @@ impl Hub {
                 Some("Not sent, because you are not in this channel")
             }
             Command::Topic(_) if !is_channel => Some("Only a channel has a topic"),
-            Command::Nick(nick) if !is_nick(nick) => {
+            Command::Nick(nick) if !halfop_link::is_nick(nick) => {
                 Some("This nick has a character that IRC does not allow")
             }
             _ => None,
@@ -1179,15 +1184,6 @@ fn client_settings(settings: &NetworkSettings, login: Option<Login>) -> Settings
         channels: settings.channels.clone(),
         version: Some(PROGRAM.to_owned()),
     }
-}
-
-/// Servers allow different letters. No server allows these.
-fn is_nick(nick: &str) -> bool {
-    !nick.is_empty()
-        && !nick.starts_with(|first: char| first.is_ascii_digit() || "-#&:$+~@%".contains(first))
-        && !nick.contains(|letter: char| {
-            letter.is_whitespace() || letter.is_control() || ",*?!@.".contains(letter)
-        })
 }
 
 fn kind(kind: &halfop_irc::Kind) -> Kind {

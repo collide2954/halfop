@@ -137,7 +137,7 @@ async fn a_window_comes_back_and_nothing_is_missed() {
     server.send(":ben!b@t PRIVMSG #rust :hello\n").await;
     assert_eq!(window.wait(text).await, "hello");
     let (network, chat) = ("Test".to_owned(), "#rust".to_owned());
-    let say = Request::Say { network, chat, text: "hi ben".to_owned() };
+    let say = Request::Say { network, chat, text: "hi ben".to_owned(), is_plain: false };
     window.send(&say).await;
     server.expect("PRIVMSG #rust :hi ben").await;
     assert_eq!(window.wait(text).await, "hi ben");

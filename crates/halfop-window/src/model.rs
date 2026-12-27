@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use halfop_link::{Chat, Line, Member, Network, Notice, Position, Request};
+use halfop_link::{
+    Chat, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
+};
 
 use crate::rows::Item;
 
@@ -57,6 +59,24 @@ pub enum Change {
     Open(Place),
     /// An error without a chat of its own.
     Problem(String),
+    /// The background part did not take this text, so the user gets it back.
+    Returned {
+        place: Place,
+        text: String,
+        reason: String,
+    },
+    /// The settings of a network for its form, with the number of its stored messages.
+    Settings {
+        settings: NetworkSettings,
+        messages: u64,
+    },
+    /// The settings file has a mistake, or is right again.
+    SettingsFile(Option<Mistake>),
+    /// Something that happened while no window was open.
+    Report {
+        title: String,
+        text: String,
+    },
 }
 
 /// The program that runs in the background.
@@ -201,6 +221,28 @@ impl Model {
                 }
                 open.is_ready.then_some(Change::Lines)
             }
+            Notice::LineChanged { network, chat, line } => {
+                let open = self.opened(&network, &chat)?;
+                let old = open.items.iter_mut().find_map(|item| match item {
+                    Item::Line(old) if old.id == line.id => Some(old),
+                    _ => None,
+                })?;
+                *old = line;
+                Some(Change::Lines)
+            }
+            Notice::LineRemoved { network, chat, line } => {
+                let open = self.opened(&network, &chat)?;
+                open.items.retain(|item| !matches!(item, Item::Line(old) if old.id == line));
+                Some(Change::Lines)
+            }
+            Notice::Returned { network, chat, text, reason } => {
+                Some(Change::Returned { place: Place { network, chat }, text, reason })
+            }
+            Notice::Settings { settings, messages } => {
+                Some(Change::Settings { settings, messages })
+            }
+            Notice::SettingsFile { mistake } => Some(Change::SettingsFile(mistake)),
+            Notice::Report { title, text } => Some(Change::Report { title, text }),
             Notice::History { network, chat, lines, has_more } => {
                 let open = self.opened(&network, &chat)?;
                 open.has_more = has_more;
@@ -276,7 +318,7 @@ fn sort(chats: &mut [Chat]) {
 
 #[cfg(test)]
 mod tests {
-    use halfop_link::{Kind, State};
+    use halfop_link::{Delivery, Kind, State};
 
     use super::*;
 
@@ -311,6 +353,7 @@ mod tests {
             text: id.to_string(),
             is_own: false,
             is_mention: false,
+            delivery: Delivery::Sent,
         }
     }
 

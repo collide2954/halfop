@@ -250,7 +250,7 @@ fn members_go_to_the_window_that_shows_them() {
 #[test]
 fn a_network_can_be_removed() {
     let mut world = World::online();
-    world.request(Request::RemoveNetwork { network: "Test".to_owned() });
+    world.request(Request::RemoveNetwork { network: "Test".to_owned(), deletes_history: false });
     assert_eq!(world.sent(), ["QUIT"]);
     for effect in [
         Effect::Close { connection: world.connection },

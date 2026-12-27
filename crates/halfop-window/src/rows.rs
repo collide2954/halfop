@@ -276,6 +276,8 @@ pub fn change<'a, T: PartialEq>(old: &[T], new: &'a [T]) -> (usize, usize, &'a [
 
 #[cfg(test)]
 mod tests {
+    use halfop_link::Delivery;
+
     use super::*;
 
     const MINUTE: i64 = 60_000;
@@ -295,6 +297,7 @@ mod tests {
             text: text.to_owned(),
             is_own: false,
             is_mention: false,
+            delivery: Delivery::Sent,
         })
     }
 

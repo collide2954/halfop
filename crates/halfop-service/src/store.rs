@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
-use halfop_link::{Kind, Line, Position};
+use halfop_link::{Delivery, Kind, Line, Position};
 use rusqlite::{Connection, OptionalExtension as _, Result, Row, params};
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
@@ -203,6 +203,7 @@ impl Store {
             text: line.text.to_owned(),
             is_own: line.is_own,
             is_mention: line.is_mention,
+            delivery: Delivery::Sent,
         }))
     }
 
@@ -225,6 +226,7 @@ impl Store {
                     text: row.get(5)?,
                     is_own: row.get(6)?,
                     is_mention: row.get(7)?,
+                    delivery: Delivery::Sent,
                 })
             })?
             .collect::<Result<Vec<_>>>()?;

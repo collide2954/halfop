@@ -366,7 +366,11 @@ impl Window {
                         }
                     }
                     Some(Change::Problem(text)) => self.show_problem(&text),
-                    None => {}
+                    Some(Change::Returned { reason, .. }) => self.show_problem(&reason),
+                    Some(Change::Report { title, text }) => {
+                        self.show_problem(&format!("{title}. {text}"));
+                    }
+                    Some(Change::Settings { .. } | Change::SettingsFile(_)) | None => {}
                 }
             }
             Event::Lost(reason) => {
@@ -749,6 +753,7 @@ impl Window {
                 network: open.place.network.clone(),
                 chat: open.place.chat.clone(),
                 text: line.to_owned(),
+                is_plain: false,
             });
             is_sent = true;
         }

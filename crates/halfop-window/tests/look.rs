@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use halfop_link::{
-    Chat, Kind, Line, Member, Network, Notice, Request, State, VERSION, decode, encode,
+    Chat, Delivery, Kind, Line, Member, Network, Notice, Request, State, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -130,6 +130,7 @@ fn lines() -> Vec<Line> {
         time: START + minute * MINUTE,
         nick: nick.to_owned(),
         is_mention: text.starts_with("ada:"),
+        delivery: Delivery::Sent,
         kind,
         text: text.to_owned(),
         is_own: nick == "ada",
@@ -152,6 +153,7 @@ fn long_talk(has_mention: bool) -> Vec<Line> {
             text: if is_mention { "ada: and yours?" } else { texts[index % 3] }.to_owned(),
             is_own: false,
             is_mention,
+            delivery: Delivery::Sent,
         });
     }
     lines

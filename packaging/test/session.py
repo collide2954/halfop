@@ -192,7 +192,7 @@ def ask(answer, *requests):
     with socket.socket(socket.AF_UNIX) as link:
         link.settimeout(LIMIT)
         link.connect(str(RUNTIME / "halfop/socket"))
-        for request in ({"hello": {"version": 2}}, *requests):
+        for request in ({"hello": {"version": 3}}, *requests):
             link.sendall(f"{json.dumps(request)}\n".encode())
         for line in link.makefile(encoding="utf-8"):
             notice = json.loads(line)

@@ -324,7 +324,7 @@ fn a_network_that_the_user_disconnects_is_not_unreachable() {
     let mut world = World::online();
     world.lose();
     fail(&mut world, MINUTE);
-    world.request(Request::Disconnect { network: "Test".to_owned() });
+    world.request(Request::Disconnect { network: "Test".to_owned(), until: None });
     wait(&mut world, 10 * MINUTE);
     assert_eq!(changes(&mut world), [""; 0]);
 }
@@ -382,7 +382,7 @@ fn a_refused_login_notifies_until_the_user_acts() {
     assert_eq!(changes(&mut world), ["Cannot log in to Test: Invalid password"]);
 
     // The user closed the window before the answer came.
-    world.request(Request::Disconnect { network: "Test".to_owned() });
+    world.request(Request::Disconnect { network: "Test".to_owned(), until: None });
     world.request(Request::Connect { network: "Test".to_owned() });
     world.act(|hub, _, _| hub.window_closed(WINDOW));
     refuse(&mut world);
@@ -405,7 +405,7 @@ fn a_closed_chat_and_a_removed_network_take_their_notifications_with_them() {
     wait(&mut world, 1000);
     changes(&mut world);
     world.receive(":dana!d@test PRIVMSG ada :a word");
-    world.request(Request::RemoveNetwork { network: "Test".to_owned() });
+    world.request(Request::RemoveNetwork { network: "Test".to_owned(), deletes_history: false });
     let removed = changes(&mut world);
     assert!(removed.contains(&"removed cleo".to_owned()), "{removed:?}");
     wait(&mut world, 5000);

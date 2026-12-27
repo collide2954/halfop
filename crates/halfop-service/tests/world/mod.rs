@@ -111,7 +111,7 @@ impl World {
 
     pub fn say(&mut self, chat: &str, text: &str) {
         let (network, chat, text) = ("Test".to_owned(), chat.to_owned(), text.to_owned());
-        self.request(Request::Say { network, chat, text });
+        self.request(Request::Say { network, chat, text, is_plain: false });
     }
 
     pub fn receive(&mut self, line: &str) {
