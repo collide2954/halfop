@@ -1361,4 +1361,76 @@ mod tests {
         }
         assert_eq!(encode(&Request::Quit).unwrap(), "\"quit\"\n", "each version understands this");
     }
+
+    #[test]
+    fn a_chat_keeps_only_settings_that_differ_from_the_general_ones() {
+        let mut settings = Preferences::default();
+        assert_eq!(settings.chat("Test", "#rust"), None);
+        settings.chat_mut("Test", "#gtk").notify_always = true;
+        settings.chat_mut("Test", "#Rust").read_aloud = Reading::All;
+        settings.chat_mut("Other", "#rust");
+        // A network does not care about the case of a name.
+        settings.chat_mut("Test", "#rust").send_typing = Some(true);
+        let rust = settings.chat("Test", "#RUST").unwrap();
+        assert_eq!((rust.network.as_str(), rust.name.as_str()), ("Test", "#Rust"));
+        assert_eq!((rust.read_aloud, rust.send_typing), (Reading::All, Some(true)));
+        assert_eq!(settings.chat("Else", "#rust"), None);
+        assert_eq!(settings.chats.len(), 3);
+        settings.tidy();
+        let names: Vec<_> = settings.chats.iter().map(|chat| chat.name.as_str()).collect();
+        assert_eq!(names, ["#gtk", "#Rust"], "the one without a choice is gone");
+    }
+
+    #[test]
+    fn a_setting_of_a_chat_wins_over_the_general_one() {
+        for general in [false, true] {
+            let mut settings = Preferences::default();
+            settings.messages.monospace = general;
+            settings.privacy.send_typing = general;
+            let read = |settings: &Preferences, chat: &str| {
+                (settings.is_monospace("Test", chat), settings.sends_typing("Test", chat))
+            };
+            assert_eq!(read(&settings, "#rust"), (general, general));
+            let own = settings.chat_mut("Test", "#rust");
+            (own.monospace, own.send_typing) = (Some(!general), Some(!general));
+            assert_eq!(read(&settings, "#rust"), (!general, !general));
+            assert_eq!(read(&settings, "#gtk"), (general, general));
+        }
+    }
+
+    #[test]
+    fn the_settings_of_a_chat_name_only_what_differs() {
+        let mut own = ChatSettings {
+            network: "Test".to_owned(),
+            name: "#rust".to_owned(),
+            ..ChatSettings::default()
+        };
+        assert_eq!(encode(&own).unwrap(), "{\"network\":\"Test\",\"name\":\"#rust\"}\n");
+        own.notify_always = true;
+        own.read_aloud = Reading::Nothing;
+        let text = encode(&own).unwrap();
+        assert!(text.contains(r#""notify-always":true,"read-aloud":"nothing""#), "{text}");
+        assert_eq!(decode::<ChatSettings>(&text).unwrap(), own);
+    }
+
+    #[test]
+    fn a_line_belongs_to_the_part_that_the_user_chose() {
+        let all = Extent::default();
+        assert!(all.has("Test", "#rust", 0));
+        let part = Extent {
+            network: Some("Test".to_owned()),
+            chat: Some("#rust".to_owned()),
+            start: Some(10),
+            end: Some(20),
+        };
+        assert!(part.has("Test", "#rust", 10) && part.has("Test", "#rust", 19));
+        assert!(!part.has("Test", "#rust", 9) && !part.has("Test", "#rust", 20));
+        assert!(!part.has("Other", "#rust", 15) && !part.has("Test", "#gtk", 15));
+    }
+
+    #[test]
+    fn only_what_a_person_sends_counts_as_text() {
+        assert!([Kind::Message, Kind::Action, Kind::Notice, Kind::File].iter().all(Kind::is_text));
+        assert!(!Kind::Join.is_text());
+    }
 }
