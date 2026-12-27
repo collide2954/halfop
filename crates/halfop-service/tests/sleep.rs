@@ -1,4 +1,4 @@
-//! The real background part on a computer that goes to sleep. The test plays the system and a server.
+//! The real background part on a computer that goes to sleep or locks its screen. The test plays the system and a server.
 
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
@@ -6,13 +6,13 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use zbus::object_server::SignalEmitter;
-use zbus::{OwnedFd, connection, interface};
+use zbus::{OwnedFd, OwnedObjectPath, connection, interface};
 
 const LIMIT: Duration = Duration::from_secs(10);
 const LOGIN: &str = "/org/freedesktop/login1";
@@ -46,6 +46,45 @@ impl Login {
 
     #[zbus(signal)]
     async fn prepare_for_sleep(emitter: &SignalEmitter<'_>, starts: bool) -> zbus::Result<()>;
+}
+
+const USER: &str = "/org/freedesktop/login1/user/self";
+const SESSION: &str = "/org/freedesktop/login1/session/_32";
+
+struct User;
+
+#[expect(clippy::unused_self, reason = "the library calls it on the object")]
+#[interface(name = "org.freedesktop.login1.User")]
+impl User {
+    #[zbus(property)]
+    fn display(&self) -> (String, OwnedObjectPath) {
+        ("2".to_owned(), SESSION.try_into().unwrap())
+    }
+}
+
+/// The session of the user at the screen.
+struct Session {
+    is_locked: bool,
+}
+
+#[expect(clippy::unused_self, reason = "the library calls it on the object")]
+#[interface(name = "org.freedesktop.login1.Session")]
+impl Session {
+    #[zbus(property)]
+    fn locked_hint(&self) -> bool {
+        self.is_locked
+    }
+
+    #[zbus(property)]
+    fn idle_hint(&self) -> bool {
+        false
+    }
+}
+
+/// What the system announces.
+enum Signal {
+    Sleep(bool),
+    Lock(bool),
 }
 
 /// Without a network, the background part would not wait for the signals of the system.
@@ -114,12 +153,14 @@ impl Server {
     }
 }
 
-/// Runs the system in a thread of its own, and returns what announces a sleep or its end.
-fn start_system(address: String, locks: Sender<UnixStream>) -> UnboundedSender<bool> {
-    let (sleeps, mut announced) = unbounded_channel();
+/// Runs the system in a thread of its own, and returns what announces a signal.
+fn start_system(address: String, locks: Sender<UnixStream>) -> UnboundedSender<Signal> {
+    let (signals, mut announced) = unbounded_channel();
     let run = async move {
         let system = connection::Builder::address(address.as_str())
             .serve_at(LOGIN, Login { locks })
+            .serve_at(USER, User)
+            .serve_at(SESSION, Session { is_locked: false })
             .serve_at("/org/freedesktop/NetworkManager", Network { state: 70 })
             .name("org.freedesktop.login1")
             .name("org.freedesktop.NetworkManager")
@@ -127,44 +168,83 @@ fn start_system(address: String, locks: Sender<UnixStream>) -> UnboundedSender<b
             .await
             .unwrap();
         let emitter = SignalEmitter::new(&system, LOGIN).unwrap();
-        while let Some(starts) = announced.recv().await {
-            Login::prepare_for_sleep(&emitter, starts).await.unwrap();
+        let session = system.object_server().interface::<_, Session>(SESSION).await.unwrap();
+        while let Some(signal) = announced.recv().await {
+            match signal {
+                Signal::Sleep(starts) => Login::prepare_for_sleep(&emitter, starts).await.unwrap(),
+                Signal::Lock(is_locked) => {
+                    let mut screen = session.get_mut().await;
+                    screen.is_locked = is_locked;
+                    screen.locked_hint_changed(session.signal_emitter()).await.unwrap();
+                }
+            }
         }
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     std::thread::spawn(move || runtime.block_on(run));
-    sleeps
+    signals
+}
+
+/// The background part with one network, on a system that the test plays.
+struct Computer {
+    signals: UnboundedSender<Signal>,
+    /// The other end of each lock that the background part takes against the sleep.
+    locks: Receiver<UnixStream>,
+    listener: TcpListener,
+    _program: Program,
+    _bus: Program,
+    _folder: TempDir,
+}
+
+impl Computer {
+    fn start() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let (bus, address) = start_bus(&folder);
+        let (locks, taken) = channel();
+        let signals = start_system(address.clone(), locks);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = folder.path().join("config/halfop");
+        std::fs::create_dir_all(&config).unwrap();
+        let network = format!(
+            "[[network]]\nname = \"Test\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\nnick = \"ada\"\n"
+        );
+        std::fs::write(config.join("settings.toml"), network).unwrap();
+        let program = Command::new(env!("CARGO_BIN_EXE_halfop-service"))
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &address)
+            .env("DBUS_SESSION_BUS_ADDRESS", &address)
+            .env("HOME", folder.path())
+            .env("XDG_RUNTIME_DIR", folder.path().join("run"))
+            .env("XDG_DATA_HOME", folder.path().join("data"))
+            .env("XDG_CONFIG_HOME", folder.path().join("config"))
+            .env("XDG_STATE_HOME", folder.path().join("state"))
+            .spawn()
+            .unwrap();
+        let program = Program(program);
+        Self { signals, locks: taken, listener, _program: program, _bus: bus, _folder: folder }
+    }
+
+    fn announce(&self, signal: Signal) {
+        self.signals.send(signal).unwrap_or_else(|_| panic!("the system has stopped"));
+    }
+}
+
+#[test]
+fn others_see_the_user_as_away_behind_a_locked_screen() {
+    let computer = Computer::start();
+    let mut server = Server::accept(&computer.listener);
+    computer.announce(Signal::Lock(true));
+    server.expect("AWAY Away");
+    computer.announce(Signal::Lock(false));
+    server.expect("AWAY");
 }
 
 #[test]
 fn the_computer_sleeps_only_after_the_goodbye() {
-    let folder = tempfile::tempdir().unwrap();
-    let (_bus, address) = start_bus(&folder);
-    let (locks, taken) = channel();
-    let sleeps = start_system(address.clone(), locks);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let config = folder.path().join("config/halfop");
-    std::fs::create_dir_all(&config).unwrap();
-    let network = format!(
-        "[[network]]\nname = \"Test\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\nnick = \"ada\"\n"
-    );
-    std::fs::write(config.join("settings.toml"), network).unwrap();
-    let program = Command::new(env!("CARGO_BIN_EXE_halfop-service"))
-        .env("DBUS_SYSTEM_BUS_ADDRESS", &address)
-        .env("DBUS_SESSION_BUS_ADDRESS", &address)
-        .env("HOME", folder.path())
-        .env("XDG_RUNTIME_DIR", folder.path().join("run"))
-        .env("XDG_DATA_HOME", folder.path().join("data"))
-        .env("XDG_CONFIG_HOME", folder.path().join("config"))
-        .env("XDG_STATE_HOME", folder.path().join("state"))
-        .spawn()
-        .unwrap();
-    let _program = Program(program);
-
-    let mut server = Server::accept(&listener);
-    let mut lock = taken.recv_timeout(LIMIT).unwrap();
-    sleeps.send(true).unwrap();
+    let computer = Computer::start();
+    let mut server = Server::accept(&computer.listener);
+    let mut lock = computer.locks.recv_timeout(LIMIT).unwrap();
+    computer.announce(Signal::Sleep(true));
     server.expect("QUIT");
     lock.set_nonblocking(true).unwrap();
     let is_held = lock.read(&mut [0]).is_err();
@@ -173,12 +253,12 @@ fn the_computer_sleeps_only_after_the_goodbye() {
     lock.set_nonblocking(false).unwrap();
     assert_eq!(lock.read(&mut [0]).unwrap(), 0, "the system can sleep now");
 
-    sleeps.send(false).unwrap();
-    let mut server = Server::accept(&listener);
-    let mut lock = taken.recv_timeout(LIMIT).unwrap();
+    computer.announce(Signal::Sleep(false));
+    let mut server = Server::accept(&computer.listener);
+    let mut lock = computer.locks.recv_timeout(LIMIT).unwrap();
 
     // A server that never answers does not keep the computer awake.
-    sleeps.send(true).unwrap();
+    computer.announce(Signal::Sleep(true));
     server.expect("QUIT");
     assert_eq!(lock.read(&mut [0]).unwrap(), 0);
 }

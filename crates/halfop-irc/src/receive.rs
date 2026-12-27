@@ -65,6 +65,7 @@ impl Client {
             "ACCOUNT" => self.each_member(message, |member| {
                 member.account = account(message.param(0));
             }),
+            "305" | "306" if !std::mem::take(&mut self.wants_away_answer) => {}
             "CHGHOST" => self.handle_address(message),
             "TAGMSG" => self.handle_typing(message),
             "PRIVMSG" | "NOTICE" => self.handle_text(message, now),

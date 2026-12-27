@@ -20,8 +20,11 @@ impl Client {
     }
 
     /// Says to others that the user is not there, also after the next connection. Without a text, the user is back.
-    pub fn set_away(&mut self, text: Option<&str>, now: Moment) {
+    ///
+    /// The server confirms it with a text, which only matters after a command of the user.
+    pub fn set_away(&mut self, text: Option<&str>, wants_answer: bool, now: Moment) {
         self.away = text.map(str::to_owned);
+        self.wants_away_answer = wants_answer;
         if self.is_online() {
             self.send(&Message::new("AWAY", text), now);
         }

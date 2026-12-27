@@ -11,6 +11,7 @@ use halfop_link::{Cause, NetworkSettings, Notice, Password, Preferences, State};
 use super::absence::Absence;
 use super::encryption::Way;
 use super::people::People;
+use super::presence::Presence;
 use super::{
     ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, UNTIL_CHANGED,
     WITH_ALL, WindowId, chats, client_settings,
@@ -51,6 +52,7 @@ impl Hub {
             sent: VecDeque::new(),
             talk: None,
             question: None,
+            presence: Presence::default(),
             people,
             writers: Vec::new(),
             room: 0,
@@ -348,6 +350,7 @@ impl Hub {
             self.effects.push_back(Effect::StartAtLogin { is_on: starts });
         }
         self.starts_at_login = starts;
+        self.follow_presence(self.now);
         self.tell(Notice::Preferences { preferences });
     }
 

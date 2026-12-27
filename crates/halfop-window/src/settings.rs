@@ -331,11 +331,19 @@ fn privacy(rows: &Rc<Rows>) -> adw::PreferencesPage {
         &gettext("Only some networks pass it on"),
         |preferences| &mut preferences.privacy.send_typing,
     );
-    page.add(&group("", &[typing.upcast_ref()]));
+    let away = rows.switch(
+        &gettext("A_way when the screen locks"),
+        &gettext("Also when nobody uses the computer for a while"),
+        |preferences| &mut preferences.privacy.away_when_locked,
+    );
+    page.add(&group("", &[away.upcast_ref(), typing.upcast_ref()]));
     let quit = rows.text(&gettext("Message when I _leave a network"), |preferences| {
         &mut preferences.privacy.quit_text
     });
-    add_advanced(rows, &page, &[quit.upcast_ref()]);
+    let away = rows.text(&gettext("Message while I am _away, such as Back at 6"), |preferences| {
+        &mut preferences.privacy.away_text
+    });
+    add_advanced(rows, &page, &[away.upcast_ref(), quit.upcast_ref()]);
     let delete =
         adw::ButtonRow::builder().title(gettext("_Delete All Data…")).use_underline(true).build();
     delete.add_css_class("destructive-action");

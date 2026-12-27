@@ -31,6 +31,26 @@ trait Login {
 }
 
 #[proxy(
+    interface = "org.freedesktop.login1.User",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1/user/self"
+)]
+trait User {
+    /// The graphical session with its name.
+    #[zbus(property)]
+    fn display(&self) -> zbus::Result<(String, OwnedObjectPath)>;
+}
+
+#[proxy(interface = "org.freedesktop.login1.Session", default_service = "org.freedesktop.login1")]
+trait Session {
+    #[zbus(property)]
+    fn locked_hint(&self) -> zbus::Result<bool>;
+    /// Nobody has used the computer for as long as the desktop waits with the screen.
+    #[zbus(property)]
+    fn idle_hint(&self) -> zbus::Result<bool>;
+}
+
+#[proxy(
     interface = "org.freedesktop.NetworkManager",
     default_service = "org.freedesktop.NetworkManager",
     default_path = "/org/freedesktop/NetworkManager"
@@ -129,6 +149,34 @@ async fn follow(inputs: &UnboundedSender<Input>) -> zbus::Result<()> {
         };
         if inputs.send(input).is_err() {
             return Ok(());
+        }
+    }
+}
+
+/// Reports when the user leaves the computer or comes back.
+pub async fn watch_user(inputs: UnboundedSender<Input>) {
+    if let Err(error) = follow_user(&inputs).await {
+        tracing::warn!(%error, "nobody tells whether the screen is locked");
+    }
+}
+
+async fn follow_user(inputs: &UnboundedSender<Input>) -> zbus::Result<()> {
+    let system = Connection::system().await?;
+    let (_, path) = UserProxy::new(&system).await?.display().await?;
+    let session = SessionProxy::builder(&system).path(path).build().await?;
+    let mut locks = session.receive_locked_hint_changed().await;
+    let mut idles = session.receive_idle_hint_changed().await;
+    let mut was_present = true;
+    loop {
+        let is_present = !session.locked_hint().await? && !session.idle_hint().await?;
+        if is_present != was_present && inputs.send(Input::Present(is_present)).is_err() {
+            return Ok(());
+        }
+        was_present = is_present;
+        tokio::select! {
+            Some(_) = locks.next() => {}
+            Some(_) = idles.next() => {}
+            else => return Ok(()),
         }
     }
 }

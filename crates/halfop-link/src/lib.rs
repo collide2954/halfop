@@ -538,14 +538,25 @@ pub enum CopyFormat {
 }
 
 /// What other people learn about the user.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
 pub struct PrivacySettings {
+    /// Others see the user as away while the screen is locked or nobody uses the computer.
+    pub away_when_locked: bool,
+    /// What others then read. Without a text of the user, it is "Away".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_text: Option<String>,
     /// Tells other people when the user writes, on networks that support it.
     pub send_typing: bool,
     /// The message that others see when Halfop leaves a network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quit_text: Option<String>,
+}
+
+impl Default for PrivacySettings {
+    fn default() -> Self {
+        Self { away_when_locked: true, away_text: None, send_typing: false, quit_text: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

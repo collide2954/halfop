@@ -66,6 +66,8 @@ pub enum Input {
     Wake,
     /// The connection of the computer to the internet came back or went away.
     Online(bool),
+    /// The user came back to the computer or left it.
+    Present(bool),
     /// The user clicked on a notification.
     Clicked(Subject, Click),
 }
@@ -127,6 +129,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
     let (notifications, changes) = unbounded_channel();
     if uses_desktop {
         tokio::spawn(desktop::watch(sender.clone()));
+        tokio::spawn(desktop::watch_user(sender.clone()));
         tokio::spawn(notification_server::serve(changes, sender.clone()));
     }
     let (keyring, tasks) = unbounded_channel();
@@ -346,6 +349,7 @@ impl Runtime {
                 self.hub.wake(now);
             }
             Input::Online(is_online) => self.hub.set_online(is_online, now),
+            Input::Present(is_present) => self.hub.set_present(is_present, now),
             Input::Clicked(subject, click) => self.hub.clicked(subject, click, now),
         }
     }

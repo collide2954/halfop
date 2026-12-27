@@ -1067,16 +1067,26 @@ fn a_person_is_described_in_sentences() {
 #[test]
 fn a_user_who_is_away_stays_away_on_the_next_connection() {
     let mut world = World::in_channel("");
-    world.act(|client, now| client.set_away(Some("at lunch"), now));
+    world.act(|client, now| client.set_away(Some("at lunch"), true, now));
     assert_eq!(world.sent, ["AWAY :at lunch"]);
+    world.events.clear();
+    let answer = ":irc.test 306 ada :You have been marked as being away";
+    world.receive(answer);
+    let text = "You have been marked as being away".to_owned();
+    assert_eq!(world.events, [Event::Answer { text }]);
     world.act(|client, _| client.closed());
     world.act(|client, now| client.open(true, now));
     world.sent.clear();
     world.welcome("ada");
     assert_eq!(world.sent, ["AWAY :at lunch", "JOIN #rust"]);
+    world.events.clear();
+    world.receive(answer);
+    assert_eq!(world.events, [], "nobody asked");
     world.sent.clear();
-    world.act(|client, now| client.set_away(None, now));
+    world.act(|client, now| client.set_away(None, false, now));
     assert_eq!(world.sent, ["AWAY"]);
+    world.receive(":irc.test 305 ada :You are no longer marked as being away");
+    assert_eq!(world.events, [], "nobody asked");
 }
 
 #[test]

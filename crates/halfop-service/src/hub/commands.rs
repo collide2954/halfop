@@ -8,8 +8,6 @@ use super::speech::is_person;
 use super::{Hub, WindowId, server_line};
 use crate::command::{self, Command};
 
-/// The text for others while the user is away without a reason.
-const AWAY: &str = "Away";
 /// The time that the server has for the first line of an answer, and for each further one.
 const FIRST_TIME: Duration = Duration::from_secs(60);
 const NEXT_TIME: Duration = Duration::from_secs(10);
@@ -76,12 +74,29 @@ impl Hub {
                 self.disconnect_by_hand(index, None, reason, now);
                 Ok(())
             }
+            Command::Away(text) => {
+                self.ask(index, chat, now);
+                self.leave(index, text, now);
+                Ok(())
+            }
+            Command::Back => {
+                self.ask(index, chat, now);
+                self.come_back(index, now);
+                Ok(())
+            }
             command => {
+                self.ask(index, chat, now);
                 self.run_online(index, chat, command, now)?;
                 self.take(index, now);
                 Ok(())
             }
         }
+    }
+
+    /// The answer of the server belongs to the chat with the command.
+    fn ask(&mut self, index: usize, chat: &str, now: Moment) {
+        self.networks[index].question =
+            Some(Question { chat: chat.to_owned(), end: now.at + FIRST_TIME, left: MOST_LINES });
     }
 
     /// Runs a command that only the server can do.
@@ -99,15 +114,11 @@ impl Hub {
             let is_right = is_person(nick);
             is_right.then_some(()).ok_or_else(|| format!("\"{nick}\" is not the nick of a person"))
         };
-        network.question =
-            Some(Question { chat: chat.to_owned(), end: now.at + FIRST_TIME, left: MOST_LINES });
         match command {
             Command::Nick(nick) if !halfop_link::is_nick(nick) => {
                 return Err("This nick has a character that IRC does not allow".to_owned());
             }
             Command::Nick(nick) => client.change_nick(nick, now),
-            Command::Away(text) => client.set_away(Some(text.unwrap_or(AWAY)), now),
-            Command::Back => client.set_away(None, now),
             Command::WhoIs(nick) => {
                 person(nick)?;
                 client.who_is(nick, now);

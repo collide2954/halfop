@@ -25,6 +25,7 @@ mod encryption;
 mod list;
 mod networks;
 mod people;
+mod presence;
 mod room;
 mod speech;
 mod typing;
@@ -36,6 +37,7 @@ use chats::{ChatState, Late};
 use commands::Question;
 use encryption::Way;
 use people::People;
+use presence::Presence;
 use speech::Outgoing;
 use typing::Writer;
 
@@ -162,6 +164,7 @@ struct NetworkState {
     sent: VecDeque<Outgoing>,
     talk: Option<Talk>,
     question: Option<Question>,
+    presence: Presence,
     people: People,
     writers: Vec<Writer>,
     /// The windows know this number of bytes for a message.
@@ -225,6 +228,8 @@ pub struct Hub {
     keywords: Keywords,
     /// The setting that systemd got last.
     starts_at_login: bool,
+    /// Somebody uses the computer.
+    is_present: bool,
     effects: VecDeque<Effect>,
     /// The time of the last input.
     now: Moment,
@@ -244,6 +249,7 @@ impl Hub {
             notifications: Notifications::new(file.preferences().notifications.clone()),
             keywords: Keywords::new(&file.preferences().notifications.keywords),
             starts_at_login: file.preferences().connections.start_at_login,
+            is_present: true,
             file,
             watches: Vec::new(),
             wishes: Vec::new(),

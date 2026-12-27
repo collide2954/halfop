@@ -52,6 +52,8 @@ pub struct Client {
     pub(crate) address: Option<String>,
     /// The user is away, with this text.
     pub(crate) away: Option<String>,
+    /// The next answer of the server about it belongs to a command of the user.
+    pub(crate) wants_away_answer: bool,
     /// The channels of this connection by the folded form of their name.
     pub(crate) channels: BTreeMap<String, Channel>,
     /// The channels that the client joins after the next connection.
@@ -99,6 +101,7 @@ impl Client {
             support: Support::default(),
             address: None,
             away: None,
+            wants_away_answer: false,
             channels: BTreeMap::new(),
             batches: HashMap::new(),
             output: VecDeque::new(),

@@ -24,6 +24,8 @@ A message with one of your **keywords** counts as a mention. It has a number in 
 
 ## Privacy
 
+Others see you as away while the screen is locked, and while nobody uses the computer. They read "Away", or the text in "Message while I am away". When you come back, you are no longer away. `/away` and a reason marks you as away by hand. This stays until you type `/back`, whatever the screen does.
+
 Halfop does not tell others that you are typing until you allow it. "Message when I leave a network" is the text that others see when you disconnect. It is empty at first.
 
 "Delete All Data" deletes the messages, networks, settings, drafts and passwords of Halfop from this computer, after you type a word. Then Halfop closes. If a password stays because the keyring does not open, Halfop tells you. Your own files in its folders stay.
@@ -62,6 +64,7 @@ network = "Libera.Chat"
 channel = "#fedora"
 
 [privacy]
+away-when-locked = false
 quit-text = "Bye"
 
 [connections]

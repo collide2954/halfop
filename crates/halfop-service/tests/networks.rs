@@ -705,3 +705,45 @@ fn the_user_decides_about_the_login_and_the_last_message() {
     world.request(Request::Quit);
     assert_eq!(world.sent().last().unwrap(), "QUIT :off to lunch");
 }
+
+/// What the server heard about the user since the last look.
+fn presence(world: &mut World) -> Vec<String> {
+    let sent = world.sent().into_iter().filter(|line| line.starts_with("AWAY")).collect();
+    world.effects.clear();
+    sent
+}
+
+fn be_present(world: &mut World, is_present: bool) {
+    world.act(|hub, _, now| hub.set_present(is_present, now));
+}
+
+#[test]
+fn the_user_is_away_while_the_screen_is_locked() {
+    let mut world = World::online();
+    be_present(&mut world, false);
+    assert_eq!(presence(&mut world), ["AWAY Away"]);
+    be_present(&mut world, false);
+    assert_eq!(presence(&mut world), [""; 0], "the server knows it");
+    be_present(&mut world, true);
+    assert_eq!(presence(&mut world), ["AWAY"]);
+
+    prefer(&mut world, |preferences| preferences.privacy.away_text = Some("At lunch".to_owned()));
+    be_present(&mut world, false);
+    assert_eq!(presence(&mut world), ["AWAY :At lunch"]);
+    prefer(&mut world, |preferences| preferences.privacy.away_when_locked = false);
+    assert_eq!(presence(&mut world), ["AWAY"], "the user changed the file from elsewhere");
+}
+
+#[test]
+fn the_screen_does_not_undo_what_the_user_typed() {
+    let mut world = World::online();
+    world.say("#rust", "/away in a meeting");
+    assert_eq!(presence(&mut world), ["AWAY :in a meeting"]);
+    be_present(&mut world, false);
+    be_present(&mut world, true);
+    assert_eq!(presence(&mut world), [""; 0]);
+    world.say("#rust", "/back");
+    assert_eq!(presence(&mut world), ["AWAY"]);
+    be_present(&mut world, false);
+    assert_eq!(presence(&mut world), ["AWAY Away"], "the screen decides again");
+}
