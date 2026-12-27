@@ -196,7 +196,9 @@ def test():
 
     window = Window()
     window.picture("1-form")
-    window.keys("space", "End", "Return", "Tab")
+    # The list of networks closes first, because a key that comes earlier does not reach the next field.
+    window.keys("space", "End", "Return")
+    window.keys("Tab")
     window.type("localhost")
     window.keys("Tab", "ctrl+a")
     window.type("ada")
