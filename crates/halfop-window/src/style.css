@@ -17,7 +17,7 @@
 
 /* The conversation. Nicks, notes and the field start at one edge, 24 pixels from the side. */
 .conversation { background: var(--view-bg-color); }
-.messages { background: none; padding: 12px 0 6px 0; }
+.messages { background: none; padding: 12px 0 0 0; }
 .messages > row { padding: 0; min-height: 0; border-radius: 0; }
 .messages > row:hover { background: none; }
 .line { margin: 0 12px; padding: 1px 12px; line-height: 1.1; }
@@ -51,7 +51,7 @@
 .above { margin: 0 24px; font-size: 0.82em; }
 .field { padding: 6px 12px; border-radius: 9px; }
 .field { background: color-mix(in srgb, currentColor var(--raised), transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
-.field { margin: 6px 12px 12px 12px; }
+.field { margin: 2px 12px 12px 12px; }
 .field .nick { min-width: 0; padding: 2px 0; }
 .field label { padding: 2px 0; }
 .field textview { padding: 2px 0; }

@@ -242,6 +242,13 @@ fn unsent() -> Vec<Line> {
     lines
 }
 
+/// So few lines that the new ones surely fit below a banner on a phone. With all lines, some pixels decide it.
+fn few_lines() -> Vec<Line> {
+    let mut lines = lines();
+    lines.truncate(lines.len() - 2);
+    lines
+}
+
 /// What a server knows about a person.
 fn whois() -> Vec<Line> {
     let texts = [
@@ -1390,6 +1397,7 @@ fn connection_scenes(full: &Scene) -> Vec<Scene> {
             name: "narrow-unconfirmed",
             networks: unconfirmed,
             looks: NARROW,
+            lines: few_lines(),
             steps: &OPEN_CHAT,
             ..offline.clone()
         },
@@ -1413,6 +1421,7 @@ fn connection_scenes(full: &Scene) -> Vec<Scene> {
             name: "banned-narrow",
             networks: networks(ban),
             looks: NARROW,
+            lines: few_lines(),
             steps: &OPEN_CHAT,
             ..offline.clone()
         },
