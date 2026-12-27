@@ -23,4 +23,7 @@ letters or a filter. Several words can stand anywhere in a message. Quotation ma
 - A date is a day, a month or a year, such as `2026-12-24`, `2026-12` or `2026`.
 - After `from:` and `in:`, `Tab` completes the first name below the field.
 
+A click on a message opens its chat at this place, and marks the message for two seconds. The keyboard does the same
+with `Down` and `Enter`. A chat that you have closed opens again. The button "Newest" goes back to the end of the chat.
+
 The search runs on your computer and reads only the history that Halfop stored there.

@@ -123,6 +123,10 @@ Each area has a design for each of its states.
 - The found text has a background in the accent color. It keeps its own color and weight.
 - An empty field shows the filters with an example each. A search without a hit offers the next wider one.
 - A mistake in the field gets a title and one sentence that says how to write it.
+- A hit opens its chat with the message near the top, below the one before it. The message has a background in the accent
+  color for two seconds, because the eye has to find it once.
+- An old part of a chat does not follow new messages. The button above the field says "Newest" there, or the number of
+  new messages.
 
 ## Drafts
 
