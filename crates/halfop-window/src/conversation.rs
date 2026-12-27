@@ -191,6 +191,12 @@ impl Conversation {
         self.messages.view.is_mapped() && self.follows()
     }
 
+    /// Whether the messages need more space than there is.
+    pub fn is_full(&self) -> bool {
+        let adjustment = self.scroll.vadjustment();
+        adjustment.upper() > adjustment.page_size()
+    }
+
     /// Whether the messages above the first one are needed soon.
     pub fn is_near_start(&self) -> bool {
         let adjustment = self.scroll.vadjustment();
@@ -243,6 +249,8 @@ impl Conversation {
             if let Some(conversation) = weak.upgrade() {
                 let adjustment = conversation.scroll.vadjustment();
                 adjustment.set_value(adjustment.upper() - from_end);
+                // Rows that fold into one do not fill the window, and then the next older ones are needed too.
+                conversation.report();
             }
         });
     }

@@ -1,6 +1,7 @@
 //! Tests of the whole window, which play the background part.
 
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 
 use halfop_link::{Chat, Delivery, Kind, Line, Member, Network};
 use tempfile::TempDir;
@@ -14,6 +15,7 @@ const SEEN: i64 = 10_000;
 
 struct Stage {
     window: Rc<Window>,
+    requests: Receiver<Request>,
     folder: TempDir,
 }
 
@@ -55,11 +57,11 @@ impl Stage {
         screen::start();
         let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
         app.register(gio::Cancellable::NONE).unwrap();
-        let (link, _) = Link::to_test();
+        let (link, requests) = Link::to_test();
         let folder = tempfile::tempdir().unwrap();
         let window = Window::with(&app, link, Memory::load(folder.path().join("window.json")));
         window.present();
-        let stage = Self { window, folder };
+        let stage = Self { window, requests, folder };
         let network = Network {
             name: "Test".to_owned(),
             nick: "ada".to_owned(),
@@ -94,6 +96,16 @@ impl Stage {
         // The display of the test has no shadows, so the frame needs a few pixels.
         self.wait("the size", |window| (width - 12..=width).contains(&window.frame.width()));
         frames(&self.window.frame, 5);
+    }
+
+    /// What the window wants from the history of the first channel: the line after the wanted ones, and their number.
+    fn wanted(&self) -> Option<(Option<i64>, u32)> {
+        self.requests.try_iter().find_map(|request| match request {
+            Request::History { chat, before, limit, .. } if chat == "#fedora" => {
+                Some((before.map(|position| position.id), limit))
+            }
+            _ => None,
+        })
     }
 
     fn answer(&self, lines: Vec<Line>, has_more: bool) {
@@ -179,4 +191,31 @@ fn the_word_new_stands_only_above_messages_that_came_while_nobody_read() {
     stage.wait("the focus", |window| window.frame.is_active());
     stage.say(SEEN + 4);
     assert_eq!(stage.first_new(), Some(SEEN + 2), "the place stays until the user leaves the chat");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn folded_people_do_not_hide_what_came_before() {
+    let stage = Stage::new();
+    // The history has 60 messages, and then 3,000 people who come.
+    let first = SEEN - 3_059;
+    let history = |id: i64| line(id, if id < first + 60 { Kind::Message } else { Kind::Join });
+    let mut requests = 0;
+    let end = Instant::now() + LIMIT;
+    loop {
+        frames(&stage.window.frame, 1);
+        if let Some((before, limit)) = stage.wanted() {
+            requests += 1;
+            let before = before.unwrap_or(SEEN + 1);
+            let start = first.max(before - i64::from(limit));
+            stage.answer((start..before).map(history).collect(), start > first);
+        }
+        let rows = stage.window.rows();
+        let count = rows.iter().filter(|row| matches!(row, Row::Message { .. })).count();
+        if count == 60 {
+            break;
+        }
+        assert!(Instant::now() < end, "{requests} requests, and {count} messages are there");
+    }
+    assert!(requests <= 5, "{requests} requests");
 }

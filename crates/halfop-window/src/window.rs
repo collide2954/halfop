@@ -888,7 +888,7 @@ impl Window {
     /// The user sees other messages than before.
     fn moved(&self) {
         if self.conversation.is_near_start() {
-            let request = self.model.borrow_mut().load_older();
+            let request = self.model.borrow_mut().load_older(self.conversation.is_full());
             if let Some(request) = request {
                 self.link.send(request);
             }

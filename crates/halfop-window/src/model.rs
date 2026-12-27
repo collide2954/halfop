@@ -157,15 +157,15 @@ impl Model {
         vec![history, members]
     }
 
-    /// Requests the lines above the first one.
-    pub fn load_older(&mut self) -> Option<Request> {
+    /// Requests the lines above the first one, and many of them while the known ones do not fill the window.
+    pub fn load_older(&mut self, is_full: bool) -> Option<Request> {
         let open = self.open.as_mut().filter(|open| open.has_more && !open.is_loading)?;
         open.is_loading = true;
         Some(Request::History {
             network: open.place.network.clone(),
             chat: open.place.chat.clone(),
             before: open.first(),
-            limit: PAGE,
+            limit: if is_full { PAGE } else { LARGEST_PAGE },
         })
     }
 
@@ -261,7 +261,8 @@ impl Model {
             Notice::Report { title, text } => Some(Change::Report { title, text }),
             Notice::History { network, chat, lines, has_more } => {
                 let open = self.opened(&network, &chat)?;
-                open.has_more = has_more;
+                // Without a line, the next answer would be the same.
+                open.has_more = has_more && !lines.is_empty();
                 open.is_loading = false;
                 let is_first = !std::mem::replace(&mut open.is_ready, true);
                 open.mark(&lines, false);
@@ -499,16 +500,31 @@ mod tests {
     #[test]
     fn older_lines_load_once_and_until_the_start() {
         let mut model = model();
-        assert_eq!(model.load_older(), None, "the first answer is still on its way");
+        assert_eq!(model.load_older(true), None, "the first answer is still on its way");
         history(&mut model, vec![line(11, 5)], true);
         let before = Some(Position { time: 5, id: 11 });
         assert!(
-            matches!(model.load_older(), Some(Request::History { before: b, .. }) if b == before)
+            matches!(model.load_older(true), Some(Request::History { before: b, .. }) if b == before)
         );
-        assert_eq!(model.load_older(), None);
+        assert_eq!(model.load_older(true), None);
         assert_eq!(history(&mut model, vec![line(9, 4)], false), Some(Change::OlderLines));
         assert_eq!(ids(&model), [9, 11]);
-        assert_eq!(model.load_older(), None);
+        assert_eq!(model.load_older(true), None);
+    }
+
+    #[test]
+    fn many_older_lines_load_while_the_window_is_not_full() {
+        let mut model = model();
+        history(&mut model, vec![line(11, 5)], true);
+        let limit = |request| match request {
+            Some(Request::History { limit, .. }) => limit,
+            _ => 0,
+        };
+        assert_eq!(limit(model.load_older(false)), LARGEST_PAGE);
+        history(&mut model, vec![line(9, 4)], true);
+        assert_eq!(limit(model.load_older(true)), PAGE);
+        history(&mut model, Vec::new(), true);
+        assert_eq!(model.load_older(false), None, "an empty answer cannot repeat for ever");
     }
 
     #[test]
