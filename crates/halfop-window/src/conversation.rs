@@ -119,14 +119,15 @@ impl Conversation {
                 conversation.scrolled();
             }
         });
-        // Another size of the window moves the end of the list away from a user who reads there.
+        // A new row, or another size of the window, moves the end away from a user who reads there. The list knows the
+        // heights only here, and it takes another position before it draws them.
         let weak = Rc::downgrade(self);
-        self.scroll.vadjustment().connect_changed(move |_| {
+        self.scroll.vadjustment().connect_changed(move |adjustment| {
             if let Some(conversation) = weak.upgrade()
                 && conversation.follows()
                 && conversation.to_end() > 0.0
             {
-                conversation.stay_at_end();
+                adjustment.set_value(adjustment.upper());
             }
         });
         let keys = gtk::EventControllerKey::new();
@@ -254,17 +255,6 @@ impl Conversation {
         }
     }
 
-    /// Goes back to the end after the current layout, which is too late for another position.
-    fn stay_at_end(self: &Rc<Self>) {
-        let number = self.start_jump();
-        let weak = Rc::downgrade(self);
-        after_layout(&self.messages.view, move || {
-            if let Some(conversation) = weak.upgrade().filter(|this| this.jump.get() == number) {
-                conversation.go_to_end();
-            }
-        });
-    }
-
     fn go_to_news(self: &Rc<Self>) {
         let first = self.first_new.get();
         let is_first = |row: &Row| matches!(row, Row::Message { line, .. } if line.id == first);
@@ -335,5 +325,177 @@ impl Conversation {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use halfop_link::{Delivery, Kind, Line};
+
+    use super::*;
+    use crate::rows::{Clock, Item, rows};
+    use crate::screen::{self, frames};
+
+    /// A conversation in a window of its own.
+    struct Talk {
+        window: gtk::Window,
+        conversation: Rc<Conversation>,
+        layout: Layout,
+        items: Vec<Item>,
+    }
+
+    impl Talk {
+        fn new(count: usize) -> Self {
+            screen::start();
+            let layout = Layout::default();
+            let handlers = Handlers {
+                open_people: Box::new(|_| ()),
+                send: Box::new(|| ()),
+                moved: Box::new(|| ()),
+            };
+            let conversation = Conversation::new(&layout, handlers);
+            let window = gtk::Window::builder().child(&conversation.column).build();
+            let mut talk = Self { window, conversation, layout, items: Vec::new() };
+            talk.resize(700, 500);
+            talk.window.present();
+            for _ in 0..count {
+                talk.add("ben", "text");
+            }
+            talk.conversation.open(&talk.rows());
+            frames(&talk.window, 5);
+            talk
+        }
+
+        fn resize(&self, width: i32, height: i32) {
+            self.window.set_default_size(width, height);
+        }
+
+        fn rows(&self) -> Vec<Row> {
+            let clock = Clock { zone: glib::TimeZone::utc(), has_24_hours: true };
+            rows(&self.items, None, &HashSet::new(), &clock)
+        }
+
+        fn add(&mut self, nick: &str, text: &str) {
+            let id = self.last() + 1;
+            self.items.push(Item::Line(Line {
+                id,
+                time: 1_798_488_840_000 + id * 1000,
+                nick: nick.to_owned(),
+                kind: Kind::Message,
+                text: text.to_owned(),
+                is_own: nick == "ada",
+                is_mention: false,
+                delivery: Delivery::Sent,
+            }));
+        }
+
+        fn say(&mut self, nick: &str, text: &str) {
+            self.add(nick, text);
+            self.conversation.show(&self.rows(), true);
+        }
+
+        fn last(&self) -> i64 {
+            i64::try_from(self.items.len()).unwrap()
+        }
+
+        /// The end is visible in each frame, and not only after some of them.
+        #[track_caller]
+        fn assert_end(&self, count: u32, reason: &str) {
+            for frame in 1..=count {
+                frames(&self.window, 1);
+                let (hidden, last) = (self.conversation.to_end(), self.conversation.last_visible());
+                assert!(
+                    hidden.abs() < 1.0,
+                    "{reason}: {hidden} pixels are hidden in frame {frame}"
+                );
+                assert_eq!(last, Some(self.last()), "{reason}: the last visible row");
+            }
+        }
+    }
+
+    const LONG: &str = "This text is much longer than the window is wide, so it has more than one row. \
+        A row like this one is higher than the distance at which the user still reads the end. \
+        It goes on for a while, because a wide window needs a long text for a third row.";
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn the_end_stays_visible_while_people_write() {
+        // The first number fills the window nearly, so the new rows also pass the point where the list starts to scroll.
+        for count in [14, 60, 300] {
+            let mut talk = Talk::new(count);
+            talk.assert_end(1, "at the start");
+            for (nick, text) in [
+                ("carl", "another person has a space above"),
+                ("ben", "so the row is higher than usual"),
+                ("ben", "one person writes several lines"),
+                ("ben", "and one more"),
+                ("carl", LONG),
+                ("carl", LONG),
+                ("ada", "an own message"),
+                ("ben", "an answer"),
+            ] {
+                talk.say(nick, text);
+                talk.assert_end(3, text);
+            }
+            // In a busy chat, the next row comes before the last one had time to settle.
+            for index in 0..20 {
+                talk.say(["ben", "carl"][index % 2], if index % 5 == 0 { LONG } else { "text" });
+                talk.assert_end(1, "a row in each frame");
+            }
+            for _ in 0..200 {
+                talk.add("ben", "text");
+                talk.add("carl", LONG);
+            }
+            talk.say("ben", "after a lost connection");
+            frames(&talk.window, 2);
+            talk.assert_end(2, "many rows at once");
+            talk.window.destroy();
+        }
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn the_end_stays_visible_after_a_resize() {
+        let mut talk = Talk::new(40);
+        for _ in 0..6 {
+            talk.say("carl", LONG);
+        }
+        for (width, height, is_narrow) in
+            [(700, 300, false), (400, 300, true), (900, 600, false), (900, 500, false)]
+        {
+            talk.layout.set_narrow(is_narrow);
+            talk.resize(width, height);
+            // The display needs a moment for the new size.
+            frames(&talk.window, 5);
+            assert_eq!(talk.window.width(), width);
+            talk.assert_end(2, &format!("{width} × {height}"));
+        }
+        talk.window.destroy();
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_user_can_leave_the_end_of_a_busy_chat() {
+        let mut talk = Talk::new(100);
+        let place = talk.conversation.scroll.vadjustment();
+        let mut above = 0.0;
+        for index in 0..30 {
+            talk.say(["ben", "carl"][index % 2], "text");
+            if index == 10 {
+                place.set_value(place.value() - 200.0);
+                above = place.value();
+            }
+            frames(&talk.window, 1);
+        }
+        assert!((place.value() - above).abs() < 1.0, "the place moved from {above}");
+        assert!(!talk.conversation.follows());
+        talk.conversation.go_to_end();
+        frames(&talk.window, 2);
+        talk.assert_end(1, "the End key");
+        talk.say("ben", "text");
+        talk.assert_end(2, "after the way back");
+        talk.window.destroy();
     }
 }

@@ -91,6 +91,7 @@ Each area has a design for each of its states.
 
 - A chat opens at its first new message, with the message above it.
 - A message counts as read once it was visible in full in the active window.
+- A user at the end of a chat stays there in each frame, when a message comes and when the window changes.
 - The place stays while the user reads. A button above the field has the number of new messages below, and goes to the first of them. It has the accent color if one of them is for the user.
 - `End` goes to the newest message while the field is empty.
 

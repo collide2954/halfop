@@ -9,4 +9,6 @@ export HALFOP_LOOK_OUTPUT HALFOP_LOOK=${2:-}
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --no-fail-fast
+GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run --auto-servernum \
+  cargo test --package halfop-window --bin halfop --locked -- --ignored
 cargo test --package halfop-window --test look --locked -- --ignored

@@ -13,6 +13,8 @@ mod memory;
 mod model;
 mod person;
 mod rows;
+#[cfg(test)]
+mod screen;
 mod setup;
 mod sidebar;
 mod status;
