@@ -99,7 +99,7 @@ impl ChatRow {
             .build();
         let offline = image("network-offline-symbolic", &gettext("Not connected"));
         let count = gtk::Label::builder().valign(gtk::Align::Center).css_classes(["count"]).build();
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let content = gtk::Box::builder().spacing(12).margin_start(6).margin_end(6).build();
         content.append(&sign);
         content.append(&person);
         content.append(&name);

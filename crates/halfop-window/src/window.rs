@@ -18,7 +18,7 @@ use crate::model::{Change, Model, Place};
 use crate::rows::{Clock, rows};
 use crate::setup::{self, Setup};
 use crate::sidebar::Sidebar;
-use crate::status::Status;
+use crate::status::{StatusBanner, StatusPage};
 
 /// The distance to the end, in pixels, at which the user still reads the newest messages.
 const NEAR: f64 = 24.0;
@@ -35,9 +35,9 @@ pub struct Window {
     split: adw::NavigationSplitView,
     side: adw::OverlaySplitView,
     sidebar: Sidebar,
-    status: Status,
+    status: StatusBanner,
     /// The page for a problem while there are no chats.
-    blank: Status,
+    blank: StatusPage,
     header: Header,
     messages: List,
     scroll: gtk::ScrolledWindow,
@@ -124,21 +124,21 @@ impl Window {
                 }
             }
         };
-        let (status, blank) = (Status::line(press(weak)), Status::page(press(weak)));
-        blank.show(&gettext("Starting…"), None);
+        let (status, blank) = (StatusBanner::new(press(weak)), StatusPage::new(press(weak)));
+        blank.show(None, &gettext("Starting…"), None);
         let side = adw::OverlaySplitView::builder()
             .sidebar_position(gtk::PackType::End)
             .min_sidebar_width(150.0)
             .max_sidebar_width(200.0)
             .sidebar_width_fraction(0.2)
-            .content(&chat_column(&status.area, &scroll, &empty, &field.area))
+            .content(&chat_column(&scroll, &empty, &field.area))
             .sidebar(&scrolled(&members.view))
             .build();
         let header = Header::new();
-        let chat_view = toolbar_view(&[header.bar.upcast_ref()], &side);
+        let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.0.upcast_ref()], &side);
         let list_view = toolbar_view(&[menu_bar().upcast_ref()], &scrolled(&sidebar.list));
         let split = list_and_chat(&list_view, &chat_view);
-        let pages = page_stack(&blank.area, &setup.page, &split);
+        let pages = page_stack(&blank.page, &setup.form.page, &split);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&pages));
         let frame = adw::ApplicationWindow::builder()
@@ -290,7 +290,8 @@ impl Window {
         match page {
             Page::Blank => {
                 self.pages.set_visible_child_name("blank");
-                self.frame.set_default_size(setup::WIDTH, 300);
+                // The page can scroll, so it does not ask for the height that shows its button.
+                self.frame.set_default_size(setup::WIDTH, 420);
             }
             Page::Setup => {
                 self.pages.set_visible_child_name("setup");
@@ -338,15 +339,19 @@ impl Window {
                     return;
                 }
                 let text = gettext("Halfop does not run in the background: {reason}");
-                self.explain(&text.replace("{reason}", &reason), None);
+                self.explain(
+                    Some("dialog-warning-symbolic"),
+                    &text.replace("{reason}", &reason),
+                    None,
+                );
             }
         }
     }
 
     /// Shows a problem above the chat, or in a page of its own while there are no chats.
-    fn explain(&self, text: &str, action: Option<&str>) {
+    fn explain(&self, icon: Option<&str>, text: &str, action: Option<&str>) {
         if self.model.borrow().networks.is_empty() {
-            self.blank.show(text, action);
+            self.blank.show(icon, text, action);
             self.show_page(Page::Blank);
         } else {
             self.status.show(text, action);
@@ -466,7 +471,8 @@ impl Window {
     fn show_status(&self) {
         if self.is_other_version.get() {
             let text = gettext("Halfop was updated, but its old version still runs");
-            self.explain(&text, Some(&gettext("Restart")));
+            let icon = Some("software-update-available-symbolic");
+            self.explain(icon, &text, Some(&gettext("Restart")));
             return;
         }
         let model = self.model.borrow();
@@ -502,7 +508,7 @@ impl Window {
             match link::restart() {
                 Ok(()) => {
                     self.is_other_version.set(false);
-                    self.explain(&gettext("Starting…"), None);
+                    self.explain(None, &gettext("Starting…"), None);
                 }
                 Err(error) => self.show_problem(error.message()),
             }
@@ -595,7 +601,8 @@ impl Window {
     fn show_members(&self) {
         let model = self.model.borrow();
         let members = model.open.as_ref().map_or(&[][..], |open| &open.members);
-        self.members.show(members);
+        let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
+        self.members.show(members, network.map_or("", |network| &network.nick));
         self.header.show_people(members.len());
         self.show_side();
     }
@@ -634,7 +641,7 @@ impl Window {
         let setup = Setup::new(move |request| link.send(request));
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(&setup.page));
+        view.set_content(Some(&setup.form.page));
         let dialog = adw::Dialog::builder()
             .title(gettext("Add a Network"))
             .content_width(setup::WIDTH)
@@ -675,17 +682,11 @@ fn conversation(messages: &gtk::ListView) -> gtk::ScrolledWindow {
         .build()
 }
 
-fn chat_column(
-    status: &gtk::Box,
-    messages: &gtk::ScrolledWindow,
-    empty: &gtk::Label,
-    field: &gtk::Box,
-) -> gtk::Box {
+fn chat_column(messages: &gtk::ScrolledWindow, empty: &gtk::Label, field: &gtk::Box) -> gtk::Box {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["conversation"])
         .build();
-    column.append(status);
     let middle = gtk::Overlay::builder().vexpand(true).child(messages).build();
     middle.add_overlay(empty);
     column.append(&middle);
@@ -714,8 +715,8 @@ fn list_and_chat(list: &adw::ToolbarView, chat: &adw::ToolbarView) -> adw::Navig
 
 /// The pages of the window, which are one text, the form for the first network, and the chats.
 fn page_stack(
-    blank: &gtk::Box,
-    setup: &gtk::Widget,
+    blank: &adw::StatusPage,
+    setup: &adw::PreferencesPage,
     chats: &adw::NavigationSplitView,
 ) -> gtk::Stack {
     let pages = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();

@@ -186,11 +186,7 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
         Row::Message { time, exact_time, nick: shown_nick, line: message } => {
             show_time(time, exact_time);
             nick.set_text(shown_nick);
-            if message.is_own {
-                nick.add_css_class(person::OWN);
-            } else {
-                nick.add_css_class(&person::class(&message.nick));
-            }
+            nick.add_css_class(&person::style(&message.nick, message.is_own));
             if !shown_nick.is_empty() {
                 line.add_css_class("start");
             }
@@ -234,17 +230,22 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
 enum MemberRow {
     /// People with one role, and how many they are.
     Role(String),
-    Person(Member),
+    Person {
+        member: Member,
+        is_own: bool,
+    },
 }
 
 /// The members below the names of their roles. The members come in the order of their roles.
-fn member_rows(members: &[Member]) -> Vec<MemberRow> {
+fn member_rows(members: &[Member], own_nick: &str) -> Vec<MemberRow> {
     members
         .chunk_by(|one, two| one.sign == two.sign)
         .flat_map(|group| {
             let role = role(&group[0].sign).replace("{count}", &group.len().to_string());
-            std::iter::once(MemberRow::Role(role))
-                .chain(group.iter().cloned().map(MemberRow::Person))
+            std::iter::once(MemberRow::Role(role)).chain(group.iter().map(|member| {
+                let is_own = member.nick == own_nick;
+                MemberRow::Person { member: member.clone(), is_own }
+            }))
         })
         .collect()
 }
@@ -269,8 +270,8 @@ pub struct Members {
 }
 
 impl Members {
-    pub fn show(&self, members: &[Member]) {
-        self.list.show(&member_rows(members));
+    pub fn show(&self, members: &[Member], own_nick: &str) {
+        self.list.show(&member_rows(members, own_nick));
     }
 }
 
@@ -279,8 +280,12 @@ pub fn members() -> Members {
     factory.connect_setup(|_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
         item.set_activatable(false);
-        let name =
-            gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let name = gtk::Label::builder()
+            .xalign(0.0)
+            .margin_start(6)
+            .margin_end(6)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
         item.set_child(Some(&name));
     });
     factory.connect_bind(|_, item| {
@@ -298,10 +303,16 @@ pub fn members() -> Members {
                 name.set_css_classes(&["role", "quiet"]);
                 item.set_accessible_label(role);
             }
-            MemberRow::Person(member) => {
+            MemberRow::Person { member, is_own } => {
                 item.set_focusable(true);
                 name.set_text(&member.nick);
-                name.set_css_classes(if member.is_away { &["quiet"] } else { &[] });
+                // A person who is away is gray, so the color also says who can answer.
+                let style = if member.is_away {
+                    "quiet".to_owned()
+                } else {
+                    person::style(&member.nick, *is_own)
+                };
+                name.set_css_classes(&["name", &style]);
                 item.set_accessible_label(&if member.is_away {
                     // Translators: A person in the list of members who is away.
                     gettext("{nick}, away").replace("{nick}", &member.nick)
@@ -312,6 +323,7 @@ pub fn members() -> Members {
         }
     });
     let list = List::new(&factory, "members", &gettext("Members"));
+    list.view.add_css_class("navigation-sidebar");
     Members { view: list.view.clone(), list }
 }
 
@@ -342,11 +354,14 @@ mod tests {
             is_away: false,
         };
         let members = [member("@", "adam"), member("@", "dana"), member("", "erin")];
-        let rows = member_rows(&members).into_iter().map(|row| match row {
+        let rows = member_rows(&members, "dana");
+        assert!(matches!(&rows[2], MemberRow::Person { is_own: true, .. }));
+        assert!(matches!(&rows[1], MemberRow::Person { is_own: false, .. }));
+        let rows = rows.into_iter().map(|row| match row {
             MemberRow::Role(role) => role,
-            MemberRow::Person(member) => member.nick,
+            MemberRow::Person { member, .. } => member.nick,
         });
         assert_eq!(rows.collect::<Vec<_>>(), ["Operators 2", "adam", "dana", "Members 1", "erin"]);
-        assert_eq!(member_rows(&[]), []);
+        assert_eq!(member_rows(&[], "dana"), []);
     }
 }

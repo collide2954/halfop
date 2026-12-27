@@ -7,7 +7,7 @@
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) { :root { --text: #ffffff; --quiet: #c9c9ce; } }
 
 /* The text of the library is transparent, and so are the links in it. */
-.chats, .messages, .members, .field, .status, .form, .full-topic { color: var(--text); }
+.chats, .messages, .members, .field, .full-topic { color: var(--text); }
 .quiet { color: var(--quiet); }
 .name { font-weight: 600; }
 
@@ -26,42 +26,32 @@
 .time { font-size: 0.82em; font-feature-settings: "tnum"; }
 
 .empty { margin: 24px; }
+.full-topic { margin: 6px; }
 
 .rule { margin: 18px 24px 6px 24px; font-size: 0.82em; font-weight: 600; }
 .rule.new { margin: 12px 24px 0 24px; color: var(--accent-color); }
 .rule.new > separator { background-color: var(--accent-bg-color); }
 
-.field, .status { padding: 6px 12px; border-radius: 9px; }
-.field, .status { background: color-mix(in srgb, currentColor var(--raised), transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
+.field { padding: 6px 12px; border-radius: 9px; }
+.field { background: color-mix(in srgb, currentColor var(--raised), transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
 .field { margin: 6px 12px 12px 12px; }
 .field .nick { min-width: 0; padding: 2px 0; }
 .field label { padding: 2px 0; }
 .field textview { padding: 2px 0; }
 .field textview, .field textview text { background: none; }
 
-.status { margin: 6px 12px; }
-.action { min-height: 0; padding: 0 6px; font-weight: 600; color: var(--accent-color); }
 .topic > button, .people > button label { font-weight: normal; }
-.form dropdown > button { font-weight: normal; }
-.form checkbutton { padding: 3px 0; }
 
-/* The rows keep the shape that they have in other apps. They are lower, because a person can have many channels. */
-.chats > row { min-height: 24px; margin-bottom: 0; padding: 0 12px; }
-.chats > row.network { margin-top: 12px; font-size: 0.82em; font-weight: 600; }
-.chats > row.network:first-child { margin-top: 0; }
+/* The rows of both lists have the height, the gaps and the shape of GNOME, so no rule here changes them. */
+.network { margin-top: 6px; }
+.network:first-child { margin-top: 0; }
+.network label, .role { font-size: 0.82em; font-weight: 600; }
 /* The gray of a selected row is too close to the quiet text. */
 .chats > row:selected .quiet { color: var(--text); }
 .sign { min-width: 16px; }
 .unread { font-weight: 600; }
-.count { padding: 0 6px; border-radius: 9px; font-size: 0.82em; font-weight: 600; font-feature-settings: "tnum"; }
+.count { padding: 1px 6px; border-radius: 9px; font-size: 0.82em; font-weight: 600; font-feature-settings: "tnum"; }
 .count { color: white; background: color-mix(in srgb, var(--accent-bg-color) var(--pill), black); }
-
-.members { background: none; padding: 6px 0; }
-.members > row { min-height: 0; padding: 0 18px; }
-.members > row:hover { background: none; }
-.members label { min-height: 24px; }
-.members .role { margin-top: 12px; font-size: 0.82em; font-weight: 600; }
-.members > row:first-child .role { margin-top: 0; }
 
 /* Colors for people: 12 hues in two lightnesses. */
 .person-0 { color: #b23e46; }

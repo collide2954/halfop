@@ -4,7 +4,7 @@
 const COLORS: u32 = 24;
 
 /// The class with the color of a nick. It is the same after each start and in each spelling.
-pub fn class(nick: &str) -> String {
+fn class(nick: &str) -> String {
     // A client adds such a letter when the nick is in use, so it is the same person.
     let nick = nick.trim_end_matches(['_', '`', '^']);
     // FNV-1a is short and spreads similar nicks.
@@ -15,12 +15,17 @@ pub fn class(nick: &str) -> String {
 }
 
 /// The style of the nick of the user, which has the accent color as a mention does.
-pub const OWN: &str = "own";
+const OWN: &str = "own";
+
+/// The style of a nick, wherever it stands.
+pub fn style(nick: &str, is_own: bool) -> String {
+    if is_own { OWN.to_owned() } else { class(nick) }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::design::{contrast, fields, message_backgrounds, parts};
+    use crate::design::{DARK, LIGHT, contrast, message_backgrounds, parts};
 
     #[test]
     fn each_color_is_readable_on_its_background() {
@@ -33,10 +38,10 @@ mod tests {
         // Light, dark, and both with high contrast, in the order of the style sheet.
         let looks = [("ffffff", 4.5), ("1d1d20", 4.5), ("ffffff", 7.0), ("1d1d20", 7.0)];
         assert_eq!(colors.len(), COLORS as usize * looks.len());
-        let looks = looks.into_iter().zip(fields());
-        for (colors, ((gray, least), field)) in colors.chunks(COLORS as usize).zip(looks) {
-            // The nick of the user also stands in the message field.
-            for background in message_backgrounds(gray).into_iter().chain([field]) {
+        let looks = looks.into_iter().zip([LIGHT, DARK, LIGHT, DARK]);
+        for (colors, ((gray, least), grays)) in colors.chunks(COLORS as usize).zip(looks) {
+            // A nick also stands in the list of members, on the gray of a sidebar.
+            for background in message_backgrounds(gray).into_iter().chain([parts(grays[2])]) {
                 for color in colors {
                     let contrast = contrast(parts(color), background);
                     assert!(contrast >= least, "{color} on {background:.2?}: {contrast:.2}");

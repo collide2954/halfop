@@ -5,10 +5,10 @@ use std::fs;
 use std::path::Path;
 
 const STYLE: &str = include_str!("style.css");
-const SPACES: [u32; 8] = [0, 1, 2, 3, 6, 12, 18, 24];
+const SPACES: [u32; 7] = [0, 1, 2, 6, 12, 18, 24];
 /// The grays of `libadwaita` 1.10 behind text: messages, window, sidebar.
-const LIGHT: [&str; 3] = ["ffffff", "fafafb", "ebebed"];
-const DARK: [&str; 3] = ["1d1d20", "222226", "2e2e32"];
+pub const LIGHT: [&str; 3] = ["ffffff", "fafafb", "ebebed"];
+pub const DARK: [&str; 3] = ["1d1d20", "222226", "2e2e32"];
 
 /// The accent colors of GNOME. A mention has 14% of one of them behind its text.
 const ACCENTS: [&str; 9] =
@@ -257,7 +257,9 @@ fn the_nick_of_the_user_and_links_are_readable_in_each_accent() {
     for accent in ACCENTS {
         for (is_dark, gray, field) in [(false, LIGHT[0], fields()[0]), (true, DARK[0], fields()[1])]
         {
-            for background in [parts(gray), field] {
+            // The nick also stands in the list of members, on the gray of a sidebar.
+            let sidebar = parts(if is_dark { DARK[2] } else { LIGHT[2] });
+            for background in [parts(gray), field, sidebar] {
                 let contrast = contrast(accent_text(accent, is_dark), background);
                 assert!(contrast >= 4.5, "{accent} on {background:.2?}: {contrast:.2}");
             }
@@ -295,8 +297,34 @@ fn left(selector: &str) -> u32 {
 
 #[test]
 fn a_conversation_has_one_left_edge() {
-    for area in [".line", ".rule", ".rule.new", ".field", ".status", ".empty"] {
+    for area in [".line", ".rule", ".rule.new", ".field", ".empty"] {
         assert_eq!(left(area), 24, "{area}");
+    }
+}
+
+#[test]
+fn the_rows_of_the_lists_have_the_height_of_the_library() {
+    for line in STYLE.lines().filter(|line| line.contains("> row") && !line.contains(".messages")) {
+        assert!(!line.contains("height") && !line.contains("padding"), "{line}");
+    }
+    for (file, class) in [("sidebar.rs", "chats"), ("lists.rs", "members")] {
+        let (_, code) = sources().into_iter().find(|(name, _)| name == file).unwrap();
+        assert!(code.contains("\"navigation-sidebar\""), "the list of {class}");
+    }
+}
+
+#[test]
+fn a_form_and_a_problem_have_the_widgets_of_the_library() {
+    // Each of these would need sizes and gaps of its own.
+    let own =
+        ["Grid::", "gtk::Entry", "gtk::PasswordEntry", "CheckButton", "DropDown", "gtk::Switch"];
+    for (file, code) in sources() {
+        for widget in own {
+            assert!(!code.contains(widget), "{file} has a {widget}");
+        }
+    }
+    for widget in ["preferences", "banner", "statuspage", "dialog", "headerbar", "pill {"] {
+        assert!(!STYLE.contains(widget), "a style for {widget}");
     }
 }
 
@@ -316,7 +344,7 @@ fn no_text_is_transparent() {
     }
     assert!(STYLE.contains(&format!("{:.0}%, transparent", TINT * 100.0)), "the tint of mentions");
     let areas = STYLE.lines().find(|line| line.ends_with("{ color: var(--text); }")).unwrap();
-    for area in [".chats", ".messages", ".members", ".field", ".status", ".form", ".full-topic"] {
+    for area in [".chats", ".messages", ".members", ".field", ".full-topic"] {
         assert!(areas.contains(area), "{area} has the transparent text of the library");
     }
 }
@@ -325,9 +353,11 @@ fn no_text_is_transparent() {
 fn each_icon_is_known_and_each_icon_button_has_a_name() {
     let known = BTreeSet::from([
         "avatar-default-symbolic",
+        "dialog-warning-symbolic",
         "list-add-symbolic",
         "network-offline-symbolic",
         "open-menu-symbolic",
+        "software-update-available-symbolic",
         "system-users-symbolic",
     ]);
     for (file, code) in sources() {

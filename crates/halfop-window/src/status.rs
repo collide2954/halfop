@@ -1,60 +1,60 @@
-//! Shows a problem with one action. It is a line above a chat, or a page while there is no chat.
+//! Shows a problem with one action. It is a banner above a chat, or a page while there is no chat.
 
 use adw::prelude::*;
 
+/// The banner above a chat.
 #[derive(Clone, Debug)]
-pub struct Status {
-    pub area: gtk::Box,
-    text: gtk::Label,
-    button: gtk::Button,
-}
+pub struct StatusBanner(pub adw::Banner);
 
-impl Status {
-    /// The line above a chat. `press` runs when the user chooses the action.
-    pub fn line(press: impl Fn() + 'static) -> Self {
-        let area = gtk::Box::builder().spacing(12).visible(false).css_classes(["status"]).build();
-        let status = Self::new(area, &["flat", "action"], press);
-        status.text.set_xalign(0.0);
-        status.text.set_hexpand(true);
-        status.button.set_valign(gtk::Align::Start);
-        status
-    }
-
-    /// The page of a window that has nothing else to show.
-    pub fn page(press: impl Fn() + 'static) -> Self {
-        let area = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .valign(gtk::Align::Center)
-            .margin_start(24)
-            .margin_end(24)
-            .margin_bottom(24)
-            .css_classes(["form"])
-            .build();
-        let status = Self::new(area, &["suggested-action"], press);
-        status.text.set_justify(gtk::Justification::Center);
-        status.button.set_halign(gtk::Align::Center);
-        status
-    }
-
-    fn new(area: gtk::Box, button_classes: &[&str], press: impl Fn() + 'static) -> Self {
-        let text =
-            gtk::Label::builder().wrap(true).accessible_role(gtk::AccessibleRole::Status).build();
-        let button = gtk::Button::builder().css_classes(button_classes).visible(false).build();
-        button.connect_clicked(move |_| press());
-        area.append(&text);
-        area.append(&button);
-        Self { area, text, button }
+impl StatusBanner {
+    /// `press` runs when the user chooses the action.
+    pub fn new(press: impl Fn() + 'static) -> Self {
+        // The text can be from a server.
+        let banner = adw::Banner::builder().use_markup(false).build();
+        banner.connect_button_clicked(move |_| press());
+        Self(banner)
     }
 
     pub fn show(&self, text: &str, action: Option<&str>) {
-        self.text.set_text(text);
-        self.button.set_label(action.unwrap_or_default());
-        self.button.set_visible(action.is_some());
-        self.area.set_visible(true);
+        if !self.0.is_revealed() || self.0.title() != text {
+            self.0
+                .upcast_ref::<gtk::Widget>()
+                .announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+        self.0.set_title(text);
+        self.0.set_button_label(action);
+        self.0.set_revealed(true);
     }
 
     pub fn hide(&self) {
-        self.area.set_visible(false);
+        self.0.set_revealed(false);
+    }
+}
+
+/// The page of a window that has nothing else to show.
+#[derive(Clone, Debug)]
+pub struct StatusPage {
+    pub page: adw::StatusPage,
+    button: gtk::Button,
+}
+
+impl StatusPage {
+    /// `press` runs when the user chooses the action.
+    pub fn new(press: impl Fn() + 'static) -> Self {
+        let button = gtk::Button::builder()
+            .halign(gtk::Align::Center)
+            .css_classes(["pill", "suggested-action"])
+            .build();
+        button.connect_clicked(move |_| press());
+        let page = adw::StatusPage::builder().css_classes(["compact"]).child(&button).build();
+        Self { page, button }
+    }
+
+    pub fn show(&self, icon: Option<&str>, text: &str, action: Option<&str>) {
+        self.button.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+        self.page.set_icon_name(icon);
+        self.page.set_title(text);
+        self.button.set_label(action.unwrap_or_default());
+        self.button.set_visible(action.is_some());
     }
 }

@@ -241,7 +241,7 @@ fn scenes() -> Vec<Scene> {
             name: "narrow-members",
             looks: narrow,
             steps: &[
-                &["mousemove", "100", "87", "click", "1", "mousemove", "1200", "800"],
+                &["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"],
                 &["key", "F9"],
             ],
             ..full.clone()
@@ -287,7 +287,7 @@ fn scenes() -> Vec<Scene> {
         Scene {
             name: "narrow-chat",
             looks: narrow,
-            steps: &[&["mousemove", "100", "87", "click", "1", "mousemove", "1200", "800"]],
+            steps: &[&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]],
             ..full.clone()
         },
         full,
@@ -473,7 +473,7 @@ fn difference(approved: &Path, new: &Path, marked: &Path) -> f64 {
 }
 
 #[test]
-#[ignore = "needs the container of CI"]
+#[ignore = "needs the container in packaging/check"]
 fn each_screen_looks_as_approved() {
     let approved = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/look");
     let result = std::env::var_os("HALFOP_LOOK_OUTPUT")

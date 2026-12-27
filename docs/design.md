@@ -8,7 +8,11 @@ and shapes of `libadwaita`. What other GNOME apps already have, such as the shap
 
 ## Space
 
-All margins and gaps are 0, 1, 2, 3, 6, 12, 18 or 24 pixels.
+The sizes and gaps come from `libadwaita`. A form has its rows and its page, a problem has its banner or its status page, and
+both lists have its sidebar rows, which are 36 pixels high with a gap of 2. No rule of Halfop changes them.
+
+Only a conversation has spaces of its own, because the library has no list of messages. These are 0, 1, 2, 6, 12, 18 or 24
+pixels.
 
 | Pixels | Use |
 |:--|:--|
@@ -16,15 +20,13 @@ All margins and gaps are 0, 1, 2, 3, 6, 12, 18 or 24 pixels.
 | 6 | Between parts that belong together, and above the messages of another person |
 | 12 | Between an edge and its content, and between columns |
 | 18 | Above a day |
-| 24 | From the edge of a conversation to its text, and around a form |
+| 24 | From the edge of a conversation to its text |
 
-A conversation has one left edge. Nicks, days, the message field and the line for problems start there, 24 pixels from the
+A conversation has one left edge. The name of the chat, nicks, days and the message field start there, 24 pixels from the
 side. The texts of the messages start in a second column, and the times stand at the right. The message field starts with
 the nick of the user, and the text follows directly.
 
 A conversation has the full width of its area. A short one stands at the bottom, directly above the message field.
-
-A row in the list of chats is 24 pixels high, because a person can have more than 40 channels.
 
 ## Text
 
@@ -33,7 +35,7 @@ A row in the list of chats is 24 pixels high, because a person can have more tha
 - There are two weights: normal, and 600 for names, headings and unread chats.
 - Messages use the font of the desktop. Numbers in a column have equal widths.
 - A heading in a list is small and gray, so the names below it are what a person reads first.
-- A field has a name and never an explanation.
+- A field has a name, and at most an example in it. It never has an explanation.
 - A link appears without `https://`, and a long one loses its middle. The name of the site always stays whole.
 
 ## Color
@@ -43,7 +45,8 @@ A row in the list of chats is 24 pixels high, because a person can have more tha
   form.
 - Only messages for the user have a number in the list of chats, in a pill with the accent. Another unread channel has a
   bold name and no number.
-- The nick of the user has the accent, in the conversation and in the message field.
+- A person has the same color in the conversation and in the list of members, where only a person who is away is gray. The
+  nick of the user has the accent.
 - Text has two grays: `--text`, and `--quiet` for times, topics and events. No text is transparent, because its
   contrast would change with its background.
 - Text has a contrast of at least 4.5:1 on its own background, which can be the tint of a mention. With the high
@@ -53,7 +56,7 @@ A row in the list of chats is 24 pixels high, because a person can have more tha
 ## Areas
 
 - One line of 1 pixel divides two areas. There are no shadows or gradients around content.
-- A gray shape is a place to write, a selected row, or a line that needs the user. Its corners are as round as
+- A gray shape is a place to write, or a selected row. Its corners are as round as
   those of a field in `libadwaita`, and the corners of a mention are smaller.
 - A control is there only when it works. Each problem comes with the action that solves it.
 - Nothing moves when a field or a row appears. A window with a form grows with it.
