@@ -10,10 +10,11 @@ Halfop is at an early stage and has no release yet. This works today:
 - One or more networks, always over TLS unless you turn it off for a network
 - Login with a password, which stays in the keyring of GNOME
 - Channels and private messages, with the members, their roles and the topic
+- Notifications for mentions and private messages, with a button that mutes a chat for an hour
 - A local history of every message
 - A new connection after sleep or a lost network
 
-Search, notifications, spell check and image previews come next. Later versions get columns with several chats, proxies,
+Search, spell check and image previews come next. Later versions get columns with several chats, proxies,
 bots and tools for operators.
 
 ## Build
@@ -43,6 +44,17 @@ The window starts the other program from its own folder, so build both before yo
 
 ```sh
 cargo build && cargo run --bin halfop
+```
+
+## Settings
+
+The window writes `~/.config/halfop/settings.toml`. You can also edit that file, and Halfop reads each change while its
+window is open. Two settings are only in the file so far:
+
+```toml
+[notifications]
+show-text = false # names the person and the chat, without the message
+sound = true
 ```
 
 ## Tests
