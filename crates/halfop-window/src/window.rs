@@ -818,7 +818,7 @@ impl Window {
             Page::Setup
         });
         if has_networks && self.model.borrow().open.is_none() {
-            self.open_first();
+            self.open_last();
         }
         self.show_chats();
         self.show_header();
@@ -985,18 +985,6 @@ impl Window {
         self.networks.release();
     }
 
-    /// Opens the first channel, or the page of the network while no channel is there.
-    fn open_first(self: &Rc<Self>) {
-        let place = {
-            let model = self.model.borrow();
-            let is_page = |place: &Place| place.chat.is_empty();
-            model.places().find(|place| !is_page(place)).or_else(|| model.places().next())
-        };
-        if let Some(place) = place {
-            self.start_chat(place, None);
-        }
-    }
-
     /// Moves from the list to the open chat, which has a page of its own in a narrow window.
     fn enter_chat(&self) {
         self.close_peek();
@@ -1012,6 +1000,7 @@ impl Window {
         self.wanted_line.take();
         self.remember_chat();
         self.show_draft(Pane::Chat, &place);
+        self.change_memory(|memory| memory.set_open(&place));
         let requests = self.model.borrow_mut().open(place, line);
         for request in requests {
             self.link.send(request);
@@ -1585,6 +1574,7 @@ fn add_breakpoints(
 }
 
 mod closing;
+mod opening;
 mod peek;
 #[cfg(test)]
 mod tests;

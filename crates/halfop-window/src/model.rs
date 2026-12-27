@@ -6,6 +6,7 @@ use halfop_link::{
     Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Position,
     Preferences, Request,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::rows::{Clock, Item, Rows, View, is_new};
 
@@ -15,7 +16,7 @@ const PAGE: u32 = 200;
 const LARGEST_PAGE: u32 = 1000;
 
 /// Names a chat in a network.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Place {
     pub network: String,
     pub chat: String,

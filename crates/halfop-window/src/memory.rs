@@ -10,6 +10,7 @@ use gtk::glib;
 use serde::{Deserialize, Serialize};
 
 use crate::drafts::Drafts;
+use crate::model::Place;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -22,6 +23,8 @@ pub struct Memory {
     /// The roles whose members are hidden, in each channel.
     pub folded_roles: BTreeSet<String>,
     pub drafts: Drafts,
+    /// The chat that the window opens with.
+    pub open: Option<Place>,
 }
 
 impl Memory {
@@ -44,7 +47,18 @@ impl Memory {
         if is_folded {
             self.folded_networks.insert(new.to_owned());
         }
-        self.drafts.rename(old, new) || is_folded
+        let open = self.open.as_mut().filter(|place| place.network == old);
+        let is_open = open.map(|place| new.clone_into(&mut place.network)).is_some();
+        self.drafts.rename(old, new) || is_folded || is_open
+    }
+
+    /// Takes note of the open chat, and says whether it is another one.
+    pub fn set_open(&mut self, place: &Place) -> bool {
+        let is_new = self.open.as_ref() != Some(place);
+        if is_new {
+            self.open = Some(place.clone());
+        }
+        is_new
     }
 
     /// Replaces the file as a whole, so that it is never half written. The drafts in it are private.
@@ -75,7 +89,7 @@ mod tests {
     use halfop_link::Notice;
 
     use super::*;
-    use crate::model::{Pane, Place};
+    use crate::model::Pane;
 
     #[test]
     fn the_window_looks_the_same_after_a_restart() {
@@ -88,8 +102,11 @@ mod tests {
         toggle(&mut memory.folded_networks, "OFTC");
         toggle(&mut memory.folded_roles, "voiced");
         toggle(&mut memory.folded_roles, "voiced");
+        let place = Place { network: "OFTC".to_owned(), chat: "#debian".to_owned() };
+        assert!(memory.set_open(&place) && !memory.set_open(&place));
         memory.save().unwrap();
         let memory = Memory::load(path.clone());
+        assert_eq!(memory.open, Some(place));
         assert!(memory.shows_members && memory.folded_roles.is_empty());
         assert!(memory.folded_networks.iter().eq(["Libera \"Chat\"", "OFTC"]));
         fs::write(&path, "{").unwrap();
@@ -113,6 +130,10 @@ mod tests {
         // The old name goes away after the new one has come.
         memory.drafts.follow(&Notice::NetworkRemoved { network: "Test".to_owned() }, &[]);
         assert_eq!(memory.drafts.of(&place("Work")), "a word");
+
+        let mut memory = Memory { open: Some(place("Test")), ..Memory::default() };
+        assert!(!memory.rename_network("OFTC", "Work") && memory.rename_network("Test", "Work"));
+        assert_eq!(memory.open, Some(place("Work")));
     }
 
     #[test]

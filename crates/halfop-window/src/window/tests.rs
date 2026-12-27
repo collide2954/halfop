@@ -10,6 +10,7 @@ use super::*;
 use crate::rows::Row;
 use crate::screen::{self, frames};
 
+mod opening;
 mod peek;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -66,12 +67,19 @@ fn line(id: i64, kind: Kind) -> Line {
 impl Stage {
     /// A window with two channels. The first one is open, and nobody is in it yet.
     fn new() -> Self {
+        Self::after(&Memory::default())
+    }
+
+    /// The same window with the state that an earlier one left.
+    fn after(memory: &Memory) -> Self {
         screen::start();
         let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
         app.register(gio::Cancellable::NONE).unwrap();
         let (link, requests) = Link::to_test();
         let folder = tempfile::tempdir().unwrap();
-        let window = Window::with(&app, link, Memory::load(folder.path().join("window.json")));
+        let path = folder.path().join("window.json");
+        std::fs::write(&path, serde_json::to_vec(memory).unwrap()).unwrap();
+        let window = Window::with(&app, link, Memory::load(path));
         window.present();
         let stage = Self { window, requests, folder };
         let network = Network {
