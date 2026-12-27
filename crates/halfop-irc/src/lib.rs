@@ -15,6 +15,7 @@ mod message;
 mod nickserv;
 mod outbox;
 mod person;
+mod presence;
 mod receive;
 mod registration;
 mod service;

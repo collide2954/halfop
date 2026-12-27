@@ -132,8 +132,10 @@ fn texts_that_nobody_asked_for_stay_with_the_server() {
         "341 ada ben #rust",
     ]);
     let events = &world.events[..];
-    let is_shown =
-        matches!(events, [Event::Answer { .. }, Event::Refused { .. }, Event::Answer { .. }]);
+    let is_shown = matches!(
+        events,
+        [Event::Answer { .. }, Event::Presence { .. }, Event::Refused { .. }, Event::Answer { .. }]
+    );
     assert!(is_shown, "{events:?}");
 }
 
@@ -225,4 +227,56 @@ fn a_message_tells_where_its_writer_is() {
         })
         .collect();
     assert_eq!(addresses, [Some("~b@example.org"), None]);
+}
+
+/// The lines with `MONITOR` that the server got since the last look.
+fn watches(world: &mut World) -> Vec<String> {
+    world.take();
+    std::mem::take(&mut world.sent)
+}
+
+#[test]
+fn the_server_tells_when_people_come_and_go() {
+    let mut world = World::online();
+    let nicks = |nicks: &[&str]| nicks.iter().map(|nick| (*nick).to_owned()).collect::<Vec<_>>();
+    world.client.watch(nicks(&["ben"]), world.now);
+    assert_eq!(watches(&mut world), [""; 0], "this server cannot do it");
+    world.receive(&["005 ada MONITOR=3 :are supported"]);
+    world.client.watch(nicks(&["ben", "cleo[m]"]), world.now);
+    assert_eq!(watches(&mut world), ["MONITOR + ben,cleo[m]"]);
+    world.client.watch(nicks(&["Cleo{m}", "dana", "erin", "frida"]), world.now);
+    assert_eq!(
+        watches(&mut world),
+        ["MONITOR - ben", "MONITOR + dana,erin"],
+        "the list has a limit"
+    );
+    world.receive(&["730 ada :Cleo[m]!c@h,dana!d@h", "731 ada :erin", "734 ada 3 frida :Full"]);
+    let is = |nick: &str, is_online| Event::Presence { nick: nick.to_owned(), is_online };
+    assert_eq!(world.events, [is("Cleo[m]", true), is("dana", true), is("erin", false)]);
+
+    // The next connection has a new list.
+    world.client.closed();
+    world.client.open(true, world.now);
+    world.receive(&["001 ada :Welcome", "005 ada MONITOR :are supported", "422 ada :No"]);
+    let sent = watches(&mut world);
+    assert_eq!(sent.last().unwrap(), "MONITOR + Cleo{m},dana,erin,frida");
+}
+
+#[test]
+fn many_people_need_several_lines() {
+    let mut world = World::online();
+    world.receive(&["005 ada MONITOR=100 :are supported"]);
+    let nicks = (0..100).map(|number| format!("a_long_nick_{number}")).collect();
+    world.client.watch(nicks, world.now);
+    // The client does not send all of them at the same moment.
+    let mut sent = watches(&mut world);
+    for _ in 0..20 {
+        world.now.at += Duration::from_secs(2);
+        world.client.tick(world.now);
+        sent.extend(watches(&mut world));
+    }
+    let lines: Vec<_> = sent.iter().filter(|line| line.starts_with("MONITOR + ")).collect();
+    assert!(lines.len() > 1 && lines.iter().all(|line| line.len() < 450), "{lines:?}");
+    let count: usize = lines.iter().map(|line| line.split(',').count()).sum();
+    assert_eq!(count, 100);
 }

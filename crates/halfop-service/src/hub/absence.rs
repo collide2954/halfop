@@ -42,6 +42,8 @@ impl Hub {
         let network = &mut self.networks[index];
         network.noted = None;
         network.people.disconnected();
+        self.forget_presence(index);
+        let network = &mut self.networks[index];
         if network.online.is_none() {
             return;
         }

@@ -206,7 +206,9 @@ impl Hub {
     pub(super) fn person_found(&mut self, index: usize, person: halfop_irc::Person) {
         let network = &mut self.networks[index];
         let (nick, folded) = (person.nick.clone(), network.client.support().fold(&person.nick));
+        let is_online = person.is_online;
         network.people.answers.insert(folded, person);
+        self.set_presence(index, &nick, is_online);
         if let Err(error) = self.recognize(index, &nick) {
             self.store_failed(&error);
         }

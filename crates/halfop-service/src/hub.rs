@@ -36,6 +36,7 @@ mod requests;
 mod room;
 mod speech;
 mod typing;
+mod watching;
 mod windows;
 
 pub use chats::{memory_report, repair_report};
@@ -576,6 +577,10 @@ impl Hub {
             let network = self.networks[index].settings.name.clone();
             self.problem(Some(window), Some(&network), None, text);
         }
+        // The request can have opened or closed a private chat.
+        if self.watch_people(index, now) {
+            self.take(index, now);
+        }
     }
 
     fn show_history(
@@ -721,6 +726,15 @@ impl Hub {
 
     /// Takes all output of a client.
     fn take(&mut self, index: usize, now: Moment) {
+        self.take_output(index, now);
+        // An event can open or close a private chat.
+        while self.watch_people(index, now) {
+            self.take_output(index, now);
+        }
+        self.show_room(index);
+    }
+
+    fn take_output(&mut self, index: usize, now: Moment) {
         while let Some(output) = self.networks[index].client.poll() {
             match output {
                 Output::Send(bytes) => {
@@ -737,7 +751,6 @@ impl Hub {
                 Output::Event(event) => self.event(index, event, now),
             }
         }
-        self.show_room(index);
     }
 
     fn event(&mut self, index: usize, event: Event, now: Moment) {
@@ -769,11 +782,13 @@ impl Hub {
                 let renamed = network.people.renamed(&self.store, name, support, (&from, &to));
                 self.check(renamed);
             }
+            Event::Presence { nick, is_online } => self.set_presence(index, &nick, is_online),
             Event::Gone { nick } => {
                 let network = &mut self.networks[index];
                 let (name, support) = (&network.settings.name, network.client.support());
                 let gone = network.people.gone(&self.store, name, support, &nick);
                 self.check(gone);
+                self.set_presence(index, &nick, false);
             }
             Event::Typing { chat, nick, typing } => self.typing(index, &chat, &nick, typing, now),
             Event::Line { chat, line } if self.is_late_copy(index, &chat, &line) => {}
@@ -782,6 +797,7 @@ impl Hub {
                 self.service_line(index, &chat, line, now);
             }
             Event::Line { chat, line } => {
+                self.notice_presence(index, &line);
                 let kind = kind(&line.kind);
                 if kind.is_text() && !line.is_old {
                     self.has_written(index, &chat, &line.nick);

@@ -283,6 +283,7 @@ mod tests {
             outside: None,
             request: None,
             notifies_always: false,
+            is_offline: false,
         }
     }
 

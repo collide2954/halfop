@@ -40,6 +40,8 @@ pub struct Support {
     pub modes_with_param_when_set: String,
     /// The most channels in one `JOIN`.
     pub most_joins: usize,
+    /// The most people on the list of `MONITOR`, or zero without this extension.
+    pub(crate) most_watched: usize,
     /// What starts a ban that is no address, and the letters of these bans.
     pub(crate) extended_bans: Option<(String, String)>,
     /// The name of the ban for an account.
@@ -64,6 +66,7 @@ impl Default for Support {
             modes_with_param: "beIk".to_owned(),
             modes_with_param_when_set: "l".to_owned(),
             most_joins: usize::MAX,
+            most_watched: 0,
             extended_bans: None,
             account_ban: None,
             denied_tags: Vec::new(),
@@ -111,6 +114,8 @@ impl Support {
                     self.most_joins =
                         most.and_then(|most| most.parse().ok()).unwrap_or(usize::MAX).max(1);
                 }
+                // Without a number, there is no limit.
+                "MONITOR" => self.most_watched = value.parse().unwrap_or(usize::MAX),
                 "EXTBAN" => {
                     self.extended_bans = value
                         .split_once(',')

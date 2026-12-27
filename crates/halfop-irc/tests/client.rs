@@ -485,7 +485,8 @@ fn a_refused_message_has_its_reason() {
     world.act(|client, now| client.say(5, "ben", "psst", Form::Message, now));
     world.receive(":irc.test 401 ada ben :No such nick");
     let failure = Failure::Refused("No such nick".to_owned());
-    assert_eq!(world.events, [Event::NotSent { ticket: 5, failure }]);
+    let ben = Event::Presence { nick: "ben".to_owned(), is_online: false };
+    assert_eq!(world.events, [ben, Event::NotSent { ticket: 5, failure }]);
 }
 
 #[test]

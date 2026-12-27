@@ -8,6 +8,7 @@ use crate::list::{ListEnd, Request};
 use crate::nickserv::ServiceLogin;
 use crate::outbox::Outbox;
 use crate::person::Questions;
+use crate::presence::Watches;
 use crate::registration::Registration;
 use crate::typing::OwnTyping;
 use crate::{CaseMapping, Channel, Event, Key, Lines, Message, Settings, Support};
@@ -71,6 +72,7 @@ pub struct Client {
     pub(crate) leaving: Vec<String>,
     pub(crate) deliveries: Deliveries,
     pub(crate) questions: Questions,
+    pub(crate) watches: Watches,
     /// The kinds of the open batches by their reference.
     pub(crate) batches: HashMap<String, String>,
     pub(crate) output: VecDeque<Output>,
@@ -101,6 +103,7 @@ impl Client {
             leaving: Vec::new(),
             deliveries: Deliveries::default(),
             questions: Questions::default(),
+            watches: Watches::default(),
             settings,
             registration: Registration::default(),
             service_login: ServiceLogin::default(),
@@ -176,6 +179,7 @@ impl Client {
         self.leaving.clear();
         self.batches.clear();
         self.questions = Questions::default();
+        self.watches.reset();
         self.clock_error = SignedDuration::ZERO;
         self.is_over = false;
         self.lines.clear();

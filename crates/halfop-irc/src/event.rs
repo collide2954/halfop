@@ -56,6 +56,12 @@ pub enum Event {
         from: String,
         to: String,
     },
+    /// Someone from [`crate::Client::watch`] is online, or no longer. It also comes for each of them at
+    /// the start, and for anybody whom a message did not reach.
+    Presence {
+        nick: String,
+        is_online: bool,
+    },
     /// Someone in a channel of the user has left the network.
     Gone {
         nick: String,

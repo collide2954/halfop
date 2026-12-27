@@ -7,12 +7,14 @@ use crate::model::{Pane, Place};
 use crate::sending::{self, Goal};
 
 impl Window {
-    /// Shows in each field who else writes in its chat.
+    /// Shows in each field who else writes in its chat, or that the person of a private chat is not there.
     pub(super) fn show_writers(&self) {
         let model = self.model.borrow();
         for pane in Pane::ALL {
             let writers = model.pane(pane).and_then(|open| model.writers.get(&open.place));
-            self.talk(pane).0.field.show_writers(writers.map_or(&[], Vec::as_slice));
+            let chat = model.pane(pane).and_then(|open| model.chat(&open.place));
+            let offline = chat.filter(|chat| chat.is_offline).map(|chat| chat.name.as_str());
+            self.talk(pane).0.field.show_writers(writers.map_or(&[], Vec::as_slice), offline);
         }
     }
 

@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 24;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -902,6 +902,7 @@ pub enum Cause {
     Ban,
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "each of these facts is true or false by itself")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Chat {
@@ -925,6 +926,9 @@ pub struct Chat {
     /// Why the user is not in the channel, unless Halfop is on the way into it.
     #[serde(default)]
     pub outside: Option<Outside>,
+    /// The person of this private chat is not on the network, so a message does not arrive.
+    #[serde(default)]
+    pub is_offline: bool,
     /// The newest message of someone new. The chat waits until the user answers or accepts it.
     #[serde(default)]
     pub request: Option<Line>,

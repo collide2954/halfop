@@ -172,3 +172,20 @@ fn hidden_messages_leave_the_open_chat() {
     frames(&stage.window.frame, 5);
     assert!(!shows(last) && shows(last - 1));
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_line_above_the_field_says_that_the_person_is_offline() {
+    let stage = Stage::new();
+    let tell = |is_offline| {
+        let chat = Chat { name: "ben".to_owned(), is_joined: true, is_offline, ..Chat::default() };
+        stage.tell(Notice::Chat { network: "Test".to_owned(), chat });
+        frames(&stage.window.frame, 3);
+        stage.window.conversation.field.text_above()
+    };
+    assert_eq!(tell(true), "", "another chat is open");
+    let (network, chat) = ("Test".to_owned(), "ben".to_owned());
+    stage.window.start_chat(Place { network, chat }, None);
+    assert_eq!(tell(true), "ben is offline");
+    assert_eq!(tell(false), "");
+}

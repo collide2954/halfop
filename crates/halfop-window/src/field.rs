@@ -188,8 +188,8 @@ impl Field {
     }
 
     /// Shows who writes a message in this chat. A hint for the user is more important for as long as it is there.
-    pub fn show_writers(&self, nicks: &[String]) {
-        self.writers.replace(writers::text(nicks));
+    pub fn show_writers(&self, nicks: &[String], offline: Option<&str>) {
+        self.writers.replace(offline.map_or_else(|| writers::text(nicks), writers::offline));
         self.show_above();
     }
 
@@ -358,13 +358,15 @@ mod tests {
         assert_eq!(field.above.text(), "");
 
         field.show_hint(Some("Ctrl+R Reply"));
-        field.show_writers(&["adam".to_owned()]);
+        field.show_writers(&["adam".to_owned()], None);
         assert_eq!(field.above.text(), "Ctrl+R Reply", "the user needs the keys now");
         field.show_hint(None);
         assert_eq!(field.above.text(), "adam is typing…");
         screen::frames(&window, 2);
         assert_eq!((height(), width()), (empty_height, empty_width));
-        field.show_writers(&[]);
+        field.show_writers(&[], Some("adam"));
+        assert_eq!(field.above.text(), "adam is offline");
+        field.show_writers(&[], None);
         assert_eq!(field.above.text(), "");
 
         field.show_hint(Some(&long));

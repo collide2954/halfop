@@ -45,7 +45,14 @@ impl Client {
             }
             "001" => self.handle_welcome(message, now),
             "005" => self.handle_support(message),
-            "376" | "422" => self.finish_registration(now),
+            "376" | "422" => {
+                self.finish_registration(now);
+                self.update_watches(now);
+            }
+            "730" => self.hear_presence(message, true),
+            "731" => self.hear_presence(message, false),
+            // The list of the server is full. Halfop then knows nothing about the others.
+            "734" => {}
             "432" | "433" | "436" | "437" if !self.support.is_channel(message.param(1)) => {
                 self.handle_refused_nick(message);
             }
@@ -473,6 +480,9 @@ impl Client {
 
     /// The server refused something in a chat.
     fn handle_refusal(&mut self, code: u16, chat: &str, text: &str) {
+        if code == 401 && !self.support.is_channel(chat) {
+            self.event(Event::Presence { nick: chat.to_owned(), is_online: false });
+        }
         if code == 442 && self.has_left(chat) || self.refuse_typing(code, chat) {
             return;
         }

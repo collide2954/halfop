@@ -746,8 +746,24 @@ fn people_scenes(full: &Scene) -> Vec<Scene> {
         },
         // Little is known about this person.
         Scene { name: "person-new", looks: ONE, steps: &[PEOPLE, KEVIN, &AWAY], ..full.clone() },
+        Scene {
+            name: "person-offline",
+            looks: BOTH,
+            networks: offline_beth(),
+            arguments: &["--open", "Libera.Chat", "beth"],
+            ..full.clone()
+        },
         Scene { name: "person-ignored", looks: ONE, steps: &[PEOPLE, ERIN, &AWAY], ..full.clone() },
     ]
+}
+
+/// The person of an open private chat is not on the network.
+fn offline_beth() -> Vec<Network> {
+    let mut networks = networks(State::Online);
+    for chat in networks[0].chats.iter_mut().filter(|chat| chat.name == "beth") {
+        (chat.is_offline, chat.unread) = (true, 0);
+    }
+    networks
 }
 
 /// The first messages of people whom the user does not know.

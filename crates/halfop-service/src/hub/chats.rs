@@ -77,6 +77,7 @@ impl ChatState {
                 mute: stored.mute,
                 section: stored.section,
                 outside: (stored.is_channel && !is_wanted).then_some(Outside::Left),
+                is_offline: false,
                 request: request.clone(),
                 notifies_always: false,
             },

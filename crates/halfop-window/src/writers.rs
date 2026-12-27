@@ -22,6 +22,12 @@ pub fn text(nicks: &[String]) -> String {
     named.unwrap_or_else(|| gettext("several people are typing…"))
 }
 
+/// Says that a message does not reach the person of this private chat.
+pub fn offline(nick: &str) -> String {
+    // Translators: {nick} is the person of a private chat, who is not connected to the network.
+    gettext("{nick} is offline").replace("{nick}", nick)
+}
+
 /// Puts the names into the text in one pass, because a nick can look like a place for another one.
 fn fill(text: &str, nicks: &[&String]) -> Option<String> {
     let mut filled = String::new();
