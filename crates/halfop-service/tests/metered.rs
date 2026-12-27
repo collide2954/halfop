@@ -72,6 +72,7 @@ fn a_network_that_the_user_left_does_not_come_back() {
     let mut world = World::online();
     choose(&mut world, WhenMetered::Disconnect);
     world.request(Request::Disconnect { network: "Test".to_owned(), until: None });
+    assert!(!saves(&world), "the connection is not the reason");
     meter(&mut world, true);
     meter(&mut world, false);
     assert_eq!(opens(&world), 0);

@@ -388,6 +388,26 @@ fn a_change_of_the_rule_for_names_keeps_one_chat() {
 }
 
 #[test]
+fn two_chats_become_one_when_the_network_calls_their_names_equal() {
+    let mut world = World::online();
+    world.receive(":eve[a]!e@test PRIVMSG ada :one");
+    world.receive(":eve{a}!e@test PRIVMSG ada :two");
+    assert_eq!(world.history("eve[a]"), ["eve[a] one"]);
+    // Here, `[` and `{` are the two cases of one letter.
+    world.receive(":irc.test 005 ada CASEMAPPING=rfc1459 :are supported");
+    let closed = world.notices().into_iter().filter_map(|notice| match notice {
+        Notice::ChatClosed { chat, .. } => Some(chat.clone()),
+        _ => None,
+    });
+    let [closed] = closed.collect::<Vec<_>>().try_into().unwrap();
+    let left = if closed == "eve[a]" { "eve{a}" } else { "eve[a]" };
+    assert_eq!(world.history(left), ["eve[a] one", "eve{a} two"]);
+    world.restart();
+    let names = world.networks()[0].chats.iter().map(|chat| chat.name.as_str());
+    assert_eq!(names.filter(|name| name.starts_with("eve")).collect::<Vec<_>>(), [left]);
+}
+
+#[test]
 fn a_closed_chat_sends_nothing_later() {
     let mut world = World::online();
     world.lose();
