@@ -17,8 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use halfop_link::{
-    Cause, Chat, Delivery, Kind, Line, Member, Mistake, Network, NetworkSettings, Notice, Password,
-    Request, State, VERSION, decode, encode,
+    Cause, Chat, Delivery, Hit, Kind, Line, Member, Mistake, Network, NetworkSettings, Notice,
+    Password, Request, State, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -233,6 +233,47 @@ fn styled() -> Vec<Line> {
     lines
 }
 
+/// Messages with the text "mesa" in three chats, the newest first. They are from 2025, because the page shows a time
+/// for the messages of today, and no year for those of this year.
+fn hits() -> Vec<Hit> {
+    let day = 24 * 60 * MINUTE;
+    let texts = [
+        ("beth", 0, "beth", "can you help me with mesa tomorrow?"),
+        (
+            "#gtk",
+            3 * MINUTE,
+            "dana",
+            "it works with \u{2}Mesa\u{2} 26.3, and the new renderer needs it: https://example.org/mesa/26.3/notes",
+        ),
+        ("#fedora", 9 * MINUTE, "adam", "mesa 26.3.2 is in updates-testing"),
+        ("#gtk", 2 * day, "kevin", "MESA or the kernel, one of them is slow"),
+        (
+            "#fedora",
+            5 * day,
+            "a_very_long_nickname",
+            "does someone else see broken shadows since the last mesa update? They are gone when I start the program again, and they come back after some minutes",
+        ),
+        ("#fedora", 400 * day, "adam", "mesa 25.3 is stable now"),
+    ];
+    (1..)
+        .zip(texts)
+        .map(|(id, (chat, age, nick, text))| Hit {
+            network: "Libera.Chat".to_owned(),
+            chat: chat.to_owned(),
+            line: Line {
+                id,
+                time: START - 370 * day - age,
+                nick: nick.to_owned(),
+                kind: Kind::Message,
+                text: text.to_owned(),
+                is_own: false,
+                is_mention: false,
+                delivery: Delivery::Sent,
+            },
+        })
+        .collect()
+}
+
 fn members() -> Vec<Member> {
     let people = [
         ("@", "adam", false),
@@ -284,6 +325,8 @@ struct Scene {
     asks: Vec<Request>,
     /// The background part refuses the networks of a form with this text.
     problem: Option<&'static str>,
+    /// What each search finds.
+    hits: Vec<Hit>,
 }
 
 /// The form suggests the name of the user, which is different on each computer. The keys go from the network to the
@@ -352,6 +395,8 @@ const REPORT: (&str, &str) = (
     "Halfop copied 5120 lines into a new file. About 3 lines are lost. The damaged file is still there: /home/ada/.local/share/halfop/history.db.damaged",
 );
 
+const OPEN_SEARCH: &[&str] = &["key", "ctrl+f"];
+
 /// The mouse pointer far away from everything that it could change.
 const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
 const NARROW: &[Look] = &[PHONE];
@@ -377,8 +422,10 @@ fn scenes() -> Vec<Scene> {
         steps: &[],
         asks: Vec::new(),
         problem: None,
+        hits: Vec::new(),
     };
     let mut scenes = chat_scenes(&full);
+    scenes.extend(search_scenes(&full));
     scenes.extend(form_scenes(&full));
     scenes.extend(network_scenes(&full));
     scenes.extend(edit_scenes(&full));
@@ -466,6 +513,56 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
         Scene { name: "twelve-hours", has_24_hours: false, looks: ONE, ..full.clone() },
         Scene { name: "twelve-hours-narrow", has_24_hours: false, ..narrow.clone() },
         narrow,
+    ]
+}
+
+/// The search in one chat and in all chats.
+fn search_scenes(full: &Scene) -> Vec<Scene> {
+    let found = Scene { hits: hits(), ..full.clone() };
+    vec![
+        Scene { name: "search", looks: &LOOKS, steps: &[OPEN_SEARCH], ..full.clone() },
+        Scene {
+            name: "search-names",
+            looks: BOTH,
+            steps: &[OPEN_SEARCH, &["type", "from:"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "search-found",
+            looks: &LOOKS,
+            steps: &[
+                OPEN_SEARCH,
+                &["type", "mesa"],
+                &["key", "Tab", "Right", "space"],
+                &["key", "shift+Tab"],
+            ],
+            ..found.clone()
+        },
+        Scene {
+            name: "search-focus",
+            looks: BOTH,
+            steps: &[OPEN_SEARCH, &["type", "mesa"], &["key", "Down", "Down"]],
+            ..found
+        },
+        Scene {
+            name: "search-nothing",
+            looks: BOTH,
+            steps: &[OPEN_SEARCH, &["type", "mesa"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "search-date",
+            looks: ONE,
+            steps: &[OPEN_SEARCH, &["type", "before:24.12.2026 mesa"]],
+            ..full.clone()
+        },
+        // Escape leaves the search, and the text of the message is still there.
+        Scene {
+            name: "search-closed",
+            looks: ONE,
+            steps: &[&["type", "a word"], OPEN_SEARCH, &["type", "mesa"], &["key", "Escape"]],
+            ..full.clone()
+        },
     ]
 }
 
@@ -879,6 +976,7 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 | Request::History { .. }
                 | Request::Members { .. }
                 | Request::Seen { .. }
+                | Request::Search { .. }
         );
         if !is_usual {
             talk.asks.lock().unwrap().push(request.clone());
@@ -913,6 +1011,9 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
             }
             Request::Settings { .. } => {
                 vec![Notice::Settings { settings: settings(), messages: 12_345 }]
+            }
+            Request::Search { number, .. } => {
+                vec![Notice::Found { number, hits: scene.hits.clone(), next: None }]
             }
             Request::RemoveNetwork { network, .. } => vec![Notice::NetworkRemoved { network }],
             _ => Vec::new(),
