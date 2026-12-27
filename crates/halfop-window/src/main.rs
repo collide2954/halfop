@@ -38,6 +38,7 @@ mod status;
 mod suggestions;
 mod text;
 mod typing;
+mod width;
 mod window;
 
 use std::cell::RefCell;
@@ -82,6 +83,8 @@ fn main() -> glib::ExitCode {
             ("win.previous-chat", "<Alt>Up"),
             ("win.move-chat-up", "<Alt><Shift>Up"),
             ("win.move-chat-down", "<Alt><Shift>Down"),
+            ("win.narrower-list", "<Alt><Shift>Left"),
+            ("win.wider-list", "<Alt><Shift>Right"),
             ("win.mark-all-as-read", "<Shift>Escape"),
             ("win.members", "F9"),
             ("win.jump", "<Control>k"),

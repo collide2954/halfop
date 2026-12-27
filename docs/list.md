@@ -13,6 +13,10 @@ The sidebar shows your networks with their channels and private chats. The order
 
 Drag a chat to its new place. A line shows where it lands. With the keyboard, `Alt+Shift+Up` and `Alt+Shift+Down` move the open chat.
 
+## Change the width
+
+Drag the edge between the list and the chat, or press `Alt+Shift+Left` and `Alt+Shift+Right`. A double click on the edge gives the list its first width again.
+
 ## Pin a chat
 
 "Pin to Top" in the menu of a chat puts it above all networks. The name of its network stands beside it. `Alt+1` to `Alt+9` open the first nine pinned chats. You can also drag a chat between other pinned ones.

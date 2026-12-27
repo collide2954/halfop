@@ -152,3 +152,28 @@ fn a_number_opens_a_pin_and_the_keys_move_the_open_chat() {
     let requests: Vec<_> = stage.requests.try_iter().collect();
     assert_eq!(requests, arranged("#gtk", Section::Pinned { place: 1 }), "nothing is above it");
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_list_keeps_the_width_that_the_user_chooses() {
+    let stage = Stage::new();
+    let split = &stage.window.split;
+    let width = || {
+        frames(&stage.window.frame, 5);
+        split.sidebar().unwrap().width()
+    };
+    assert_eq!(width(), 220);
+    let run = |action| WidgetExt::activate_action(&stage.window.frame, action, None).unwrap();
+    run("win.wider-list");
+    assert_eq!(width(), 240);
+    for _ in 0..20 {
+        run("win.wider-list");
+    }
+    let space = stage.window.frame.width() * 2 / 5;
+    assert_eq!(width(), space, "the chat needs its part of the window");
+    assert_eq!(stage.window.memory.borrow().list_width, Some(400.0));
+    for _ in 0..20 {
+        run("win.narrower-list");
+    }
+    assert_eq!(width(), 160, "a name needs its space");
+}

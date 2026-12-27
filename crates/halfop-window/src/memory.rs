@@ -18,6 +18,8 @@ pub struct Memory {
     #[serde(skip)]
     path: PathBuf,
     pub shows_members: bool,
+    /// The width of the list of chats, after the user has changed it.
+    pub list_width: Option<f64>,
     /// The networks whose chats are hidden.
     pub folded_networks: BTreeSet<String>,
     /// The networks whose detached channels are visible.

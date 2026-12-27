@@ -732,6 +732,20 @@ fn list_scenes(full: &Scene) -> Vec<Scene> {
             asks: vec![arrange("beth", Section::Pinned { place: 0 })],
             ..full.clone()
         },
+        // The edge of the list follows the mouse.
+        Scene {
+            name: "wide",
+            looks: ONE,
+            steps: const {
+                &[
+                    &["mousemove", "222", "400", "mousedown", "1", "sleep", "0.3"],
+                    &["mousemove", "260", "400", "sleep", "0.3", "mousemove", "304", "400"],
+                    &["mouseup", "1"],
+                    &AWAY,
+                ]
+            },
+            ..full.clone()
+        },
         Scene {
             name: "detach",
             looks: ONE,

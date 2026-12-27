@@ -11,6 +11,7 @@ use super::Window;
 use crate::menu::{self, ChatChoice};
 use crate::model::Place;
 use crate::sidebar::{self, Content, Landing, Side, pins};
+use crate::width;
 
 /// How many seconds the user can take back that everything counts as read.
 const UNDO_TIME: u32 = 10;
@@ -111,6 +112,15 @@ impl Window {
         for request in requests {
             self.link.send(request);
         }
+    }
+
+    pub(super) fn change_width(&self, by: f64) {
+        self.keep_width(width::set(&self.split, self.split.max_sidebar_width() + by));
+    }
+
+    /// The list has the same width after a restart.
+    pub(super) fn keep_width(&self, width: f64) {
+        self.change_memory(|memory| memory.list_width.replace(width) != Some(width));
     }
 
     /// Moves a chat to where the user dropped it.

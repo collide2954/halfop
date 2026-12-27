@@ -11,7 +11,6 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use halfop_link::{Network, Notice, Request, State};
 
-use crate::about;
 use crate::arguments::Target;
 use crate::color;
 use crate::conversation::{Conversation, Handlers, News};
@@ -33,9 +32,10 @@ use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Plan};
 use crate::setup::Setup;
-use crate::sidebar::{self, Side, Sidebar};
+use crate::sidebar::{self, Sidebar};
 use crate::status::{self, Action, Problem, StatusBanner, StatusPage};
 use crate::typing;
+use crate::width;
 
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
@@ -215,7 +215,13 @@ impl Window {
         header.people.set_active(memory.shows_members);
         let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.banner.upcast_ref()], &side);
         let list_view = toolbar_view(&[menu_bar().upcast_ref()], &sidebar.view);
-        let split = list_and_chat(&list_view, &chat_view);
+        let change = weak.clone();
+        let split = list_and_chat(&list_view, &chat_view, move |width| {
+            if let Some(window) = change.upgrade() {
+                window.keep_width(width);
+            }
+        });
+        width::set(&split, memory.list_width.unwrap_or(width::FIRST));
         let card = Self::card(&split, [&list_view, &chat_view], weak);
         let pages = page_stack(&blank.page, &setup.form, &card.view);
         let toasts = adw::ToastOverlay::new();
@@ -474,43 +480,7 @@ impl Window {
             }
         });
 
-        let action = |name: &str, run: fn(&Rc<Self>)| {
-            let weak = Rc::downgrade(self);
-            let action = gio::ActionEntry::builder(name)
-                .activate(move |_: &adw::ApplicationWindow, _, _| {
-                    if let Some(window) = weak.upgrade() {
-                        run(&window);
-                    }
-                })
-                .build();
-            self.frame.add_action_entries([action]);
-        };
-        action("add-network", Self::add_network);
-        action("jump", Self::jump);
-        action("mark-all-as-read", |window| window.see_all(None));
-        action("move-chat-up", |window| window.move_open(Side::Above));
-        action("move-chat-down", |window| window.move_open(Side::Below));
-        action("next-chat", |window| window.step_pane(1));
-        action("previous-chat", |window| window.step_pane(-1));
-        action("search", |window| {
-            if window.page.get() != Some(Page::Chats) {
-                return;
-            }
-            window.split.set_show_content(true);
-            if window.header.search.is_active() {
-                window.search.focus();
-            } else {
-                window.header.search.set_active(true);
-            }
-        });
-        action("members", |window| {
-            let people = &window.header.people;
-            people.set_active(!people.is_active());
-        });
-        action("close", |window| window.frame.close());
-        action("about", |window| {
-            about::dialog(halfop_crash::Reports::of_user().as_ref()).present(Some(&window.frame));
-        });
+        self.add_actions();
     }
 
     /// Gives letters to the visible message field, or to the search while it is open.
@@ -1498,14 +1468,17 @@ fn toolbar_view(bars: &[&gtk::Widget], content: &impl IsA<gtk::Widget>) -> adw::
     view
 }
 
-fn list_and_chat(list: &adw::ToolbarView, chat: &adw::ToolbarView) -> adw::NavigationSplitView {
-    adw::NavigationSplitView::builder()
-        .min_sidebar_width(180.0)
-        .max_sidebar_width(240.0)
-        .sidebar_width_fraction(0.22)
-        .sidebar(&adw::NavigationPage::new(list, "Halfop"))
-        .content(&adw::NavigationPage::new(chat, &gettext("Chat")))
-        .build()
+/// Both parts of the window. The function gets the width of the list after the user has changed it.
+fn list_and_chat(
+    list: &adw::ToolbarView,
+    chat: &adw::ToolbarView,
+    done: impl Fn(f64) + 'static,
+) -> adw::NavigationSplitView {
+    let split = adw::NavigationSplitView::new();
+    let list = width::with_edge(&split, list, done);
+    split.set_sidebar(Some(&adw::NavigationPage::new(&list, "Halfop")));
+    split.set_content(Some(&adw::NavigationPage::new(chat, &gettext("Chat"))));
+    split
 }
 
 /// The pages of the window, which are one text, the form for the first network, and the chats.
@@ -1589,6 +1562,7 @@ fn add_breakpoints(
     frame.add_breakpoint(narrowest);
 }
 
+mod actions;
 mod closing;
 mod list;
 mod opening;
