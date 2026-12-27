@@ -72,6 +72,18 @@ impl Field {
         self.view.buffer().set_text("");
     }
 
+    /// Shows the draft of another chat. Undo cannot bring back the text of the last one, which can be private.
+    pub fn set_text(&self, text: &str) {
+        let buffer = self.view.buffer();
+        buffer.begin_irreversible_action();
+        buffer.set_text(text);
+        buffer.end_irreversible_action();
+    }
+
+    pub fn connect_changed(&self, run: impl Fn() + 'static) {
+        self.view.buffer().connect_changed(move |_| run());
+    }
+
     pub fn focus(&self) {
         self.view.grab_focus();
     }
@@ -82,5 +94,26 @@ impl Field {
         self.nick.set_css_classes(&["nick", &person::style(nick, true)]);
         self.hint.set_text(hint);
         self.view.update_property(&[gtk::accessible::Property::Label(hint)]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen;
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn undo_stays_in_its_chat() {
+        screen::start();
+        let field = Field::new(|| ());
+        let buffer = field.view.buffer();
+        buffer.insert_at_cursor("a private word");
+        assert!(buffer.can_undo());
+        field.set_text("the draft of another chat");
+        buffer.undo();
+        assert_eq!(field.text(), "the draft of another chat");
+        buffer.insert_at_cursor(", and more");
+        assert_eq!(field.text(), "the draft of another chat, and more", "the cursor is at the end");
     }
 }

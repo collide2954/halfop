@@ -308,6 +308,19 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[&["key", "ctrl+k"], &["type", "python"]],
             ..full.clone()
         },
+        // The text stays with its channel, which gets a sign, and the next channel has an empty field.
+        Scene {
+            name: "draft",
+            looks: BOTH,
+            steps: &[&["type", "a private word"], &["key", "alt+Down"], &AWAY],
+            ..full.clone()
+        },
+        Scene {
+            name: "draft-back",
+            looks: ONE,
+            steps: &[&["type", "a private word"], &["key", "alt+Down"], &["key", "alt+Up"], &AWAY],
+            ..full.clone()
+        },
         // The rest of a long chat waits below, and the button says how much there is.
         Scene { name: "news", lines: long_talk(false), looks: BOTH, ..full.clone() },
         Scene { name: "news-mention", lines: long_talk(true), looks: ONE, ..full.clone() },

@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use halfop_link::{Request, State};
+use halfop_link::{Notice, Request, State};
 
 use crate::conversation::{Conversation, Handlers};
+use crate::drafts;
 use crate::header::Header;
 use crate::jump::{self, Jump};
 use crate::link::{self, Event, Link};
@@ -27,6 +28,8 @@ use crate::status::{StatusBanner, StatusPage};
 const START_PAUSE: Duration = Duration::from_secs(1);
 /// A new background part that needs longer than this has a problem.
 const RESTART_LIMIT: Duration = Duration::from_secs(8);
+/// The time between two copies of a draft on the disk, while the user writes it.
+const DRAFT_PAUSE: Duration = Duration::from_secs(1);
 /// The number of chats that a jump offers in the order of their use.
 const MOST_CHATS: usize = 20;
 
@@ -53,6 +56,8 @@ pub struct Window {
     /// When the user replaced the background part. It is away for a moment.
     restart: Cell<Option<Instant>>,
     memory: RefCell<Memory>,
+    /// The draft in the field goes to the disk soon.
+    is_keeping: Cell<bool>,
     /// The chats that the user had open, with the latest first.
     last: RefCell<Vec<Place>>,
     /// The current page. There is none before the first answer of the background part.
@@ -150,6 +155,7 @@ impl Window {
             restart: Cell::default(),
             last: RefCell::default(),
             memory: RefCell::new(memory),
+            is_keeping: Cell::default(),
             page: Cell::new(None),
             is_wanted: Cell::new(false),
         }
@@ -232,6 +238,19 @@ impl Window {
                 window.show_side();
                 window.remember_side();
             }
+        });
+        let weak = Rc::downgrade(self);
+        self.conversation.field.connect_changed(move || {
+            if let Some(window) = weak.upgrade() {
+                window.keep_draft_soon();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.frame.connect_close_request(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.keep_draft();
+            }
+            glib::Propagation::Proceed
         });
         // A narrow window shows the members above the chat, and a click beside them closes them.
         let weak = Rc::downgrade(self);
@@ -341,6 +360,7 @@ impl Window {
     fn handle(self: &Rc<Self>, event: Event) {
         match event {
             Event::Notice(notice) => {
+                self.forget_drafts(&notice);
                 let now = glib::real_time() / 1000;
                 let change = self.model.borrow_mut().apply(notice, now);
                 match change {
@@ -442,7 +462,8 @@ impl Window {
     fn show_chats(&self) {
         let model = self.model.borrow();
         let open = model.open.as_ref().map(|open| &open.place);
-        self.sidebar.show(&model.networks, open, &self.memory.borrow().folded_networks);
+        let memory = self.memory.borrow();
+        self.sidebar.show(&model.networks, open, &memory.folded_networks, &memory.drafts);
     }
 
     /// Hides a part of a list or shows it again, and remembers that.
@@ -497,6 +518,7 @@ impl Window {
             return;
         }
         self.remember_chat();
+        self.show_draft(&place);
         let requests = self.model.borrow_mut().open(place);
         for request in requests {
             self.link.send(request);
@@ -506,6 +528,70 @@ impl Window {
         self.show_chats();
         self.show_header();
         self.show_status();
+    }
+
+    /// Keeps the text in the field for its chat, and shows the draft of the next one.
+    fn show_draft(&self, place: &Place) {
+        if self.memory.borrow().drafts.is_current(place) {
+            return;
+        }
+        self.keep_draft();
+        let draft = self.memory.borrow().drafts.of(place).to_owned();
+        // The field is empty for a moment, which says nothing about the draft of either chat.
+        self.memory.borrow_mut().drafts.set_current(None);
+        self.conversation.field.set_text(&draft);
+        self.memory.borrow_mut().drafts.set_current(Some(place));
+    }
+
+    fn keep_draft(&self) {
+        let text = self.conversation.field.text();
+        self.change_memory(|memory| memory.drafts.keep(&text));
+    }
+
+    /// A chat that closes takes its draft with it.
+    fn forget_drafts(&self, notice: &Notice) {
+        if matches!(notice, Notice::ChatClosed { .. } | Notice::NetworkRemoved { .. }) {
+            self.keep_draft();
+            let model = self.model.borrow();
+            self.change_memory(|memory| memory.drafts.follow(notice, &model.networks));
+        }
+    }
+
+    /// Keeps the draft while the user writes it, because a window can end without a warning.
+    fn keep_draft_soon(self: &Rc<Self>) {
+        if self.conversation.field.text().is_empty() {
+            // A sent text must not come back.
+            self.keep_draft();
+        } else if !self.is_keeping.replace(true) {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(DRAFT_PAUSE, move || {
+                if let Some(window) = weak.upgrade() {
+                    window.is_keeping.set(false);
+                    window.keep_draft();
+                }
+            });
+        }
+    }
+
+    /// Gives a text back that was not sent. It stands above what the user wrote since then.
+    #[expect(dead_code, reason = "the answer to a returned text needs it")]
+    fn return_text(&self, place: &Place, text: &str) {
+        self.keep_draft();
+        let text = drafts::join(text, self.memory.borrow().drafts.of(place));
+        if self.memory.borrow().drafts.is_current(place) {
+            self.conversation.field.set_text(&text);
+        } else {
+            self.change_memory(|memory| memory.drafts.set(place, &text));
+            self.show_chats();
+        }
+    }
+
+    /// Changes the state that stays after a restart. `change` says whether something is different now.
+    fn change_memory(&self, change: impl FnOnce(&mut Memory) -> bool) {
+        let mut memory = self.memory.borrow_mut();
+        if change(&mut memory) {
+            save(&memory);
+        }
     }
 
     /// The next jump offers the chat that the user leaves now.

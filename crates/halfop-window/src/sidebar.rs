@@ -9,6 +9,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gdk, glib};
 use halfop_link::{Chat, Network, State};
 
+use crate::drafts::Drafts;
 use crate::lists;
 use crate::model::Place;
 
@@ -31,6 +32,7 @@ pub struct ChatRow {
     /// The signs before the name of a channel, in a column of their own.
     sign: gtk::Label,
     name: gtk::Label,
+    draft: gtk::Image,
     offline: gtk::Image,
     count: gtk::Label,
     /// Folds the chats of a network.
@@ -127,7 +129,13 @@ impl Sidebar {
         self.list.add_controller(keys);
     }
 
-    pub fn show(&self, networks: &[Network], open: Option<&Place>, folded: &BTreeSet<String>) {
+    pub fn show(
+        &self,
+        networks: &[Network],
+        open: Option<&Place>,
+        folded: &BTreeSet<String>,
+        drafts: &Drafts,
+    ) {
         self.is_updating.set(true);
         let places: Vec<_> = networks
             .iter()
@@ -152,6 +160,7 @@ impl Sidebar {
         for (row, (network, chat)) in self.rows.borrow().iter().zip(&places) {
             let is_folded = folded.contains(&network.name);
             row.fill(network, chat, is_folded);
+            row.show_draft(has_draft(network, chat, open, is_folded, drafts));
             row.row.set_visible(is_shown(&network.name, chat, open, folded));
             if Some(&row.place) == open && !row.row.is_selected() {
                 self.list.select_row(Some(&row.row));
@@ -178,6 +187,23 @@ pub fn is_shown(
         || open.is_some_and(|open| open.network == network && open.chat == chat.name)
 }
 
+/// Whether a row has the sign for a draft. The open chat has its text in the field, so it needs no sign. A folded network
+/// stands for its chats.
+fn has_draft(
+    network: &Network,
+    chat: &Chat,
+    open: Option<&Place>,
+    is_folded: bool,
+    drafts: &Drafts,
+) -> bool {
+    let has_own = |chat: &Chat| {
+        let is_open =
+            open.is_some_and(|open| open.network == network.name && open.chat == chat.name);
+        !is_open && drafts.has(&network.name, &chat.name)
+    };
+    has_own(chat) || (is_folded && chat.name.is_empty() && network.chats.iter().any(has_own))
+}
+
 impl ChatRow {
     fn new(network: &Network, chat: &Chat, fold: &Fold) -> Self {
         let is_network = chat.name.is_empty();
@@ -191,6 +217,9 @@ impl ChatRow {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         lists::explain_cut(&name);
+        // Translators: The sign beside a chat with a text that the user has not sent.
+        let draft = image("document-edit-symbolic", &gettext("Draft"));
+        draft.set_visible(false);
         let offline = image("network-offline-symbolic", &gettext("Not connected"));
         let count = gtk::Label::builder().valign(gtk::Align::Center).css_classes(["count"]).build();
         let arrow = gtk::Button::builder()
@@ -208,6 +237,7 @@ impl ChatRow {
         content.append(&sign);
         content.append(&person);
         content.append(&name);
+        content.append(&draft);
         content.append(&offline);
         content.append(&count);
         content.append(&arrow);
@@ -216,7 +246,7 @@ impl ChatRow {
             row.add_css_class("network");
         }
         let place = Place { network: network.name.clone(), chat: chat.name.clone() };
-        Self { place, row, sign, name, offline, count, arrow }
+        Self { place, row, sign, name, draft, offline, count, arrow }
     }
 
     /// A row for the list of [`crate::jump`]. The chats of all networks are together there, so each one names its own.
@@ -232,7 +262,7 @@ impl ChatRow {
             sign.insert_before(&content, Some(&row.name));
         } else {
             let network = gtk::Label::builder().label(&network.name).css_classes(["quiet"]).build();
-            network.insert_before(&content, Some(&row.offline));
+            network.insert_before(&content, Some(&row.draft));
         }
         row
     }
@@ -281,6 +311,12 @@ impl ChatRow {
             spoken = format!("{spoken}, {}", gettext("not connected"));
         }
         self.row.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+    }
+
+    fn show_draft(&self, has_draft: bool) {
+        self.draft.set_visible(has_draft);
+        let spoken = if has_draft { gettext("Draft") } else { String::new() };
+        self.row.update_property(&[gtk::accessible::Property::Description(&spoken)]);
     }
 }
 
@@ -338,6 +374,30 @@ mod tests {
             shown.map(|chat| &*chat.name).collect::<Vec<_>>(),
             ["", "#rust", "beth", "#gtk"]
         );
+    }
+
+    #[test]
+    fn a_draft_has_a_sign_until_its_chat_is_open() {
+        let network = Network {
+            name: "Test".to_owned(),
+            nick: "ada".to_owned(),
+            account: None,
+            state: State::Online,
+            offline_until: None,
+            chats: vec![chat(""), chat("#rust"), chat("#gtk")],
+        };
+        let place = |chat: &str| Place { network: "Test".to_owned(), chat: chat.to_owned() };
+        let mut drafts = Drafts::default();
+        drafts.set(&place("#rust"), "a word");
+        let signs = |open: &str, is_folded: bool| {
+            let has_draft =
+                |chat| has_draft(&network, chat, Some(&place(open)), is_folded, &drafts);
+            network.chats.iter().map(has_draft).collect::<Vec<_>>()
+        };
+        assert_eq!(signs("#gtk", false), [false, true, false]);
+        assert_eq!(signs("#rust", false), [false; 3]);
+        assert_eq!(signs("#gtk", true), [true, true, false], "the chat itself is hidden");
+        assert_eq!(signs("#rust", true), [false; 3]);
     }
 
     #[test]

@@ -95,6 +95,12 @@ Each area has a design for each of its states.
 - The place stays while the user reads. A button above the field has the number of new messages below, and goes to the first of them. It has the accent color if one of them is for the user.
 - `End` goes to the newest message while the field is empty.
 
+## Drafts
+
+- Each chat has its own text in the field. It stays when the user opens another chat, and after a restart.
+- A pencil in the list marks a chat with a draft. The open chat has none, because its field shows the text.
+- A folded network has the pencil of its hidden chats.
+
 ## Hints
 
 - A button with only an icon has a tooltip, with the shortcut if there is one.

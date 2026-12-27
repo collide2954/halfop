@@ -3,6 +3,7 @@
 mod conversation;
 #[cfg(test)]
 mod design;
+mod drafts;
 mod field;
 mod header;
 mod jump;

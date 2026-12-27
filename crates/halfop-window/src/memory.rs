@@ -1,11 +1,15 @@
 //! The state of the window that stays after a restart, such as folded lists.
 
 use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use gtk::glib;
 use serde::{Deserialize, Serialize};
+
+use crate::drafts::Drafts;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -17,6 +21,7 @@ pub struct Memory {
     pub folded_networks: BTreeSet<String>,
     /// The roles whose members are hidden, in each channel.
     pub folded_roles: BTreeSet<String>,
+    pub drafts: Drafts,
 }
 
 impl Memory {
@@ -33,9 +38,16 @@ impl Memory {
         Self { path, ..serde_json::from_slice(&text).unwrap_or_default() }
     }
 
+    /// Replaces the file as a whole, so that it is never half written. The drafts in it are private.
     pub fn save(&self) -> io::Result<()> {
         fs::create_dir_all(self.path.parent().unwrap_or_else(|| Path::new("/")))?;
-        fs::write(&self.path, serde_json::to_vec_pretty(self)?)
+        let new = self.path.with_extension("new");
+        // A file that is left over can have other rights.
+        let _ = fs::remove_file(&new);
+        let mut file =
+            fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        fs::rename(&new, &self.path)
     }
 }
 
@@ -48,7 +60,11 @@ pub fn toggle(names: &mut BTreeSet<String>, name: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
+    use crate::model::Place;
 
     #[test]
     fn the_window_looks_the_same_after_a_restart() {
@@ -67,5 +83,27 @@ mod tests {
         assert!(memory.folded_networks.iter().eq(["Libera \"Chat\"", "OFTC"]));
         fs::write(&path, "{").unwrap();
         assert!(!Memory::load(path).shows_members, "a broken file is no problem");
+    }
+
+    #[test]
+    fn drafts_stay_after_a_restart_and_are_private() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("window.json");
+        // An older version wrote a file that everyone could read.
+        fs::write(&path, r#"{"shows-members": true}"#).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+        fs::write(folder.path().join("window.new"), "left over").unwrap();
+        let mut memory = Memory::load(path.clone());
+        assert!(memory.shows_members && memory.drafts == Drafts::default());
+        let place = |chat: &str| Place { network: "Test".to_owned(), chat: chat.to_owned() };
+        memory.drafts.set(&place("#fedora"), "a private word");
+        memory.drafts.set(&place("#gtk"), "/msg NickServ identify hunter2");
+        memory.save().unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!fs::read_to_string(&path).unwrap().contains("hunter2"));
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1, "only one file is there");
+        let memory = Memory::load(path);
+        assert_eq!(memory.drafts.of(&place("#fedora")), "a private word");
+        assert_eq!(memory.drafts.of(&place("#gtk")), "");
     }
 }
