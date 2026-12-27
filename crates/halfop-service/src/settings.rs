@@ -11,8 +11,9 @@ use std::time::SystemTime;
 use std::{fs, mem};
 
 use halfop_link::{
-    ConnectionSettings, MessageSettings, Mistake, NetworkSettings, NotificationSettings, Place,
-    Preferences, PreferencesMistake, PrivacySettings, WindowSettings, is_nick,
+    ChatSettings, ConnectionSettings, MessageSettings, Mistake, NetworkSettings,
+    NotificationSettings, Place, Preferences, PreferencesMistake, PrivacySettings, WindowSettings,
+    is_nick,
 };
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Table, TableLike};
@@ -59,6 +60,8 @@ struct Content {
     connections: ConnectionSettings,
     #[serde(default)]
     shortcuts: BTreeMap<String, String>,
+    #[serde(default)]
+    chat: Vec<ChatSettings>,
 }
 
 impl SettingsFile {
@@ -160,8 +163,30 @@ impl SettingsFile {
             })?;
             merge(place, new);
         }
+        if self.preferences.chats != preferences.chats {
+            self.write_chats(&preferences.chats)?;
+        }
         self.preferences = preferences;
         self.write()
+    }
+
+    /// Puts the settings of single chats in the document. The tables that stay keep their comments.
+    fn write_chats(&mut self, chats: &[ChatSettings]) -> io::Result<()> {
+        let old = self.document.remove("chat");
+        let old = old.as_ref().and_then(Item::as_array_of_tables);
+        let mut tables = ArrayOfTables::new();
+        for chat in chats {
+            let is_same =
+                |other: &ChatSettings| (&other.network, &other.name) == (&chat.network, &chat.name);
+            let place = self.preferences.chats.iter().position(is_same);
+            let mut table = place.and_then(|place| old?.get(place)).cloned().unwrap_or_default();
+            merge(&mut table, to_table(chat)?);
+            tables.push(table);
+        }
+        if !tables.is_empty() {
+            self.document.insert("chat", Item::ArrayOfTables(tables));
+        }
+        Ok(())
     }
 
     pub fn networks(&self) -> &[NetworkSettings] {
@@ -297,10 +322,18 @@ fn parse(text: &str) -> Result<Good, Wrong> {
             return Err((place, problem));
         }
     }
-    let Content { network, window, messages, notifications, privacy, connections, shortcuts } =
-        content;
+    let Content {
+        network,
+        window,
+        messages,
+        notifications,
+        privacy,
+        connections,
+        shortcuts,
+        chat: chats,
+    } = content;
     let preferences =
-        Preferences { window, messages, notifications, privacy, connections, shortcuts };
+        Preferences { window, messages, notifications, privacy, connections, shortcuts, chats };
     if let Some(PreferencesMistake { place, text }) = preferences.mistake() {
         let item = match place {
             Place::Keyword(index) => {
@@ -340,7 +373,7 @@ fn first_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use halfop_link::WhenClosed;
+    use halfop_link::{Reading, WhenClosed};
 
     use super::*;
 
@@ -413,6 +446,31 @@ mod tests {
         let preferences = file.preferences();
         assert!(preferences.messages.monospace && !preferences.connections.start_at_login);
         assert_eq!(preferences.notifications.keywords.len(), 2);
+        assert!(preferences.chat("Libera.Chat", "#Rust").unwrap().notify_always);
+    }
+
+    #[test]
+    fn each_chat_with_own_settings_has_a_table() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        let text = "[[chat]]\nnetwork = \"One\" # at home\nname = \"#rust\"\nmonospace = true\n";
+        fs::write(&path, text).unwrap();
+        let mut file = open(&folder);
+        let mut preferences = file.preferences().clone();
+        preferences.chat_mut("One", "beth").send_typing = Some(false);
+        preferences.chat_mut("One", "#RUST").read_aloud = Reading::Nothing;
+        file.set_preferences(preferences.clone()).unwrap();
+        let new = fs::read_to_string(&path).unwrap();
+        let beth = "[[chat]]\nnetwork = \"One\"\nname = \"beth\"\nsend-typing = false\n";
+        assert_eq!(new, format!("{text}read-aloud = \"nothing\"\n\n{beth}"));
+        assert_eq!(*open(&folder).preferences(), preferences);
+
+        *preferences.chat_mut("One", "beth") =
+            ChatSettings { network: "One".to_owned(), name: "beth".to_owned(), ..<_>::default() };
+        preferences.chats.remove(0);
+        preferences.tidy();
+        file.set_preferences(preferences).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().trim(), "");
     }
 
     #[test]

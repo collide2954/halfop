@@ -30,6 +30,9 @@ impl Hub {
         let stored = self.store.network(&settings.name)?;
         client.assume(stored.case_mapping);
         let mut chats = chats::load(&self.store, &settings.name, &client, self.now)?;
+        for chat in &mut chats {
+            chat.follow(self.file.preferences(), &settings.name);
+        }
         if stored.online_until > 0 {
             let last = chats.iter().map(|chat| chat.last_time).max().unwrap_or_default();
             let since = if stored.is_online { last } else { 0 }.max(stored.online_until);
@@ -180,25 +183,29 @@ impl Hub {
         if let Err(error) = self.store.rename_network(name, new) {
             self.store_failed(&error);
         }
-        self.rename_in_keywords(name, new);
+        self.change_names(name, Some(new));
         self.notifications.remove_network(name);
         self.wishes.retain(|wish| wish.network != name);
         self.watches.retain(|watch| watch.network != name);
     }
 
-    /// The keywords of a network stay with it.
-    fn rename_in_keywords(&mut self, name: &str, new: &str) {
+    /// The keywords and the chats of a network stay with it. Without a new name, the network is gone, and its chats have
+    /// no settings any more.
+    fn change_names(&mut self, name: &str, new: Option<&str>) {
         let mut preferences = self.file.preferences().clone();
-        let keywords = &mut preferences.notifications.keywords;
-        let names = keywords.iter_mut().filter_map(|keyword| keyword.network.as_mut());
-        let mut has_changed = false;
-        for network in names.filter(|network| *network == name) {
-            new.clone_into(network);
-            has_changed = true;
+        if let Some(new) = new {
+            let keywords = preferences.notifications.keywords.iter_mut();
+            let keywords = keywords.filter_map(|keyword| keyword.network.as_mut());
+            let chats = preferences.chats.iter_mut().map(|chat| &mut chat.network);
+            for network in keywords.chain(chats).filter(|network| *network == name) {
+                new.clone_into(network);
+            }
+        } else {
+            preferences.chats.retain(|chat| chat.network != name);
         }
-        if has_changed {
+        if preferences != *self.file.preferences() {
             if let Err(error) = self.file.set_preferences(preferences) {
-                tracing::warn!(%error, "the keywords of a renamed network stay with its old name");
+                tracing::warn!(%error, "the settings still have the old name of a network");
             }
             self.show_preferences();
         }
@@ -271,6 +278,7 @@ impl Hub {
         }
         let had_login = self.networks[index].settings.account.is_some();
         self.forget(index, now);
+        self.change_names(name, None);
         if had_login {
             self.effects.push_back(Effect::DeletePassword { network: name.to_owned() });
         }
@@ -353,6 +361,9 @@ impl Hub {
             self.effects.push_back(Effect::StartAtLogin { is_on: starts });
         }
         self.starts_at_login = starts;
+        for index in 0..self.networks.len() {
+            self.follow_chat_settings(index);
+        }
         self.follow_presence(self.now);
         self.follow_meter(self.now);
         self.tell(Notice::Preferences { preferences });

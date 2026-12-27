@@ -5,7 +5,7 @@ mod world;
 
 use std::time::Duration;
 
-use halfop_link::{NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_link::{NetworkSettings, Notice, Password, Preferences, Request, State, VERSION};
 use halfop_service::hub::{ConnectionId, Effect, WindowId};
 use halfop_service::notifications::{Change, Click, Notification, Subject};
 use world::{WINDOW, World, network};
@@ -598,4 +598,32 @@ fn after_three_crashes_in_a_row_the_window_opens_without_a_chat() {
     assert!(window_opens(&mut world));
     window_ends(&mut world, 2, false);
     assert!(!window_opens(&mut world), "a normal end starts a new count too");
+}
+
+#[test]
+fn a_channel_can_notify_of_each_message() {
+    let mut world = World::online();
+    let always = |is_on: bool| {
+        let mut preferences = Preferences::default();
+        preferences.chat_mut("Test", "#RUST").notify_always = is_on;
+        Request::ChangePreferences { preferences }
+    };
+    world.receive(":ben!b@test PRIVMSG #rust :first");
+    assert_eq!(world.chat("#rust").count(), 0);
+    world.effects.clear();
+    world.request(always(true));
+    assert_eq!(world.chat("#rust").count(), 1);
+    world.receive(":ben!b@test PRIVMSG #rust :second");
+    wait(&mut world, 2_000);
+    let changes = changes(&mut world);
+    assert!(changes.len() == 1 && changes[0].contains("second"), "{changes:?}");
+
+    // A channel that comes back has its settings again.
+    let (network, chat) = ("Test".to_owned(), "#rust".to_owned());
+    world.request(Request::Close { network: network.clone(), chat: chat.clone() });
+    world.request(Request::Join { network, channel: chat, password: None });
+    world.receive(":ada!a@test JOIN #rust");
+    assert!(world.chat("#rust").notifies_always);
+    world.request(always(false));
+    assert!(!world.chat("#rust").notifies_always);
 }

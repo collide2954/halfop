@@ -282,6 +282,7 @@ mod tests {
             section: Section::Network,
             outside: None,
             request: None,
+            notifies_always: false,
         }
     }
 

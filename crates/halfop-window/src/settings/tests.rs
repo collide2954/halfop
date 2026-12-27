@@ -15,6 +15,10 @@ struct Stage {
 
 impl Stage {
     fn new() -> Self {
+        Self::with_width(700)
+    }
+
+    fn with_width(width: i32) -> Self {
         screen::start();
         let requests = Rc::new(RefCell::default());
         let sent: Rc<RefCell<Vec<Request>>> = Rc::clone(&requests);
@@ -25,7 +29,7 @@ impl Stage {
             delete_all: Box::new(|| {}),
             edit: Box::new(|_| {}),
         });
-        let frame = adw::Window::builder().default_width(700).default_height(700).build();
+        let frame = adw::Window::builder().default_width(width).default_height(700).build();
         frame.set_content(Some(&gtk::Label::new(None)));
         frame.present();
         settings.open(&frame, &Preferences::default(), &[network()]);
@@ -162,4 +166,82 @@ fn a_removed_keyword_can_come_back() {
     });
     undo.unwrap().emit_clicked();
     assert_eq!(stage.preferences().notifications.keywords, [keyword]);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_chat_follows_the_general_setting_until_the_user_selects_another() {
+    let stage = Stage::new();
+    stage.settings.close();
+    frames(&stage.frame, 30);
+    let place = Place { network: "Libera.Chat".to_owned(), chat: "#gtk".to_owned() };
+    stage.settings.open_chat(&stage.frame, &Preferences::default(), &place, true);
+    frames(&stage.frame, 5);
+    let dialog = stage.settings.chat.borrow().as_ref().unwrap().dialog.clone();
+    let row = |title: &str| {
+        let rows = widgets(dialog.upcast_ref()).into_iter();
+        let mut rows = rows.filter_map(|widget| widget.downcast::<adw::ComboRow>().ok());
+        rows.find(|row| row.title().replace('_', "") == title).unwrap()
+    };
+    let first = |row: &adw::ComboRow| {
+        row.model().and_downcast::<gtk::StringList>().unwrap().string(0).unwrap()
+    };
+    let font = row("Monospace font");
+    assert_eq!((font.selected(), &*first(&font)), (0, "Default (Off)"));
+    let mut preferences = Preferences::default();
+    preferences.messages.monospace = true;
+    stage.settings.show(&preferences);
+    assert_eq!((font.selected(), &*first(&font)), (0, "Default (On)"));
+    assert!(stage.requests.borrow().is_empty(), "nobody changed something");
+
+    font.set_selected(2);
+    let changed = stage.preferences();
+    assert_eq!(changed.chats.len(), 1);
+    assert_eq!(changed.chat("Libera.Chat", "#gtk").unwrap().monospace, Some(false));
+    assert!(!changed.is_monospace("Libera.Chat", "#gtk"));
+    assert!(changed.is_monospace("Libera.Chat", "#rust"));
+    font.set_selected(0);
+    assert_eq!(stage.preferences().chats, [], "the file has nothing about it any more");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn no_choice_is_cut_in_a_narrow_window() {
+    let stage = Stage::with_width(370);
+    let mut cut = Vec::new();
+    let mut look = |dialog: &gtk::Widget| {
+        let rows = widgets(dialog).into_iter().filter(WidgetExt::is_mapped);
+        for row in rows.filter_map(|widget| widget.downcast::<adw::ComboRow>().ok()) {
+            let count = row.model().unwrap().n_items();
+            for choice in (0..count).rev() {
+                row.set_selected(choice);
+                frames(&stage.frame, 3);
+                let labels = widgets(row.upcast_ref()).into_iter().filter(WidgetExt::is_mapped);
+                let mut labels = labels.filter_map(|widget| widget.downcast::<gtk::Label>().ok());
+                if labels.any(|label| label.layout().is_ellipsized()) {
+                    cut.push((row.title(), choice));
+                }
+            }
+        }
+    };
+    let dialog = stage.settings.open.borrow().as_ref().unwrap().dialog.clone();
+    let pages = widgets(dialog.upcast_ref()).into_iter();
+    // The results of a search are a page too, without a title.
+    let pages: Vec<_> = pages
+        .filter_map(|widget| widget.downcast::<adw::PreferencesPage>().ok())
+        .filter(|page| !page.title().is_empty())
+        .collect();
+    assert!(pages.len() >= 5, "{} pages", pages.len());
+    for page in pages {
+        dialog.set_visible_page(&page);
+        frames(&stage.frame, 30);
+        look(page.upcast_ref());
+    }
+    stage.settings.close();
+    frames(&stage.frame, 30);
+    let place = Place { network: "Libera.Chat".to_owned(), chat: "#gtk".to_owned() };
+    stage.settings.open_chat(&stage.frame, &Preferences::default(), &place, true);
+    frames(&stage.frame, 30);
+    look(stage.settings.chat.borrow().as_ref().unwrap().dialog.upcast_ref());
+    assert_eq!(cut, []);
 }

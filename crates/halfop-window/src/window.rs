@@ -706,6 +706,13 @@ impl Window {
         self.frame.set_default_size(form::WIDTH, self.setup.form.height());
     }
 
+    /// Does what does not wait for the change of the model.
+    fn look_at(&self, notice: &Notice) {
+        self.forget_drafts(notice);
+        self.follow_messages(notice);
+        self.read_aloud(notice);
+    }
+
     fn handle(self: &Rc<Self>, event: Event) {
         if self.follow_deletion(&event) {
             return;
@@ -716,8 +723,7 @@ impl Window {
                 if matches!(*notice, Notice::History { .. }) {
                     self.refresh();
                 }
-                self.forget_drafts(&notice);
-                self.follow_messages(&notice);
+                self.look_at(&notice);
                 let now = glib::real_time() / 1000;
                 let is_read = self.can_read_chat() && self.conversation.shows_end();
                 self.model.borrow_mut().is_read = is_read;
@@ -1313,6 +1319,7 @@ impl Window {
         let network = model.network(&place.network);
         let nick = network.map_or("", |network| &network.nick);
         self.conversation.field.set_chat(&field_hint(place), nick);
+        self.show_fonts();
         self.show_writers();
         self.show_lengths();
         self.header.show_menu(if place.chat.is_empty() {

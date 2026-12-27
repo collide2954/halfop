@@ -31,10 +31,11 @@ impl Window {
     /// Tells the background part that the user writes, if others may know it. A command is not for them.
     pub(super) fn tell_typing(&self, pane: Pane) {
         let model = self.model.borrow();
-        let may_send = model.preferences.as_ref().is_some_and(|all| all.privacy.send_typing);
-        let Some(Place { network, chat }) = self.place_in(pane).filter(|_| may_send) else {
+        let Some(Place { network, chat }) = self.place_in(pane) else { return };
+        let preferences = model.preferences.as_ref();
+        if !preferences.is_some_and(|all| all.sends_typing(&network, &chat)) {
             return;
-        };
+        }
         let text = self.talk(pane).0.field.text();
         let is_command = text.starts_with('/') && !text.starts_with("//");
         let is_active = !text.trim().is_empty() && !is_command;

@@ -8,14 +8,17 @@ use gettextrs::gettext;
 use halfop_link::{CopyFormat, Network, Preferences, Request, TEXT_SIZES, WhenClosed, WhenMetered};
 
 use crate::form;
+use crate::model::Place;
 
+mod chat;
 mod keywords;
 mod shortcuts;
 
 use keywords::Keywords;
 
 /// The way to a setting. It serves for reading and for writing.
-type Way<T> = fn(&mut Preferences) -> &mut T;
+trait Way<T>: Fn(&mut Preferences) -> &mut T + 'static {}
+impl<T, F: Fn(&mut Preferences) -> &mut T + 'static> Way<T> for F {}
 /// Shows the value of a row.
 type Show = Box<dyn Fn(&mut Preferences)>;
 
@@ -53,11 +56,18 @@ struct Open {
 pub struct Settings {
     handlers: Rc<Handlers>,
     open: Rc<RefCell<Option<Open>>>,
+    /// The settings of a single chat.
+    chat: Rc<RefCell<Option<OpenChat>>>,
+}
+
+struct OpenChat {
+    dialog: adw::PreferencesDialog,
+    rows: Rc<Rows>,
 }
 
 impl Settings {
     pub fn new(handlers: Handlers) -> Self {
-        Self { handlers: Rc::new(handlers), open: Rc::default() }
+        Self { handlers: Rc::new(handlers), open: Rc::default(), chat: Rc::default() }
     }
 
     /// Opens the settings above a window.
@@ -70,13 +80,7 @@ impl Settings {
         if self.open.borrow().is_some() {
             return;
         }
-        let rows = Rc::new(Rows {
-            current: RefCell::default(),
-            shows: RefCell::default(),
-            advanced: RefCell::default(),
-            is_showing: Cell::default(),
-            handlers: Rc::clone(&self.handlers),
-        });
+        let rows = Rows::new(&self.handlers);
         let dialog = adw::PreferencesDialog::builder()
             .title(gettext("Settings"))
             .search_enabled(true)
@@ -103,8 +107,33 @@ impl Settings {
         self.show_networks(networks);
     }
 
+    /// Opens the settings that one chat has for itself.
+    pub fn open_chat(
+        &self,
+        parent: &impl IsA<gtk::Widget>,
+        preferences: &Preferences,
+        place: &Place,
+        is_channel: bool,
+    ) {
+        if self.chat.borrow().is_some() {
+            return;
+        }
+        let rows = Rows::new(&self.handlers);
+        let title = gettext("Settings of {chat}").replace("{chat}", &place.chat);
+        let dialog = adw::PreferencesDialog::builder().title(title).content_width(480).build();
+        dialog.add(&chat::page(&rows, place, is_channel));
+        rows.show(preferences);
+        let open = Rc::clone(&self.chat);
+        dialog.connect_closed(move |_| drop(open.take()));
+        dialog.present(Some(parent));
+        self.chat.replace(Some(OpenChat { dialog, rows }));
+    }
+
     /// Shows the settings of the background part, which can be others than those that the user chose.
     pub fn show(&self, preferences: &Preferences) {
+        if let Some(chat) = &*self.chat.borrow() {
+            chat.rows.show(preferences);
+        }
         let open = self.open.borrow();
         let Some(open) = &*open else { return };
         open.rows.show(preferences);
@@ -121,22 +150,34 @@ impl Settings {
     pub fn close(&self) {
         // The dialog takes itself out of its place while it closes.
         let dialog = self.open.borrow().as_ref().map(|open| open.dialog.clone());
-        if let Some(dialog) = dialog {
+        let chat = self.chat.borrow().as_ref().map(|chat| chat.dialog.clone());
+        for dialog in dialog.into_iter().chain(chat) {
             dialog.force_close();
         }
     }
 
     /// Shows a problem with a change. Without an open settings window, the result is false.
     pub fn show_problem(&self, text: &str) -> bool {
-        let open = self.open.borrow();
-        if let Some(open) = &*open {
-            open.dialog.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        let dialog = self.chat.borrow().as_ref().map(|chat| chat.dialog.clone());
+        let dialog = dialog.or_else(|| Some(self.open.borrow().as_ref()?.dialog.clone()));
+        if let Some(dialog) = &dialog {
+            dialog.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
         }
-        open.is_some()
+        dialog.is_some()
     }
 }
 
 impl Rows {
+    fn new(handlers: &Rc<Handlers>) -> Rc<Self> {
+        Rc::new(Self {
+            current: RefCell::default(),
+            shows: RefCell::default(),
+            advanced: RefCell::default(),
+            is_showing: Cell::default(),
+            handlers: Rc::clone(handlers),
+        })
+    }
+
     fn show(&self, preferences: &Preferences) {
         self.current.replace(preferences.clone());
         self.is_showing.set(true);
@@ -153,6 +194,7 @@ impl Rows {
         }
         let mut preferences = self.current.borrow().clone();
         change(&mut preferences);
+        preferences.tidy();
         if *self.current.borrow() != preferences {
             self.current.replace(preferences.clone());
             (self.handlers.send)(Request::ChangePreferences { preferences });
@@ -163,13 +205,15 @@ impl Rows {
         self.shows.borrow_mut().push(Box::new(show));
     }
 
-    fn switch(self: &Rc<Self>, title: &str, subtitle: &str, way: Way<bool>) -> adw::SwitchRow {
+    fn switch(self: &Rc<Self>, title: &str, subtitle: &str, way: impl Way<bool>) -> adw::SwitchRow {
         let row = form::switch(title);
         row.set_subtitle(subtitle);
+        let way = Rc::new(way);
+        let known = Rc::clone(&way);
         let weak = Rc::downgrade(self);
         row.connect_active_notify(move |row| {
             if let Some(rows) = weak.upgrade() {
-                rows.change(|preferences| *way(preferences) = row.is_active());
+                rows.change(|preferences| *known(preferences) = row.is_active());
             }
         });
         let shown = row.clone();
@@ -182,7 +226,7 @@ impl Rows {
         self: &Rc<Self>,
         title: &str,
         values: Vec<(T, String)>,
-        way: Way<T>,
+        way: impl Way<T>,
     ) -> adw::ComboRow {
         let names: Vec<_> = values.iter().map(|(_, name)| name.as_str()).collect();
         let row = adw::ComboRow::builder()
@@ -191,11 +235,12 @@ impl Rows {
             .model(&gtk::StringList::new(&names))
             .build();
         let values: Rc<[T]> = values.into_iter().map(|(value, _)| value).collect();
-        let (weak, known) = (Rc::downgrade(self), Rc::clone(&values));
+        let way = Rc::new(way);
+        let (weak, known, target) = (Rc::downgrade(self), Rc::clone(&values), Rc::clone(&way));
         row.connect_selected_notify(move |row| {
             let value = known.get(row.selected() as usize).copied();
             if let (Some(rows), Some(value)) = (weak.upgrade(), value) {
-                rows.change(|preferences| *way(preferences) = value);
+                rows.change(|preferences| *target(preferences) = value);
             }
         });
         let shown = row.clone();
@@ -207,14 +252,15 @@ impl Rows {
     }
 
     /// A row with a text that can be empty. The user confirms a change with Enter or with its button.
-    fn text(self: &Rc<Self>, title: &str, way: Way<Option<String>>) -> adw::EntryRow {
+    fn text(self: &Rc<Self>, title: &str, way: impl Way<Option<String>>) -> adw::EntryRow {
         let row = form::entry(title);
         row.set_show_apply_button(true);
-        let weak = Rc::downgrade(self);
+        let way = Rc::new(way);
+        let (weak, target) = (Rc::downgrade(self), Rc::clone(&way));
         row.connect_apply(move |row| {
             if let Some(rows) = weak.upgrade() {
                 let text = Some(form::text(row)).filter(|text| !text.is_empty());
-                rows.change(|preferences| *way(preferences) = text);
+                rows.change(|preferences| *target(preferences) = text);
             }
         });
         let shown = row.clone();

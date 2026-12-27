@@ -643,6 +643,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(pages::scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
+    scenes.push(chat_settings_scene(&full));
     scenes.extend(settings_scenes(&full));
     scenes.extend(shortcut_scenes(&full));
     scenes.extend(crash_scenes(&full));
@@ -822,6 +823,20 @@ fn shortcut_scenes(full: &Scene) -> Vec<Scene> {
 }
 
 /// The pages of the settings, and what the settings change in a chat.
+/// The settings that one chat has for itself.
+fn chat_settings_scene(full: &Scene) -> Scene {
+    let mut preferences = Preferences::default();
+    preferences.chat_mut("Libera.Chat", "#rust").monospace = Some(true);
+    Scene {
+        name: "chat-settings",
+        looks: &WIDER,
+        steps: &[OPEN_CHAT_MENU[0], OPEN_CHAT_MENU[1], &["key", "s"]],
+        preferences,
+        rest: FOCUS_TIME,
+        ..full.clone()
+    }
+}
+
 fn settings_scenes(full: &Scene) -> Vec<Scene> {
     let mut preferences = Preferences::default();
     let keyword = |text: &str| Keyword { text: text.to_owned(), ..Keyword::default() };

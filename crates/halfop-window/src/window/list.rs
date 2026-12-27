@@ -76,6 +76,7 @@ impl Window {
                     window.mute(place, mute);
                 }
                 ChatChoice::CopyAddress => window.networks.copy_address(place),
+                ChatChoice::Settings => window.open_chat_settings(&place),
                 ChatChoice::Close => {
                     let Place { network, chat } = place;
                     window.link.send(Request::Close { network, chat });

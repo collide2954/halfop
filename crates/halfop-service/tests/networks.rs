@@ -749,3 +749,20 @@ fn the_screen_does_not_undo_what_the_user_typed() {
     be_present(&mut world, false);
     assert_eq!(presence(&mut world), ["AWAY Away"], "the screen decides again");
 }
+
+#[test]
+fn the_settings_of_a_chat_follow_its_network_until_that_is_gone() {
+    let mut world = World::online();
+    prefer(&mut world, |preferences| {
+        preferences.chat_mut("Test", "#rust").monospace = Some(true);
+        preferences.chat_mut("Other", "#rust").monospace = Some(true);
+    });
+    let settings = NetworkSettings { name: "Chat".to_owned(), ..network() };
+    world.request(change(settings, None));
+    let chats = |world: &World| file(world).split("[[chat]]").skip(1).count();
+    assert!(file(&world).contains("[[chat]]\nnetwork = \"Chat\""), "{}", file(&world));
+    assert_eq!(chats(&world), 2);
+    world.request(Request::RemoveNetwork { network: "Chat".to_owned(), deletes_history: false });
+    assert!(!file(&world).contains("Chat"), "{}", file(&world));
+    assert_eq!(chats(&world), 1);
+}

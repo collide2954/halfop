@@ -171,3 +171,24 @@ fn a_server_without_tags_never_hears_of_it() {
     assert_eq!(sent(&mut world), NOBODY);
     world.hub.window_closed(WINDOW);
 }
+
+#[test]
+fn a_chat_can_differ_from_the_general_setting() {
+    let mut world = online("message-tags");
+    let mut preferences = Preferences::default();
+    preferences.chat_mut("Test", "#rust").send_typing = Some(true);
+    world.request(Request::ChangePreferences { preferences: preferences.clone() });
+    world.effects.clear();
+    write(&mut world, "#rust", true);
+    write(&mut world, "ben", true);
+    assert_eq!(sent(&mut world), ["@+typing=active TAGMSG #rust"]);
+
+    preferences.privacy.send_typing = true;
+    preferences.chat_mut("Test", "#rust").send_typing = Some(false);
+    world.request(Request::ChangePreferences { preferences });
+    world.wait(20);
+    world.effects.clear();
+    write(&mut world, "#rust", true);
+    write(&mut world, "ben", true);
+    assert_eq!(sent(&mut world), ["@+typing=active TAGMSG ben"]);
+}

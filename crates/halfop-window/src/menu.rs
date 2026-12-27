@@ -25,6 +25,7 @@ const ALLOW_MENTIONS: &str = "allow-mentions";
 const DETACH: &str = "detach-chat";
 const ATTACH: &str = "attach-chat";
 const COPY_ADDRESS: &str = "copy-address";
+const SETTINGS: &str = "chat-settings";
 const CLOSE: &str = "close-chat";
 
 const HOUR: i64 = 60 * 60;
@@ -83,6 +84,8 @@ pub enum ChatChoice {
     Detach,
     Attach,
     CopyAddress,
+    /// Opens the settings that this chat has for itself.
+    Settings,
     /// Leaves a channel, or closes a private chat.
     Close,
 }
@@ -184,12 +187,14 @@ impl ChatMenu {
             menu.append_section(None, &reading);
         }
         menu.append_section(None, &self.place_in_list(&target));
+        let about = gio::Menu::new();
         if self.is_channel {
-            let address = gio::Menu::new();
             // Translators: Copies a link such as ircs://irc.libera.chat/#gtk.
-            address.append_item(&entry(&gettext("_Copy Address"), COPY_ADDRESS, &target));
-            menu.append_section(None, &address);
+            about.append_item(&entry(&gettext("_Copy Address"), COPY_ADDRESS, &target));
         }
+        // Translators: Opens the settings that belong to a single chat.
+        about.append_item(&entry(&gettext("Chat _Settings…"), SETTINGS, &target));
+        menu.append_section(None, &about);
         let end = gio::Menu::new();
         // Translators: Leaves a channel.
         let close = if self.is_channel { gettext("_Leave") } else { gettext("_Close") };
@@ -312,6 +317,7 @@ pub fn connect_chats(
         (DETACH, ChatChoice::Detach),
         (ATTACH, ChatChoice::Attach),
         (COPY_ADDRESS, ChatChoice::CopyAddress),
+        (SETTINGS, ChatChoice::Settings),
         (CLOSE, ChatChoice::Close),
     ] {
         let choose = choose.clone();
@@ -511,24 +517,39 @@ mod tests {
         let whole = [
             &["_Peek", "_Mark as Read", "Pin to _Top", "_Detach"],
             &MUTE[..],
-            &["_Copy Address", "_Leave"],
+            &["_Copy Address", "Chat _Settings…", "_Leave"],
         ];
         assert_eq!(labels("#gtk", 3, true, None, list), whole.concat());
-        let person = [&["Pin to _Top"], &MUTE[..], &["_Close"]].concat();
+        let person = [&["Pin to _Top"], &MUTE[..], &["Chat _Settings…", "_Close"]].concat();
         assert_eq!(labels("beth", 0, false, None, list), person);
         let pin = Section::Pinned { place: 0 };
         assert_eq!(
             labels("#gtk", 0, false, Some(false), pin),
-            ["Un_pin", "Un_mute", "Mute _Mentions Too", "_Copy Address", "_Leave"],
+            [
+                "Un_pin",
+                "Un_mute",
+                "Mute _Mentions Too",
+                "_Copy Address",
+                "Chat _Settings…",
+                "_Leave"
+            ],
             "a pinned channel cannot disappear"
         );
         assert_eq!(
             labels("#gtk", 0, false, Some(true), Section::Detached),
-            ["Pin to _Top", "_Attach", "Un_mute", "A_llow Mentions", "_Copy Address", "_Leave"]
+            [
+                "Pin to _Top",
+                "_Attach",
+                "Un_mute",
+                "A_llow Mentions",
+                "_Copy Address",
+                "Chat _Settings…",
+                "_Leave"
+            ]
         );
         assert_eq!(
             labels("beth", 0, false, Some(true), list),
-            ["Pin to _Top", "Un_mute", "_Close"],
+            ["Pin to _Top", "Un_mute", "Chat _Settings…", "_Close"],
             "each private message is for the user"
         );
     }

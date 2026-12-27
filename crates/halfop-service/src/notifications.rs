@@ -17,7 +17,7 @@ pub const MUTE_TIME: i64 = 3600;
 
 /// Whether a new line of a chat belongs in a notification. The chat counts it already, if it is for the user.
 pub fn notifies(line: &Line, chat: &Chat, is_old: bool) -> bool {
-    let is_for_user = line.is_mention || !chat.is_channel;
+    let is_for_user = line.is_mention || !chat.is_channel || chat.notifies_always;
     line.kind.is_text() && !line.is_own && !is_old && is_for_user && chat.count() > 0
 }
 

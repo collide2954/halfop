@@ -136,6 +136,7 @@ impl Window {
         self.card.show_chat(place, model.chat(place));
         let nick = model.network(&place.network).map_or("", |network| &network.nick);
         self.card.conversation.field.set_chat(&super::field_hint(place), nick);
+        self.show_fonts();
         self.show_writers();
         self.show_lengths();
         if !self.card.is_open() {

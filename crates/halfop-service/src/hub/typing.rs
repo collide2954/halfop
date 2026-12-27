@@ -117,7 +117,8 @@ impl Hub {
 
     /// Tells the others in a chat that the user writes, if the user allows it.
     pub(super) fn set_typing(&mut self, index: usize, chat: &str, is_active: bool, now: Moment) {
-        if chat.is_empty() || !self.file.preferences().privacy.send_typing {
+        let network = &self.networks[index].settings.name;
+        if chat.is_empty() || !self.file.preferences().sends_typing(network, chat) {
             return;
         }
         // Someone new does not learn that the user reads the request.

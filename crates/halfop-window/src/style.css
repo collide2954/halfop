@@ -28,7 +28,7 @@
 /* A message that the user selected as a whole. */
 .line.selected { border-radius: 6px; background: color-mix(in srgb, currentColor var(--raised), transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
 .line link, .full-topic link { color: var(--accent-color); }
-.code-font .content, .code-font .field textview { font-family: var(--monospace-font-family); }
+.code-font .results .content, .code-chat .content, .code-chat .field textview { font-family: var(--monospace-font-family); }
 .nick { min-width: 7em; font-weight: 600; }
 .own { color: var(--accent-color); }
 .time { min-width: 3em; font-size: 0.82em; font-feature-settings: "tnum"; }

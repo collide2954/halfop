@@ -36,6 +36,10 @@ A click on a network opens its settings. Below the networks, you decide what hap
 
 On a metered connection, such as the hotspot of a phone, Halfop stays connected, because chat needs little data. It asks before it loads the channel list of a network. "Disconnect" leaves all networks instead, until the computer has another connection or you connect a network yourself. The desktop knows which connections are metered, and its network settings can change that.
 
+## Settings of one chat
+
+"Chat Settings…" in the menu of a chat opens what this chat does otherwise than the others. "Default" follows the general setting, also when you change it later. A channel can notify you of each message, and then counts all of them. With a screen reader, Halfop says the mentions in the open channel and all messages of an open private chat. You can change that for each chat, too.
+
 ## Shortcuts
 
 A click on a shortcut asks for its new keys. `Backspace` leaves the action without keys, and the arrow beside a changed shortcut brings the usual keys back. If another action has the keys already, Halfop names it and takes them from there after you confirm.
@@ -75,4 +79,10 @@ start-at-login = false
 [shortcuts]
 search = "Ctrl+J"
 mark-all-as-read = ""
+
+[[chat]]
+network = "Libera.Chat"
+name = "#rust"
+monospace = true
+notify-always = true
 ```

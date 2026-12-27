@@ -4,7 +4,9 @@ use std::io;
 use std::time::Duration;
 
 use halfop_irc::{Client, Moment, is_service, refuses_join};
-use halfop_link::{Chat, Delivery, Kind, Line, Member, Mute, Notice, Outside, Password, Section};
+use halfop_link::{
+    Chat, Delivery, Kind, Line, Member, Mute, Notice, Outside, Password, Preferences, Section,
+};
 use rusqlite::ErrorCode;
 
 use super::absence::Absence;
@@ -76,6 +78,7 @@ impl ChatState {
                 section: stored.section,
                 outside: (stored.is_channel && !is_wanted).then_some(Outside::Left),
                 request: request.clone(),
+                notifies_always: false,
             },
             last_line: 0,
             last_time,
@@ -104,6 +107,15 @@ pub struct Late {
 }
 
 /// The open chats of a network. The page of the network is always the first one.
+impl ChatState {
+    /// Takes over the settings of the chat. The result is whether something is different now.
+    pub fn follow(&mut self, preferences: &Preferences, network: &str) -> bool {
+        let own = preferences.chat(network, &self.chat.name);
+        let notifies_always = self.chat.is_channel && own.is_some_and(|own| own.notify_always);
+        std::mem::replace(&mut self.chat.notifies_always, notifies_always) != notifies_always
+    }
+}
+
 pub fn load(
     store: &Store,
     network: &str,
@@ -670,12 +682,28 @@ impl Hub {
         let stored = self.store.open_chat(&network.settings.name, &folded, name, is_channel)?;
         let mut state = ChatState::load(&self.store, stored, &network.client, self.now)?;
         state.chat.request = state.chat.request.or(request);
+        state.follow(self.file.preferences(), &network.settings.name);
         let chat = state.chat.clone();
         network.chats.push(state);
         let place = network.chats.len() - 1;
         let network = network.settings.name.clone();
         self.tell(Notice::Chat { network, chat });
         Ok(place)
+    }
+
+    /// Uses the settings that single chats have now.
+    pub(super) fn follow_chat_settings(&mut self, index: usize) {
+        let NetworkState { settings, chats, .. } = &mut self.networks[index];
+        let mut changed = Vec::new();
+        for state in chats {
+            if state.follow(self.file.preferences(), &settings.name) {
+                changed.push(state.chat.clone());
+            }
+        }
+        let network = settings.name.clone();
+        for chat in changed {
+            self.tell(Notice::Chat { network: network.clone(), chat });
+        }
     }
 
     /// Changes a chat that is open.
@@ -710,6 +738,7 @@ impl Hub {
     fn replace_chats(&mut self, index: usize, mut chats: Vec<ChatState>) {
         let network = &mut self.networks[index];
         for chat in &mut chats {
+            chat.follow(self.file.preferences(), &network.settings.name);
             if let Some(old) = network.chats.iter().find(|old| old.id == chat.id) {
                 chat.last_line = old.last_line;
             }

@@ -532,9 +532,95 @@ pub struct Preferences {
     pub connections: ConnectionSettings,
     /// The keys that the user chose for the actions in [`shortcuts::ACTIONS`]. An empty text means none.
     pub shortcuts: BTreeMap<String, String>,
+    /// The chats with settings of their own. In the settings file, each one is a table.
+    #[serde(rename = "chat", skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<ChatSettings>,
+}
+
+/// What one chat does otherwise than the others. A missing value follows the general setting, also after a change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ChatSettings {
+    pub network: String,
+    /// The channel or the person.
+    pub name: String,
+    /// See [`MessageSettings::monospace`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monospace: Option<bool>,
+    /// See [`PrivacySettings::send_typing`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_typing: Option<bool>,
+    /// Each message in the channel notifies, as in a conversation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub notify_always: bool,
+    /// What a screen reader says of the new messages while the chat is open.
+    #[serde(default, skip_serializing_if = "Reading::is_usual")]
+    pub read_aloud: Reading,
+}
+
+/// The new messages that a screen reader says by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reading {
+    /// Mentions in a channel, and all of a conversation.
+    #[default]
+    ForUser,
+    All,
+    Nothing,
+}
+
+impl Reading {
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it")]
+    fn is_usual(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl ChatSettings {
+    fn is_for(&self, network: &str, name: &str) -> bool {
+        self.network == network && self.name.eq_ignore_ascii_case(name)
+    }
+
+    /// The chat does the same as all others.
+    fn is_empty(&self) -> bool {
+        let Self { network, name, .. } = self;
+        *self == Self { network: network.clone(), name: name.clone(), ..Self::default() }
+    }
 }
 
 impl Preferences {
+    /// The own settings of a chat, if it has some.
+    pub fn chat(&self, network: &str, name: &str) -> Option<&ChatSettings> {
+        self.chats.iter().find(|chat| chat.is_for(network, name))
+    }
+
+    /// The same for a change. A chat without own settings gets empty ones, which [`Preferences::tidy`] removes again.
+    pub fn chat_mut(&mut self, network: &str, name: &str) -> &mut ChatSettings {
+        let place = self.chats.iter().position(|chat| chat.is_for(network, name));
+        let place = place.unwrap_or_else(|| {
+            let (network, name) = (network.to_owned(), name.to_owned());
+            self.chats.push(ChatSettings { network, name, ..ChatSettings::default() });
+            self.chats.len() - 1
+        });
+        &mut self.chats[place]
+    }
+
+    /// Removes the chats that do the same as all others.
+    pub fn tidy(&mut self) {
+        self.chats.retain(|chat| !chat.is_empty());
+    }
+
+    pub fn is_monospace(&self, network: &str, name: &str) -> bool {
+        let own = self.chat(network, name).and_then(|chat| chat.monospace);
+        own.unwrap_or(self.messages.monospace)
+    }
+
+    /// Whether others in this chat see that the user writes.
+    pub fn sends_typing(&self, network: &str, name: &str) -> bool {
+        let own = self.chat(network, name).and_then(|chat| chat.send_typing);
+        own.unwrap_or(self.privacy.send_typing)
+    }
+
     /// The first mistake, for which these settings cannot be used.
     pub fn mistake(&self) -> Option<PreferencesMistake> {
         let keywords = self.notifications.keywords.iter().enumerate();
@@ -833,16 +919,20 @@ pub struct Chat {
     /// The newest message of someone new. The chat waits until the user answers or accepts it.
     #[serde(default)]
     pub request: Option<Line>,
+    /// See [`ChatSettings::notify_always`].
+    #[serde(default)]
+    pub notifies_always: bool,
 }
 
 impl Chat {
-    /// The number of unread messages for the user, which stands beside the chat. In a channel, these are the mentions.
+    /// The number of unread messages for the user, which stands beside the chat. In a channel, these are the mentions,
+    /// unless each message notifies.
     pub const fn count(&self) -> u32 {
         match self.mute {
             _ if self.request.is_some() => 0,
             Some(mute) if mute.has_mentions || !self.is_channel => 0,
-            _ if self.is_channel => self.mentions,
-            _ => self.unread,
+            None if !self.is_channel || self.notifies_always => self.unread,
+            _ => self.mentions,
         }
     }
 
