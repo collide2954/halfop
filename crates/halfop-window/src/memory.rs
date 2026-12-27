@@ -38,6 +38,15 @@ impl Memory {
         Self { path, ..serde_json::from_slice(&text).unwrap_or_default() }
     }
 
+    /// Keeps what belongs to a network when it gets another name, and says whether there was something.
+    pub fn rename_network(&mut self, old: &str, new: &str) -> bool {
+        let is_folded = self.folded_networks.remove(old);
+        if is_folded {
+            self.folded_networks.insert(new.to_owned());
+        }
+        self.drafts.rename(old, new) || is_folded
+    }
+
     /// Replaces the file as a whole, so that it is never half written. The drafts in it are private.
     pub fn save(&self) -> io::Result<()> {
         fs::create_dir_all(self.path.parent().unwrap_or_else(|| Path::new("/")))?;
@@ -63,6 +72,8 @@ mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt as _;
 
+    use halfop_link::Notice;
+
     use super::*;
     use crate::model::Place;
 
@@ -83,6 +94,22 @@ mod tests {
         assert!(memory.folded_networks.iter().eq(["Libera \"Chat\"", "OFTC"]));
         fs::write(&path, "{").unwrap();
         assert!(!Memory::load(path).shows_members, "a broken file is no problem");
+    }
+
+    #[test]
+    fn a_network_with_another_name_keeps_its_drafts_and_stays_folded() {
+        let place = |network: &str| Place { network: network.to_owned(), chat: "#gtk".to_owned() };
+        let mut memory = Memory::default();
+        assert!(!memory.rename_network("Test", "Work"), "nothing to keep");
+        toggle(&mut memory.folded_networks, "Test");
+        memory.drafts.set_current(Some(&place("Test")));
+        memory.drafts.keep("a word");
+        assert!(memory.rename_network("Test", "Work"));
+        assert!(memory.folded_networks.iter().eq(["Work"]));
+        assert!(memory.drafts.is_current(&place("Work")), "the field has the same chat");
+        // The old name goes away after the new one has come.
+        memory.drafts.follow(&Notice::NetworkRemoved { network: "Test".to_owned() }, &[]);
+        assert_eq!(memory.drafts.of(&place("Work")), "a word");
     }
 
     #[test]

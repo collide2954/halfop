@@ -389,6 +389,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "process-stop-symbolic",
         "software-update-available-symbolic",
         "system-users-symbolic",
+        "view-more-symbolic",
     ]);
     for (file, code) in sources() {
         let icons: Vec<_> = code.split('"').filter(|text| text.ends_with("-symbolic")).collect();

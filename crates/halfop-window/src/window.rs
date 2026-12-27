@@ -8,23 +8,26 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use halfop_link::{Notice, Request, State};
+use halfop_link::{Network, Notice, Request, State};
 
 use crate::color;
 use crate::conversation::{Conversation, Handlers};
 use crate::drafts;
+use crate::form::{self, Form};
 use crate::header::Header;
 use crate::jump::{self, Jump};
 use crate::link::{self, Event, Link};
 use crate::lists::{self, Settle};
 use crate::login;
 use crate::memory::{self, Memory};
+use crate::menu::{self, Choice, NetworkMenu};
 use crate::model::{Background, Change, Model, OpenChat, Place};
+use crate::networks::Networks;
 use crate::rows::{Clock, Row, rows};
 use crate::sending::{self, Plan};
-use crate::setup::{self, Setup};
+use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
-use crate::status::{StatusBanner, StatusPage};
+use crate::status::{Action, Problem, StatusBanner, StatusPage};
 
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
@@ -32,6 +35,8 @@ const START_PAUSE: Duration = Duration::from_secs(1);
 const RESTART_LIMIT: Duration = Duration::from_secs(8);
 /// The time between two copies of a draft on the disk, while the user writes it.
 const DRAFT_PAUSE: Duration = Duration::from_secs(1);
+/// How long the window offers a new connection after a change, in seconds.
+const RECONNECT_TIME: u32 = 15;
 /// The number of chats that a jump offers in the order of their use.
 const MOST_CHATS: usize = 20;
 
@@ -51,9 +56,9 @@ pub struct Window {
     header: Header,
     conversation: Rc<Conversation>,
     members: lists::Members,
+    /// The form for the first network.
     setup: Setup,
-    /// The form for a further network, while it is open.
-    dialog: RefCell<Option<(adw::Dialog, Setup)>>,
+    networks: Networks,
     background: Cell<Background>,
     /// When the user replaced the background part. It is away for a moment.
     restart: Cell<Option<Instant>>,
@@ -97,19 +102,19 @@ impl Window {
         let conversation = Self::conversation(&layout, weak);
         let members = Self::members(weak);
         let sender = link.clone();
-        let setup = Setup::new(move |request| sender.send(request));
+        let setup = Setup::new(Vec::new(), move |request| sender.send(request));
         setup.explain();
 
         let press = |weak: &Weak<Self>| {
             let weak = weak.clone();
-            move || {
+            move |action| {
                 if let Some(window) = weak.upgrade() {
-                    window.press_status();
+                    window.solve(action);
                 }
             }
         };
         let (status, blank) = (StatusBanner::new(press(weak)), StatusPage::new(press(weak)));
-        blank.show(None, &gettext("Starting…"), None);
+        blank.show(&Problem::new(gettext("Starting…"), None));
         let side = adw::OverlaySplitView::builder()
             .sidebar_position(gtk::PackType::End)
             .min_sidebar_width(150.0)
@@ -121,10 +126,10 @@ impl Window {
         let header = Header::new();
         let memory = Memory::of_user();
         header.people.set_active(memory.shows_members);
-        let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.0.upcast_ref()], &side);
-        let list_view = toolbar_view(&[menu_bar().upcast_ref()], &scrolled(&sidebar.list));
+        let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.banner.upcast_ref()], &side);
+        let list_view = toolbar_view(&[menu_bar().upcast_ref()], &sidebar.view);
         let split = list_and_chat(&list_view, &chat_view);
-        let pages = page_stack(&blank.page, &setup.form.page, &split);
+        let pages = page_stack(&blank.page, &setup.form, &split);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&pages));
         let frame = adw::ApplicationWindow::builder()
@@ -135,6 +140,12 @@ impl Window {
             .content(&toasts)
             .build();
         add_breakpoints(&frame, &split, &side, &header.people, &layout);
+        let change = weak.clone();
+        let networks = Networks::new(&frame, move |request| {
+            if let Some(window) = change.upgrade() {
+                window.change(request);
+            }
+        });
 
         Self {
             frame,
@@ -152,7 +163,7 @@ impl Window {
             conversation,
             members,
             setup,
-            dialog: RefCell::default(),
+            networks,
             background: Cell::default(),
             restart: Cell::default(),
             last: RefCell::default(),
@@ -164,7 +175,8 @@ impl Window {
     }
 
     fn sidebar(weak: &Weak<Self>) -> Sidebar {
-        let (selected, entered, folded) = (weak.clone(), weak.clone(), weak.clone());
+        let (selected, entered) = (weak.clone(), weak.clone());
+        let (folded, asked) = (weak.clone(), weak.clone());
         Sidebar::new(
             move |place| {
                 if let Some(window) = selected.upgrade() {
@@ -181,6 +193,11 @@ impl Window {
                     window.fold(|memory| &mut memory.folded_networks, network);
                     window.show_chats();
                 }
+            },
+            move |place| {
+                let window = asked.upgrade().filter(|_| place.chat.is_empty())?;
+                let model = window.model.borrow();
+                model.network(&place.network).map(|network| NetworkMenu::of(network).model())
             },
         )
     }
@@ -239,7 +256,7 @@ impl Window {
         });
         // The form shows more fields for some choices, and the window grows with it.
         let weak = Rc::downgrade(self);
-        self.setup.connect_resized(move || {
+        self.setup.form.connect_resized(&move || {
             if let Some(window) = weak.upgrade()
                 && window.page.get() == Some(Page::Setup)
             {
@@ -282,6 +299,12 @@ impl Window {
             }
         });
 
+        let weak = Rc::downgrade(self);
+        menu::connect(&self.frame, move |network, choice| {
+            if let Some(window) = weak.upgrade() {
+                window.networks.choose(network, choice);
+            }
+        });
         let action = |name: &str, run: fn(&Rc<Self>)| {
             let weak = Rc::downgrade(self);
             let action = gio::ActionEntry::builder(name)
@@ -321,6 +344,7 @@ impl Window {
             window.clock.borrow_mut().has_24_hours = has_24_hours;
             window.conversation.set_twelve_hours(!has_24_hours);
             window.show_lines();
+            window.show_status();
         };
         read(&settings);
         // The settings live as long as their handler, which holds them.
@@ -354,7 +378,7 @@ impl Window {
             Page::Blank => {
                 self.pages.set_visible_child_name("blank");
                 // The page can scroll, so it does not ask for the height that shows its button.
-                self.frame.set_default_size(setup::WIDTH, 420);
+                self.frame.set_default_size(form::WIDTH, 420);
             }
             Page::Setup => {
                 self.pages.set_visible_child_name("setup");
@@ -373,8 +397,7 @@ impl Window {
 
     /// Gives the window the height of the form.
     fn fit_form(&self) {
-        let height = self.pages.measure(gtk::Orientation::Vertical, setup::WIDTH).1;
-        self.frame.set_default_size(setup::WIDTH, height + self.setup.form.missing_height());
+        self.frame.set_default_size(form::WIDTH, self.setup.form.height());
     }
 
     fn handle(self: &Rc<Self>, event: Event) {
@@ -386,9 +409,11 @@ impl Window {
                 match change {
                     Some(Change::Background(background)) => self.meet(background),
                     Some(Change::Networks) => {
+                        self.release_forms();
                         self.open_again();
                         self.show_sidebar();
                     }
+                    Some(Change::Network { name, old }) => self.show_network(&name, old.as_deref()),
                     Some(Change::Sidebar) => self.show_sidebar(),
                     Some(Change::FirstLines) => {
                         self.show_waiting();
@@ -414,7 +439,10 @@ impl Window {
                     Some(Change::Report { title, text }) => {
                         self.show_problem(&format!("{title}. {text}"));
                     }
-                    Some(Change::Settings { .. } | Change::SettingsFile(_)) | None => {}
+                    Some(Change::Settings { settings, messages }) => {
+                        self.networks.answer(settings, messages, &self.model.borrow().networks);
+                    }
+                    Some(Change::SettingsFile(_)) | None => {}
                 }
             }
             Event::Lost(reason) => {
@@ -422,11 +450,7 @@ impl Window {
                     return;
                 }
                 let text = gettext("Halfop does not run in the background: {reason}");
-                self.explain(
-                    Some("dialog-warning-symbolic"),
-                    &text.replace("{reason}", &reason),
-                    None,
-                );
+                self.explain(&Problem::warning(text.replace("{reason}", &reason), None));
             }
         }
     }
@@ -450,35 +474,34 @@ impl Window {
     }
 
     /// Shows a problem above the chat, or in a page of its own while there are no chats.
-    fn explain(&self, icon: Option<&str>, text: &str, action: Option<&str>) {
+    fn explain(&self, problem: &Problem) {
         if self.model.borrow().networks.is_empty() {
-            self.blank.show(icon, text, action);
+            self.blank.show(problem);
             self.show_page(Page::Blank);
         } else {
-            self.status.show(text, action);
+            self.status.show(problem);
         }
     }
 
     fn show_problem(&self, text: &str) {
-        let dialog = self.dialog.borrow();
-        let forms = dialog.iter().map(|(_, setup)| setup).chain([&self.setup]);
-        for setup in forms {
-            if setup.sent().is_some() {
-                setup.show_problem(text);
-                return;
-            }
+        if self.networks.show_problem(text) {
+            return;
+        }
+        if self.setup.is_waiting() {
+            self.setup.release(Some(text));
+            return;
         }
         self.notices().add_toast(adw::Toast::builder().title(text).use_markup(false).build());
     }
 
-    /// The place for a notice. A narrow window hides the conversation behind the list.
+    /// The place for a notice. A narrow window hides the conversation behind the list, and a form hides it too.
     fn notices(&self) -> &adw::ToastOverlay {
-        let is_hidden = self.split.is_collapsed() && !self.split.shows_content();
+        let is_hidden = self.page.get() != Some(Page::Chats)
+            || self.split.is_collapsed() && !self.split.shows_content();
         if is_hidden { &self.toasts } else { &self.conversation.notices }
     }
 
     fn show_sidebar(self: &Rc<Self>) {
-        self.finish_setup();
         let has_networks = !self.model.borrow().networks.is_empty();
         self.show_page(if has_networks { Page::Chats } else { Page::Setup });
         if has_networks && self.model.borrow().open.is_none() {
@@ -511,18 +534,49 @@ impl Window {
         self.start_chat(place);
     }
 
-    /// Closes the form once the background part has its network.
-    fn finish_setup(&self) {
-        let is_there = |setup: &Setup| {
-            setup.sent().is_some_and(|name| self.model.borrow().network(&name).is_some())
-        };
-        if is_there(&self.setup) {
+    /// Passes on what the user wants for a network.
+    fn change(&self, request: Request) {
+        if let Request::ChangeNetwork { network, settings, .. } = &request {
+            self.model.borrow_mut().expect_name(network, &settings.name);
+        }
+        self.link.send(request);
+    }
+
+    /// Shows a network that is new or has changed, and closes the form that has sent it.
+    fn show_network(self: &Rc<Self>, name: &str, old: Option<&str>) {
+        if let Some(old) = old {
+            for place in self.last.borrow_mut().iter_mut().filter(|place| place.network == old) {
+                name.clone_into(&mut place.network);
+            }
+            self.change_memory(|memory| memory.rename_network(old, name));
+        }
+        if self.setup.waits_for(name) {
             self.setup.reset();
         }
-        let dialog = self.dialog.borrow_mut().take_if(|(_, setup)| is_there(setup));
-        if let Some((dialog, _)) = dialog {
-            dialog.close();
+        let needs_connection = self.networks.finish(name);
+        self.show_sidebar();
+        let is_online = |network: &Network| network.state == State::Online;
+        if needs_connection && self.model.borrow().network(name).is_some_and(is_online) {
+            let toast = adw::Toast::builder()
+                .title(gettext("The change needs a new connection"))
+                .button_label(gettext("_Reconnect"))
+                .action_name("win.connect-network")
+                .action_target(&name.to_variant())
+                .timeout(RECONNECT_TIME)
+                .build();
+            self.notices().add_toast(toast);
         }
+    }
+
+    /// A new background part has not seen the forms that the user sent to the old one.
+    fn release_forms(&self) {
+        let is_there = |network: &Network| self.setup.waits_for(&network.name);
+        if self.model.borrow().networks.iter().any(is_there) {
+            self.setup.reset();
+        } else if self.setup.is_waiting() {
+            self.setup.release(None);
+        }
+        self.networks.release();
     }
 
     /// Opens the first channel, or the page of the network while no channel is there.
@@ -699,81 +753,68 @@ impl Window {
         } else {
             gettext("Message {chat}").replace("{chat}", name)
         };
-        let nick = model.network(&place.network).map_or("", |network| &network.nick);
+        let network = model.network(&place.network);
+        let nick = network.map_or("", |network| &network.nick);
         self.conversation.field.set_chat(&hint, nick);
+        self.header.show_menu(network.filter(|_| place.chat.is_empty()).map(NetworkMenu::of));
     }
 
     fn show_status(&self) {
-        let (old, restart) = (
-            gettext("Halfop was updated, but its old version still runs"),
-            Some(gettext("Restart")),
-        );
+        match self.problem() {
+            Some(problem) => self.explain(&problem),
+            None => self.status.hide(),
+        }
+    }
+
+    /// The most urgent problem of Halfop and of the open network.
+    fn problem(&self) -> Option<Problem> {
+        let old = Problem {
+            text: gettext("Halfop was updated, but its old version still runs"),
+            icon: Some("software-update-available-symbolic"),
+            action: Some(Action::Restart),
+        };
         if self.background.get() == Background::Foreign {
-            if self.restart.get().is_some() {
+            return Some(if self.restart.get().is_some() {
                 // The program on the disk is the wrong one too, so another restart changes nothing.
                 let text = gettext("The parts of Halfop do not fit together. Install it again.");
-                self.explain(Some("dialog-warning-symbolic"), &text, None);
+                Problem::warning(text, None)
             } else {
-                let icon = Some("software-update-available-symbolic");
-                self.explain(icon, &old, restart.as_deref());
-            }
-            return;
+                old
+            });
         }
         let model = self.model.borrow();
-        let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
-        let Some(network) = network else {
-            self.status.hide();
-            return;
-        };
-        let connect = gettext("Connect");
-        let (text, button) = match &network.state {
-            // A lost connection is more urgent than an update.
-            State::Online if self.background.get() == Background::Old => (old, restart),
-            State::Online => (String::new(), None),
-            State::Offline => (gettext("Not connected"), Some(connect)),
-            State::Connecting => (gettext("Connecting…"), None),
-            State::Waiting { reason, .. } => {
-                let text = gettext("{reason}. Halfop tries again soon.");
-                (text.replace("{reason}", reason), Some(connect))
-            }
-            State::Refused { reason, .. } => {
-                let text = gettext("The server refused the login: {reason}");
-                // Another attempt with the same password would fail again.
-                (text.replace("{reason}", reason), Some(gettext("Log In…")))
-            }
-        };
-        if text.is_empty() {
-            self.status.hide();
-        } else {
-            self.status.show(&text, button.as_deref());
-        }
+        let network = model.open.as_ref().and_then(|open| model.network(&open.place.network))?;
+        // A lost connection is more urgent than an update.
+        Problem::of(network, &self.clock.borrow())
+            .or_else(|| (self.background.get() == Background::Old).then_some(old))
     }
 
     fn restart_background(&self) {
         self.restart.set(Some(Instant::now()));
-        self.explain(None, &gettext("Starting…"), None);
+        self.explain(&Problem::new(gettext("Starting…"), None));
         link::restart();
     }
 
-    fn press_status(&self) {
-        if self.background.get() == Background::Foreign {
+    /// Does what the user chose for the current problem.
+    fn solve(&self, action: Action) {
+        if action == Action::Restart {
             self.restart_background();
             return;
         }
         let model = self.model.borrow();
         let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
-        let Some(network) = network else { return };
-        if network.state == State::Online {
-            self.restart_background();
-            return;
-        }
-        if matches!(network.state, State::Refused { .. }) {
-            let link = self.link.clone();
-            let account = network.account.as_ref().unwrap_or(&network.nick);
-            let dialog = login::dialog(&network.name, account, move |request| link.send(request));
-            dialog.present(Some(&self.frame));
-        } else {
-            self.link.send(Request::Connect { network: network.name.clone() });
+        let Some(network) = network.cloned() else { return };
+        drop(model);
+        match action {
+            Action::Connect => self.networks.choose(&network.name, Choice::Connect),
+            Action::EditNick => self.networks.choose(&network.name, Choice::EditNick),
+            Action::LogIn => {
+                let link = self.link.clone();
+                let account = network.account.as_ref().unwrap_or(&network.nick);
+                let send = move |request| link.send(request);
+                login::dialog(&network.name, account, send).present(Some(&self.frame));
+            }
+            Action::Restart => {}
         }
     }
 
@@ -924,27 +965,10 @@ impl Window {
     }
 
     fn add_network(self: &Rc<Self>) {
-        if self.dialog.borrow().is_some() || self.model.borrow().networks.is_empty() {
-            return;
+        let model = self.model.borrow();
+        if !model.networks.is_empty() {
+            self.networks.add(&model.networks);
         }
-        let link = self.link.clone();
-        let setup = Setup::new(move |request| link.send(request));
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(&setup.form.page));
-        let dialog = adw::Dialog::builder()
-            .title(gettext("Add a Network"))
-            .content_width(setup::WIDTH)
-            .child(&view)
-            .build();
-        let weak = Rc::downgrade(self);
-        dialog.connect_closed(move |_| {
-            if let Some(window) = weak.upgrade() {
-                window.dialog.take();
-            }
-        });
-        dialog.present(Some(&self.frame));
-        self.dialog.replace(Some((dialog, setup)));
     }
 
     /// Ends the background part too.
@@ -990,15 +1014,15 @@ fn list_and_chat(list: &adw::ToolbarView, chat: &adw::ToolbarView) -> adw::Navig
 /// The pages of the window, which are one text, the form for the first network, and the chats.
 fn page_stack(
     blank: &adw::StatusPage,
-    setup: &adw::PreferencesPage,
+    setup: &Form,
     chats: &adw::NavigationSplitView,
 ) -> gtk::Stack {
     let pages = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
     let blank = toolbar_view(&[adw::HeaderBar::new().upcast_ref()], blank);
     pages.add_named(&blank, Some("blank"));
     let title = adw::WindowTitle::new(&gettext("Add a Network"), "");
-    let bar = adw::HeaderBar::builder().title_widget(&title).build();
-    pages.add_named(&toolbar_view(&[bar.upcast_ref()], setup), Some("setup"));
+    setup.bar.set_title_widget(Some(&title));
+    pages.add_named(&setup.view, Some("setup"));
     pages.add_named(chats, Some("chats"));
     pages
 }

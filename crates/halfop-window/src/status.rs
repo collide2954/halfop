@@ -1,33 +1,127 @@
 //! Shows a problem with one action. It is a banner above a chat, or a page while there is no chat.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use adw::prelude::*;
+use gettextrs::gettext;
+use halfop_link::{Cause, Network, State};
+
+use crate::rows::Clock;
+
+/// Something that the user has to know, and what they can do about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub text: String,
+    pub icon: Option<&'static str>,
+    pub action: Option<Action>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Replaces the background part.
+    Restart,
+    Connect,
+    LogIn,
+    EditNick,
+}
+
+impl Action {
+    fn label(self) -> String {
+        match self {
+            Self::Restart => gettext("Restart"),
+            Self::Connect => gettext("Connect"),
+            Self::LogIn => gettext("Log In…"),
+            Self::EditNick => gettext("Edit…"),
+        }
+    }
+}
+
+impl Problem {
+    pub const fn new(text: String, action: Option<Action>) -> Self {
+        Self { text, icon: None, action }
+    }
+
+    pub const fn warning(text: String, action: Option<Action>) -> Self {
+        Self { text, icon: Some("dialog-warning-symbolic"), action }
+    }
+
+    /// Why a network is not online.
+    pub fn of(network: &Network, clock: &Clock) -> Option<Self> {
+        let because = |text: String, reason: &str| text.replace("{reason}", reason);
+        let (text, action) = match &network.state {
+            State::Online => return None,
+            State::Offline => {
+                let text = network.offline_until.map_or_else(
+                    || gettext("Not connected"),
+                    |until| {
+                        let time = clock.minute(until * 1000);
+                        gettext("Not connected until {time}").replace("{time}", &time)
+                    },
+                );
+                (text, Some(Action::Connect))
+            }
+            State::Connecting => (gettext("Connecting…"), None),
+            State::Waiting { reason, .. } => {
+                let text = gettext("{reason}. Halfop tries again soon.");
+                (because(text, reason), Some(Action::Connect))
+            }
+            State::Refused { reason, cause } => {
+                let (text, action) = match cause {
+                    // Another attempt with the same password would fail again.
+                    Cause::Login => {
+                        (gettext("The server refused the login: {reason}"), Action::LogIn)
+                    }
+                    // The reason is a whole sentence.
+                    Cause::Nick => ("{reason}".to_owned(), Action::EditNick),
+                    Cause::Ban => {
+                        (gettext("The network does not let you in: {reason}"), Action::Connect)
+                    }
+                };
+                (because(text, reason), Some(action))
+            }
+        };
+        Some(Self::new(text, action))
+    }
+}
 
 /// The banner above a chat.
 #[derive(Clone, Debug)]
-pub struct StatusBanner(pub adw::Banner);
+pub struct StatusBanner {
+    pub banner: adw::Banner,
+    action: Rc<Cell<Option<Action>>>,
+}
 
 impl StatusBanner {
     /// `press` runs when the user chooses the action.
-    pub fn new(press: impl Fn() + 'static) -> Self {
+    pub fn new(press: impl Fn(Action) + 'static) -> Self {
         // The text can be from a server.
         let banner = adw::Banner::builder().use_markup(false).build();
-        banner.connect_button_clicked(move |_| press());
-        Self(banner)
+        let action = Rc::new(Cell::new(None));
+        let current = Rc::clone(&action);
+        banner.connect_button_clicked(move |_| {
+            if let Some(action) = current.get() {
+                press(action);
+            }
+        });
+        Self { banner, action }
     }
 
-    pub fn show(&self, text: &str, action: Option<&str>) {
-        if !self.0.is_revealed() || self.0.title() != text {
-            self.0
+    pub fn show(&self, problem: &Problem) {
+        let Problem { text, action, .. } = problem;
+        if !self.banner.is_revealed() || self.banner.title() != *text {
+            self.banner
                 .upcast_ref::<gtk::Widget>()
                 .announce(text, gtk::AccessibleAnnouncementPriority::Medium);
         }
-        self.0.set_title(text);
-        self.0.set_button_label(action);
-        self.0.set_revealed(true);
+        self.action.set(*action);
+        self.banner.set_title(text);
+        self.banner.set_button_label(action.map(Action::label).as_deref());
+        self.banner.set_revealed(true);
     }
 
     pub fn hide(&self) {
-        self.0.set_revealed(false);
+        self.banner.set_revealed(false);
     }
 }
 
@@ -36,25 +130,83 @@ impl StatusBanner {
 pub struct StatusPage {
     pub page: adw::StatusPage,
     button: gtk::Button,
+    action: Rc<Cell<Option<Action>>>,
 }
 
 impl StatusPage {
     /// `press` runs when the user chooses the action.
-    pub fn new(press: impl Fn() + 'static) -> Self {
+    pub fn new(press: impl Fn(Action) + 'static) -> Self {
         let button = gtk::Button::builder()
             .halign(gtk::Align::Center)
             .css_classes(["pill", "suggested-action"])
             .build();
-        button.connect_clicked(move |_| press());
+        let action = Rc::new(Cell::new(None));
+        let current = Rc::clone(&action);
+        button.connect_clicked(move |_| {
+            if let Some(action) = current.get() {
+                press(action);
+            }
+        });
         let page = adw::StatusPage::builder().css_classes(["compact"]).child(&button).build();
-        Self { page, button }
+        Self { page, button, action }
     }
 
-    pub fn show(&self, icon: Option<&str>, text: &str, action: Option<&str>) {
+    pub fn show(&self, problem: &Problem) {
+        let Problem { text, icon, action } = problem;
         self.button.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
-        self.page.set_icon_name(icon);
+        self.page.set_icon_name(*icon);
         self.page.set_title(text);
-        self.button.set_label(action.unwrap_or_default());
+        self.action.set(*action);
+        self.button.set_label(&action.map_or_default(Action::label));
         self.button.set_visible(action.is_some());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gtk::glib;
+
+    use super::*;
+
+    fn problem(state: State, offline_until: Option<i64>, has_24_hours: bool) -> Option<Problem> {
+        let network = Network {
+            name: "Test".to_owned(),
+            nick: "ada".to_owned(),
+            account: None,
+            state,
+            offline_until,
+            chats: Vec::new(),
+        };
+        Problem::of(&network, &Clock { zone: glib::TimeZone::utc(), has_24_hours })
+    }
+
+    #[test]
+    fn each_refusal_has_its_own_action() {
+        for (cause, action, text) in [
+            (Cause::Login, Action::LogIn, "The server refused the login: No"),
+            (Cause::Nick, Action::EditNick, "No"),
+            (Cause::Ban, Action::Connect, "The network does not let you in: No"),
+        ] {
+            let refused = State::Refused { reason: "No".to_owned(), cause };
+            assert_eq!(
+                problem(refused, None, true),
+                Some(Problem::new(text.to_owned(), Some(action)))
+            );
+        }
+        assert_eq!(problem(State::Online, None, true), None);
+    }
+
+    #[test]
+    fn a_pause_says_when_it_ends_in_the_clock_of_the_user() {
+        let morning = 1_798_524_000;
+        let connect = Some(Action::Connect);
+        for (until, has_24_hours, text) in [
+            (None, true, "Not connected"),
+            (Some(morning), true, "Not connected until 06:00"),
+            (Some(morning), false, "Not connected until 6:00 AM"),
+        ] {
+            let expected = Problem::new(text.to_owned(), connect);
+            assert_eq!(problem(State::Offline, until, has_24_hours), Some(expected));
+        }
     }
 }

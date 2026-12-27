@@ -12,12 +12,13 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use halfop_link::{
-    Cause, Chat, Delivery, Kind, Line, Member, Network, Notice, Request, State, VERSION, decode,
-    encode,
+    Cause, Chat, Delivery, Kind, Line, Member, Network, NetworkSettings, Notice, Password, Request,
+    State, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -39,13 +40,14 @@ struct Look {
 const LIGHT: Look =
     Look { name: "light", size: (1000, 680), is_dark: false, has_high_contrast: false };
 const DARK: Look = Look { name: "dark", is_dark: true, ..LIGHT };
+const PHONE: Look = Look { name: "phone", size: (360, 680), ..DARK };
 const LOOKS: [Look; 6] = [
     LIGHT,
     DARK,
     Look { name: "light-contrast", has_high_contrast: true, ..LIGHT },
     Look { name: "dark-contrast", has_high_contrast: true, ..DARK },
     Look { name: "tiled", size: (700, 680), ..LIGHT },
-    Look { name: "phone", size: (360, 680), ..DARK },
+    PHONE,
 ];
 
 fn chat(name: &str, topic: &str, unread: u32, mentions: u32) -> Chat {
@@ -86,6 +88,22 @@ fn networks(state: State) -> Vec<Network> {
             chats: vec![chat("", "", 0, 0), chat("#debian", "", 3, 0)],
         },
     ]
+}
+
+/// The settings of the first network.
+fn settings() -> NetworkSettings {
+    NetworkSettings {
+        name: "Libera.Chat".to_owned(),
+        host: "irc.libera.chat".to_owned(),
+        port: 6697,
+        tls: true,
+        nick: "ada".to_owned(),
+        second_nick: None,
+        real_name: None,
+        account: Some("ada".to_owned()),
+        channels: ["#fedora", "#gtk", "#rust"].map(str::to_owned).to_vec(),
+        connect: true,
+    }
 }
 
 fn lines() -> Vec<Line> {
@@ -252,12 +270,16 @@ struct Scene {
     has_own_size: bool,
     /// What the user does, as arguments for `xdotool`.
     steps: &'static [&'static [&'static str]],
+    /// What the window asks for because of these steps.
+    asks: Vec<Request>,
+    /// The background part refuses the networks of a form with this text.
+    problem: Option<&'static str>,
 }
 
 /// The form suggests the name of the user, which is different on each computer. The keys go from the network to the
 /// nick, and then to the channel.
 const TYPE_NICK: [&[&str]; 3] = [&["key", "Tab", "ctrl+a"], &["type", "ada"], &["key", "Tab"]];
-const FILL_FORM: [&[&str]; 10] = [
+const SEND_FORM: [&[&str]; 11] = [
     &["key", "space"],
     &["key", "End"],
     &["key", "Return"],
@@ -268,7 +290,11 @@ const FILL_FORM: [&[&str]; 10] = [
     &["key", "Tab", "Tab", "space"],
     &["key", "Tab", "Tab"],
     &["type", "secret"],
+    &["key", "Return"],
 ];
+const FILL_FORM: &[&[&str]] = SEND_FORM.first_chunk::<10>().unwrap();
+/// A click on the button above the list.
+const ADD_NETWORK: [&[&str]; 2] = [&["mousemove", "20", "23", "click", "1"], &AWAY];
 
 /// A click on the first channel in a narrow window.
 const OPEN_CHAT: [&[&str]; 1] =
@@ -277,8 +303,6 @@ const OPEN_CHAT: [&[&str]; 1] =
 /// Turns the wheel of the mouse until the last message is visible.
 const TO_END: [&str; 7] = ["mousemove", "350", "400", "click", "--repeat", "20", "5"];
 
-/// The mouse pointer far away from everything that it could change.
-const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
 /// Four lines in the message field, the third of which looks like a command, and then Enter.
 const LONG_TEXT: [&[&str]; 8] = [
     &["type", "One thing at a time:"],
@@ -291,7 +315,25 @@ const LONG_TEXT: [&[&str]; 8] = [
     &["key", "Return"],
 ];
 
-const NARROW: &[Look] = LOOKS.last_chunk::<1>().unwrap();
+/// A right click on the first network.
+const OPEN_MENU: &[&[&str]] =
+    &[&["mousemove", "60", "75", "click", "3", "mousemove", "1200", "800"]];
+const OPEN_EDIT: &[&[&str]] = &[OPEN_MENU[0], &["key", "e"]];
+const OPEN_REMOVE: &[&[&str]] = &[OPEN_MENU[0], &["key", "r"]];
+/// From the field to the first network, and through its menu to the last pause.
+const PAUSE_WITH_KEYS: [&[&str]; 7] = [
+    &["key", "Tab", "Tab", "Tab"],
+    &["key", "Up"],
+    &["key", "Menu"],
+    &["key", "Down"],
+    &["key", "Return"],
+    &["key", "Down", "Down", "Down"],
+    &["key", "Return"],
+];
+
+/// The mouse pointer far away from everything that it could change.
+const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
+const NARROW: &[Look] = &[PHONE];
 const BOTH: &[Look] = LOOKS.first_chunk::<2>().unwrap();
 const ONE: &[Look] = LOOKS.first_chunk::<1>().unwrap();
 
@@ -307,8 +349,13 @@ fn scenes() -> Vec<Scene> {
         has_24_hours: true,
         has_own_size: false,
         steps: &[],
+        asks: Vec::new(),
+        problem: None,
     };
     let mut scenes = chat_scenes(&full);
+    scenes.extend(form_scenes(&full));
+    scenes.extend(network_scenes(&full));
+    scenes.extend(edit_scenes(&full));
     scenes.extend(problem_scenes(&full));
     scenes.push(full);
     scenes
@@ -316,20 +363,9 @@ fn scenes() -> Vec<Scene> {
 
 /// What the user can open, hide and choose while all is well.
 fn chat_scenes(full: &Scene) -> Vec<Scene> {
-    let form = Scene {
-        name: "form",
-        networks: Vec::new(),
-        looks: BOTH,
-        has_own_size: true,
-        steps: &TYPE_NICK,
-        ..full.clone()
-    };
     // The chat is already selected, and a click still opens its page.
     let narrow = Scene { name: "narrow-chat", looks: NARROW, steps: &OPEN_CHAT, ..full.clone() };
     vec![
-        Scene { name: "form-narrow", looks: NARROW, has_own_size: false, ..form.clone() },
-        Scene { name: "form-full", steps: &FILL_FORM, ..form.clone() },
-        form,
         // A click opens the names of the people who came and left.
         Scene {
             name: "names",
@@ -346,7 +382,7 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "narrow-members",
             looks: NARROW,
-            steps: &[OPEN_CHAT[0], &["key", "F9"]],
+            steps: const { &[OPEN_CHAT[0], &["key", "F9"]] },
             ..full.clone()
         },
         Scene { name: "members", looks: BOTH, steps: &[&["key", "F9"], &AWAY], ..full.clone() },
@@ -405,11 +441,170 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// The forms for the networks.
+fn form_scenes(full: &Scene) -> Vec<Scene> {
+    let form = Scene {
+        name: "form",
+        networks: Vec::new(),
+        looks: BOTH,
+        has_own_size: true,
+        steps: &TYPE_NICK,
+        ..full.clone()
+    };
+    let name = "irc.example.org".to_owned();
+    let example = NetworkSettings { host: name.clone(), name, channels: Vec::new(), ..settings() };
+    let password = Some(Password("secret".to_owned()));
+    vec![
+        Scene { name: "form-narrow", looks: NARROW, has_own_size: false, ..form.clone() },
+        Scene { name: "form-full", steps: FILL_FORM, ..form.clone() },
+        Scene {
+            name: "form-refused",
+            steps: &SEND_FORM,
+            asks: vec![Request::AddNetwork { settings: example, password }],
+            problem: Some("The settings were not saved: No space left on device"),
+            looks: ONE,
+            ..form.clone()
+        },
+        // Enter does nothing while something is wrong.
+        Scene {
+            name: "form-wrong",
+            steps: &[&["key", "Tab"], &["type", "Jos"], &["key", "eacute"], &["key", "Return"]],
+            ..form.clone()
+        },
+        form,
+        // Both networks of the list are there already, so the form asks for another server.
+        Scene { name: "add", looks: BOTH, steps: &ADD_NETWORK, ..full.clone() },
+        Scene {
+            name: "add-twice",
+            looks: BOTH,
+            steps: &[ADD_NETWORK[0], &["key", "space"], &["key", "Home"], &["key", "Return"]],
+            ..full.clone()
+        },
+    ]
+}
+
+/// The menu of a network, and the question before a removal.
+fn network_scenes(full: &Scene) -> Vec<Scene> {
+    let network = || "Libera.Chat".to_owned();
+    let asks_settings = || Request::Settings { network: network() };
+    let menu = Scene { name: "network-menu", looks: BOTH, steps: OPEN_MENU, ..full.clone() };
+    let remove =
+        Scene { name: "remove", steps: OPEN_REMOVE, asks: vec![asks_settings()], ..menu.clone() };
+    let removal = Request::RemoveNetwork { network: network(), deletes_history: true };
+    vec![
+        // The page of a network has the same menu, and the keyboard alone reaches both.
+        Scene { name: "network-page", steps: &PAUSE_WITH_KEYS[..2], ..menu.clone() },
+        Scene { name: "network-pause", looks: ONE, steps: &PAUSE_WITH_KEYS[..6], ..menu.clone() },
+        Scene {
+            name: "network-paused",
+            looks: ONE,
+            steps: &PAUSE_WITH_KEYS,
+            asks: vec![Request::Disconnect { network: network(), until: None }],
+            ..menu.clone()
+        },
+        Scene { name: "remove-narrow", looks: NARROW, ..remove.clone() },
+        Scene {
+            name: "removed",
+            looks: ONE,
+            steps: const {
+                &[OPEN_REMOVE[0], OPEN_REMOVE[1], &["key", "alt+d"], &["key", "alt+r"], &AWAY]
+            },
+            asks: vec![asks_settings(), removal],
+            ..remove.clone()
+        },
+        remove,
+        menu,
+    ]
+}
+
+/// The form with the settings of a network.
+fn edit_scenes(full: &Scene) -> Vec<Scene> {
+    let network = || "Libera.Chat".to_owned();
+    let asks = |settings: Option<NetworkSettings>| {
+        let change = |settings| {
+            let network = network();
+            Request::ChangeNetwork { network, settings, password: None }
+        };
+        let first = Request::Settings { network: network() };
+        [first].into_iter().chain(settings.map(change)).collect()
+    };
+    let edit =
+        Scene { name: "edit", looks: BOTH, steps: OPEN_EDIT, asks: asks(None), ..full.clone() };
+    vec![
+        Scene { name: "edit-narrow", looks: NARROW, ..edit.clone() },
+        Scene {
+            name: "edit-wrong",
+            steps: const {
+                &[
+                    OPEN_EDIT[0],
+                    OPEN_EDIT[1],
+                    &["key", "ctrl+a"],
+                    &["type", "OFTC"],
+                    &["key", "Tab", "Tab", "Tab", "ctrl+a"],
+                    &["type", "9ada"],
+                    &["key", "Return"],
+                ]
+            },
+            ..edit.clone()
+        },
+        // The network is online, so another server waits for a new connection.
+        Scene {
+            name: "edit-server",
+            steps: const {
+                &[
+                    OPEN_EDIT[0],
+                    OPEN_EDIT[1],
+                    &["key", "Tab", "ctrl+a"],
+                    &["type", "irc.eu.libera.chat"],
+                    &["key", "Return"],
+                    &AWAY,
+                ]
+            },
+            asks: asks(Some(NetworkSettings {
+                host: "irc.eu.libera.chat".to_owned(),
+                ..settings()
+            })),
+            ..edit.clone()
+        },
+        // The open chat stays when its network gets another name.
+        Scene {
+            name: "edit-name",
+            looks: ONE,
+            steps: const {
+                &[
+                    OPEN_EDIT[0],
+                    OPEN_EDIT[1],
+                    &["key", "ctrl+a"],
+                    &["type", "Work"],
+                    &["key", "Return"],
+                    &AWAY,
+                ]
+            },
+            asks: asks(Some(NetworkSettings { name: "Work".to_owned(), ..settings() })),
+            ..edit.clone()
+        },
+        Scene {
+            name: "edit-refused",
+            looks: ONE,
+            steps: const { &[OPEN_EDIT[0], OPEN_EDIT[1], &["key", "Return"]] },
+            asks: asks(Some(settings())),
+            problem: Some("The settings were not saved: No space left on device"),
+            ..edit.clone()
+        },
+        edit,
+    ]
+}
+
 /// What the window says when something is missing or wrong.
 fn problem_scenes(full: &Scene) -> Vec<Scene> {
     let waiting =
         State::Waiting { until: START / 1000, reason: "The server does not answer".to_owned() };
     let refused = State::Refused { reason: "Invalid password".to_owned(), cause: Cause::Login };
+    let reason = "You cannot have the nick ada: Nickname is already in use".to_owned();
+    let nick = State::Refused { reason, cause: Cause::Nick };
+    let ban = State::Refused { reason: "You are banned".to_owned(), cause: Cause::Ban };
+    let mut paused = networks(State::Offline);
+    paused[0].offline_until = Some(START / 1000 + 60 * 60);
     let offline = Scene { members: Vec::new(), looks: BOTH, ..full.clone() };
     vec![
         Scene {
@@ -458,17 +653,52 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
         },
         Scene { name: "question", steps: &LONG_TEXT, looks: BOTH, ..full.clone() },
         Scene { name: "refused", networks: networks(refused), looks: ONE, ..offline.clone() },
+        // The button leads to the nick in the form of the network.
+        Scene {
+            name: "refused-nick",
+            networks: networks(nick),
+            steps: &[&["mousemove", "935", "71", "click", "1"], &AWAY],
+            asks: vec![Request::Settings { network: "Libera.Chat".to_owned() }],
+            ..offline.clone()
+        },
+        Scene {
+            name: "banned",
+            networks: networks(ban.clone()),
+            looks: ONE,
+            steps: &[&["mousemove", "935", "71", "click", "1"], &AWAY],
+            asks: vec![Request::Connect { network: "Libera.Chat".to_owned() }],
+            ..offline.clone()
+        },
+        Scene {
+            name: "banned-narrow",
+            networks: networks(ban),
+            looks: NARROW,
+            steps: &OPEN_CHAT,
+            ..offline.clone()
+        },
+        Scene { name: "paused", networks: paused, looks: ONE, ..offline.clone() },
         Scene { name: "waiting", networks: networks(waiting), ..offline },
     ]
 }
 
 /// Answers the window as the background part would.
-fn play(listener: &UnixListener, scene: &Scene) {
+fn play(listener: &UnixListener, scene: &Scene, asks: &Mutex<Vec<Request>>) {
     let Ok((stream, _)) = listener.accept() else { return };
     let mut writer = stream.try_clone().unwrap();
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
-        let notices = match decode(&line).unwrap() {
+        let request = decode(&line).unwrap();
+        let is_usual = matches!(
+            request,
+            Request::Hello { .. }
+                | Request::History { .. }
+                | Request::Members { .. }
+                | Request::Seen { .. }
+        );
+        if !is_usual {
+            asks.lock().unwrap().push(request.clone());
+        }
+        let notices = match request {
             Request::Hello { .. } if scene.version != VERSION => {
                 let (version, program) = (scene.version, "Halfop".to_owned());
                 vec![Notice::Hello { version, program, is_replaced: false }]
@@ -487,6 +717,26 @@ fn play(listener: &UnixListener, scene: &Scene) {
             Request::Members { network, chat } => {
                 vec![Notice::Members { network, chat, members: scene.members.clone() }]
             }
+            Request::ChangeNetwork { network: old, settings, .. } if scene.problem.is_none() => {
+                let NetworkSettings { name, nick, account, .. } = settings;
+                let first = scene.networks[0].clone();
+                let is_renamed = old != name;
+                let network = Notice::Network { network: Network { name, nick, account, ..first } };
+                if is_renamed {
+                    vec![network, Notice::NetworkRemoved { network: old }]
+                } else {
+                    vec![network]
+                }
+            }
+            Request::AddNetwork { settings, .. } | Request::ChangeNetwork { settings, .. } => {
+                let (network, chat) = (Some(settings.name), None);
+                let problem = scene.problem.map(str::to_owned);
+                problem.map(|text| Notice::Problem { network, chat, text }).into_iter().collect()
+            }
+            Request::Settings { .. } => {
+                vec![Notice::Settings { settings: settings(), messages: 12_345 }]
+            }
+            Request::RemoveNetwork { network, .. } => vec![Notice::NetworkRemoved { network }],
             _ => Vec::new(),
         };
         for notice in notices {
@@ -540,7 +790,8 @@ fn state(program: &mut Child) -> String {
     state
 }
 
-fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
+/// Takes the picture of a scene, and returns what else was wrong in it.
+fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     let folder = tempfile::tempdir().unwrap();
     let path = |name: &str| folder.path().join(name);
     fs::create_dir_all(path("run/halfop")).unwrap();
@@ -556,7 +807,9 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     fs::write(path("config/glib-2.0/settings/keyfile"), settings).unwrap();
     let listener = UnixListener::bind(path("run/halfop/socket")).unwrap();
     let played = scene.clone();
-    thread::spawn(move || play(&listener, &played));
+    let asks = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::clone(&asks);
+    thread::spawn(move || play(&listener, &played, &asked));
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_halfop"));
     // Without a bus, the window cannot find another one that is open.
@@ -578,7 +831,9 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
         Running(command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
 
     let tool = |arguments: &[&str]| {
-        output(Command::new("xdotool").env("DISPLAY", display).args(arguments))
+        // Without a language, the tool types only ASCII.
+        let mut command = Command::new("xdotool");
+        output(command.env("DISPLAY", display).env("LANG", "C.UTF-8").args(arguments))
     };
     let end = Instant::now() + LIMIT;
     let window = loop {
@@ -602,6 +857,12 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     }
     // The window can still grow until here.
     wait_until_still(display, &window, picture, Duration::from_millis(500));
+    if scene.has_own_size {
+        // Without a compositor, a frame of 5 pixels takes a part of the size that the window has chosen.
+        let [width, height, ..] = area(display, &window);
+        tool(&["windowsize", &window, &(width + 10).to_string(), &(height + 10).to_string()]);
+        wait_until_still(display, &window, picture, Duration::from_millis(300));
+    }
     let _ = program.0.kill();
     let mut messages = String::new();
     program.0.stderr.take().unwrap().read_to_string(&mut messages).unwrap();
@@ -612,19 +873,27 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
         |line: &&str| line.contains("Gdk-WARNING") || line.contains("settings/keyfile");
     let warnings: Vec<_> = warnings.filter(|line| !is_from_test(line)).collect();
     assert!(warnings.is_empty(), "{warnings:#?}");
+    let asks = asks.lock().unwrap();
+    if *asks == scene.asks { String::new() } else { format!("The window asks for {asks:#?}\n") }
+}
+
+/// The width, the height and the place of a window.
+fn area(display: &str, window: &str) -> [i32; 4] {
+    let text = output(Command::new("xdotool").env("DISPLAY", display).args([
+        "getwindowgeometry",
+        "--shell",
+        window,
+    ]));
+    ["WIDTH=", "HEIGHT=", "X=", "Y="]
+        .map(|name| text.lines().find_map(|line| line.strip_prefix(name)).unwrap().parse().unwrap())
 }
 
 /// Takes pictures until two of them are equal. The first one comes after a pause.
 fn wait_until_still(display: &str, window: &str, picture: &Path, pause: Duration) {
     thread::sleep(pause);
     // A menu has a window of its own above this one, so the picture shows the display behind the frame.
-    let text = output(Command::new("xdotool").env("DISPLAY", display).args([
-        "getwindowgeometry",
-        "--shell",
-        window,
-    ]));
-    let value = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)).unwrap();
-    let area = format!("{}x{}+{}+{}", value("WIDTH="), value("HEIGHT="), value("X="), value("Y="));
+    let [width, height, x, y] = area(display, window);
+    let area = format!("{width}x{height}+{x}+{y}");
     let take = || {
         let mut command = Command::new("import");
         command.env("DISPLAY", display).args([
@@ -687,7 +956,10 @@ fn each_screen_looks_as_approved() {
         for look in scene.looks {
             let name = format!("{}-{}.png", scene.name, look.name);
             let picture = result.join(&name);
-            draw(&display, &scene, *look, &picture);
+            let problem = draw(&display, &scene, *look, &picture);
+            if !problem.is_empty() {
+                writeln!(problems, "{name}: {problem}").unwrap();
+            }
             if is_approval {
                 fs::create_dir_all(&approved).unwrap();
                 fs::copy(&picture, approved.join(&name)).unwrap();

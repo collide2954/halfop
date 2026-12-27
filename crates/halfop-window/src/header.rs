@@ -1,16 +1,22 @@
 //! The bar above a chat, with its name and its topic.
 
+use std::cell::RefCell;
+
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 
 use crate::color::Theme;
+use crate::menu::NetworkMenu;
 use crate::{address, text};
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Header {
     pub bar: adw::HeaderBar,
     /// Shows or hides the members.
     pub people: gtk::ToggleButton,
+    menu: gtk::MenuButton,
+    /// What the menu was made for.
+    network: RefCell<Option<NetworkMenu>>,
     count: adw::ButtonContent,
     name: gtk::Label,
     topic: gtk::MenuButton,
@@ -49,13 +55,32 @@ impl Header {
             .visible(false)
             .tooltip_text(gettext("Members (F9)"))
             .build();
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .visible(false)
+            .tooltip_text(gettext("Network Menu"))
+            .build();
+        menu.update_property(&[gtk::accessible::Property::Label(&gettext("Network Menu"))]);
         let bar = adw::HeaderBar::builder().show_title(false).build();
         let content = gtk::Box::builder().spacing(6).margin_start(18).build();
         content.append(&name);
         content.append(&topic);
         bar.pack_start(&content);
+        bar.pack_end(&menu);
         bar.pack_end(&people);
-        Self { bar, people, count, name, topic, topic_line, full_topic }
+        let network = RefCell::default();
+        Self { bar, people, menu, network, count, name, topic, topic_line, full_topic }
+    }
+
+    /// Shows the menu of a network on its page.
+    pub fn show_menu(&self, network: Option<NetworkMenu>) {
+        // Another model would close a menu that is open.
+        if *self.network.borrow() == network {
+            return;
+        }
+        self.menu.set_visible(network.is_some());
+        self.menu.set_menu_model(network.as_ref().map(NetworkMenu::model).as_ref());
+        self.network.replace(network);
     }
 
     /// Shows how many people are there. A place without people has no button for them.

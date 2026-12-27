@@ -48,6 +48,11 @@ pub enum Change {
     Networks,
     /// Networks or chats came, went or changed.
     Sidebar,
+    /// A network is new or has changed. The old name is there if the user gave it another one.
+    Network {
+        name: String,
+        old: Option<String>,
+    },
     /// The first lines of the open chat are there.
     FirstLines,
     /// The open chat has other lines.
@@ -94,6 +99,8 @@ pub enum Background {
 pub struct Model {
     pub networks: Vec<Network>,
     pub open: Option<OpenChat>,
+    /// The old and the new name of a network, until the background part has removed the old one.
+    pub renamed: Option<(String, String)>,
 }
 
 impl Model {
@@ -184,15 +191,9 @@ impl Model {
                 self.networks.iter_mut().for_each(|network| sort(&mut network.chats));
                 Some(Change::Networks)
             }
-            Notice::Network { mut network } => {
-                sort(&mut network.chats);
-                match self.networks.iter_mut().find(|other| other.name == network.name) {
-                    Some(old) => *old = network,
-                    None => self.networks.push(network),
-                }
-                Some(Change::Sidebar)
-            }
+            Notice::Network { network } => Some(self.add(network)),
             Notice::NetworkRemoved { network } => {
+                self.renamed.take_if(|(old, _)| *old == network);
                 self.networks.retain(|other| other.name != network);
                 self.open.take_if(|open| open.place.network == network);
                 Some(Change::Sidebar)
@@ -266,8 +267,38 @@ impl Model {
                     open.items.push(Item::Problem { time: now, text });
                     return Some(Change::Lines);
                 }
+                self.renamed = None;
                 Some(Change::Problem(text))
             }
+        }
+    }
+
+    /// Takes note of a request that gives a network another name.
+    pub fn expect_name(&mut self, old: &str, new: &str) {
+        self.renamed = (old != new).then(|| (old.to_owned(), new.to_owned()));
+    }
+
+    /// Adds a network, or replaces what was known about it.
+    fn add(&mut self, mut network: Network) -> Change {
+        sort(&mut network.chats);
+        let name = network.name.clone();
+        let old = self.renamed.as_ref().filter(|(_, new)| *new == name).map(|(old, _)| old.clone());
+        if let Some(old) = &old {
+            self.rename(old, &name);
+        }
+        match self.networks.iter_mut().find(|other| other.name == name) {
+            Some(old) => *old = network,
+            None => self.networks.push(network),
+        }
+        Change::Network { name, old }
+    }
+
+    fn rename(&mut self, old: &str, new: &str) {
+        if let Some(network) = self.networks.iter_mut().find(|network| network.name == old) {
+            new.clone_into(&mut network.name);
+        }
+        if let Some(open) = self.open.as_mut().filter(|open| open.place.network == old) {
+            new.clone_into(&mut open.place.network);
         }
     }
 
@@ -519,6 +550,33 @@ mod tests {
         model.open(Place { chat: "ben".to_owned(), ..rust() });
         model.apply(Notice::NetworkRemoved { network: "Test".to_owned() }, 0);
         assert!(model.open.is_none() && model.networks.is_empty());
+    }
+
+    #[test]
+    fn a_network_with_a_new_name_keeps_its_place_and_its_open_chat() {
+        let mut model = model();
+        model.apply(Notice::Network { network: network("Other") }, 0);
+        history(&mut model, vec![line(11, 1)], false);
+        model.expect_name("Test", "Work");
+        let work = || "Work".to_owned();
+        let old = Some("Test".to_owned());
+        let change = model.apply(Notice::Network { network: network("Work") }, 0);
+        assert_eq!(change, Some(Change::Network { name: work(), old }));
+        model.apply(Notice::NetworkRemoved { network: "Test".to_owned() }, 0);
+        let names: Vec<_> = model.networks.iter().map(|network| &*network.name).collect();
+        assert_eq!(names, ["Work", "Other"]);
+        assert_eq!(model.open.as_ref().unwrap().place.network, "Work");
+        assert_eq!(ids(&model), [11]);
+    }
+
+    #[test]
+    fn a_refused_name_changes_nothing() {
+        let mut model = model();
+        model.expect_name("Test", "Work");
+        let text = "Not saved".to_owned();
+        model.apply(Notice::Problem { network: Some("Test".to_owned()), chat: None, text }, 0);
+        model.apply(Notice::NetworkRemoved { network: "Test".to_owned() }, 0);
+        assert!(model.networks.is_empty() && model.open.is_none());
     }
 
     #[test]

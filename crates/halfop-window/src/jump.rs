@@ -294,7 +294,10 @@ mod tests {
             chat("defedo", 0, 0),
         ];
         let oftc = vec![chat("", 0, 0), chat("#debian", 0, 0), chat("#gtk", 0, 0)];
-        Model { networks: vec![network("Libera.Chat", libera), network("OFTC", oftc)], open: None }
+        Model {
+            networks: vec![network("Libera.Chat", libera), network("OFTC", oftc)],
+            ..Model::default()
+        }
     }
 
     fn names(text: &str, last: &[Place]) -> Vec<String> {

@@ -79,7 +79,7 @@ impl Clock {
             .map_or_default(|text| text.trim().to_owned())
     }
 
-    fn minute(&self, time: i64) -> String {
+    pub fn minute(&self, time: i64) -> String {
         self.format(time, if self.has_24_hours { "%H:%M" } else { "%l:%M %p" })
     }
 

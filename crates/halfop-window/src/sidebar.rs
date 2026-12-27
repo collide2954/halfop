@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use halfop_link::{Chat, Network, State};
 
 use crate::drafts::Drafts;
@@ -15,12 +15,19 @@ use crate::model::Place;
 
 /// Runs with the name of a network.
 type Fold = Rc<dyn Fn(&str)>;
+/// Returns the menu of a chat, if it has one.
+type Menu = Rc<dyn Fn(&Place) -> Option<gio::Menu>>;
 
 #[derive(Clone)]
 pub struct Sidebar {
-    pub list: gtk::ListBox,
+    pub view: adw::Bin,
+    list: gtk::ListBox,
     rows: Rc<RefCell<Vec<ChatRow>>>,
     fold: Fold,
+    menu: Menu,
+    popover: gtk::PopoverMenu,
+    /// What had the focus before the menu. Without this, the keyboard starts at the first button of the window after it.
+    before: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>>,
     /// The current selection comes from the program, not from a click.
     is_updating: Rc<Cell<bool>>,
 }
@@ -70,18 +77,46 @@ impl News {
 
 impl Sidebar {
     /// `open` gets the chat that the user selects. `enter` runs after a click or Enter on a row. `fold` gets the
-    /// network whose chats the user hides or shows.
+    /// network whose chats the user hides or shows. `menu` returns the menu of a row.
     pub fn new(
         open: impl Fn(Place) + 'static,
         enter: impl Fn() + 'static,
         fold: impl Fn(&str) + 'static,
+        menu: impl Fn(&Place) -> Option<gio::Menu> + 'static,
     ) -> Self {
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
         list.add_css_class("chats");
         list.update_property(&[gtk::accessible::Property::Label(&gettext("Networks and chats"))]);
-        let sidebar =
-            Self { list, rows: Rc::default(), fold: Rc::new(fold), is_updating: Rc::default() };
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&list)
+            .build();
+        // The list removes all its children at each change, so the menu needs another parent.
+        let view = adw::Bin::builder().child(&scroll).build();
+        let popover =
+            gtk::PopoverMenu::builder().has_arrow(false).halign(gtk::Align::Start).build();
+        popover.set_parent(&view);
+        let before = Rc::new(RefCell::new(None::<glib::WeakRef<gtk::Widget>>));
+        let focus = Rc::clone(&before);
+        popover.connect_closed(move |_| {
+            if let Some(widget) = focus.take().and_then(|widget| widget.upgrade()) {
+                widget.grab_focus();
+            }
+        });
+        let menu_of_view = popover.clone();
+        view.connect_destroy(move |_| menu_of_view.unparent());
+        let sidebar = Self {
+            view,
+            list,
+            rows: Rc::default(),
+            fold: Rc::new(fold),
+            menu: Rc::new(menu),
+            popover,
+            before,
+            is_updating: Rc::default(),
+        };
         let (rows, is_updating) = (Rc::clone(&sidebar.rows), Rc::clone(&sidebar.is_updating));
         sidebar.list.connect_row_selected(move |_, row| {
             let place = row.and_then(|row| {
@@ -94,7 +129,67 @@ impl Sidebar {
         // This also comes for the chat that is already selected.
         sidebar.list.connect_row_activated(move |_, _| enter());
         sidebar.fold_with_keys();
+        sidebar.open_menus();
         sidebar
+    }
+
+    /// A right click, a long press and the menu key open the menu of a row.
+    fn open_menus(&self) {
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        let sidebar = self.clone();
+        click.connect_pressed(move |click, _, x, y| {
+            if sidebar.open_menu_at(x, y) {
+                click.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        self.view.add_controller(click);
+        let press = gtk::GestureLongPress::builder().touch_only(true).build();
+        let sidebar = self.clone();
+        press.connect_pressed(move |press, x, y| {
+            if sidebar.open_menu_at(x, y) {
+                press.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        self.view.add_controller(press);
+        let sidebar = self.clone();
+        let action = gtk::CallbackAction::new(move |_, _| {
+            let row = sidebar.list.focus_child().and_downcast::<gtk::ListBoxRow>();
+            let area = row.as_ref().and_then(|row| row.compute_bounds(&sidebar.view));
+            let is_open = row.zip(area).is_some_and(|(row, area)| {
+                let [x, y] = [area.x(), area.y()].map(|value| pixel(value.into()));
+                let [width, height] =
+                    [area.width(), area.height()].map(|value| pixel(value.into()));
+                sidebar.open_menu(&row, &gdk::Rectangle::new(x, y, width, height))
+            });
+            is_open.into()
+        });
+        let keys = gtk::ShortcutController::new();
+        let trigger = gtk::ShortcutTrigger::parse_string("Menu|<Shift>F10");
+        keys.add_shortcut(gtk::Shortcut::new(trigger, Some(action)));
+        self.list.add_controller(keys);
+    }
+
+    /// Opens the menu of the row at a place in the view.
+    fn open_menu_at(&self, x: f64, y: f64) -> bool {
+        let part = self.view.pick(x, y, gtk::PickFlags::DEFAULT);
+        let row = part.and_then(|part| part.ancestor(gtk::ListBoxRow::static_type()));
+        let row = row.and_downcast::<gtk::ListBoxRow>();
+        row.is_some_and(|row| self.open_menu(&row, &gdk::Rectangle::new(pixel(x), pixel(y), 1, 1)))
+    }
+
+    /// Opens the menu of a row beside an area of the view. Not every row has a menu.
+    fn open_menu(&self, row: &gtk::ListBoxRow, area: &gdk::Rectangle) -> bool {
+        let place = {
+            let rows = self.rows.borrow();
+            rows.iter().find(|other| other.row == *row).map(|row| row.place.clone())
+        };
+        let Some(menu) = place.and_then(|place| (self.menu)(&place)) else { return false };
+        let focus = self.view.root().and_then(|root| root.focus());
+        self.before.replace(focus.map(|focus| focus.downgrade()));
+        self.popover.set_menu_model(Some(&menu));
+        self.popover.set_pointing_to(Some(area));
+        self.popover.popup();
+        true
     }
 
     /// Left folds the network of the focused row, and Right unfolds it, as in a tree.
@@ -244,6 +339,7 @@ impl ChatRow {
         let row = gtk::ListBoxRow::builder().child(&content).build();
         if is_network {
             row.add_css_class("network");
+            row.update_property(&[gtk::accessible::Property::HasPopup(true)]);
         }
         let place = Place { network: network.name.clone(), chat: chat.name.clone() };
         Self { place, row, sign, name, draft, offline, count, arrow }
@@ -318,6 +414,11 @@ impl ChatRow {
         let spoken = if has_draft { gettext("Draft") } else { String::new() };
         self.row.update_property(&[gtk::accessible::Property::Description(&spoken)]);
     }
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "no window is that large")]
+fn pixel(value: f64) -> i32 {
+    value.round() as i32
 }
 
 fn image(icon: &str, meaning: &str) -> gtk::Image {

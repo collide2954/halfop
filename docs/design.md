@@ -66,6 +66,9 @@ A conversation has the full width of its area. A short one stands at the bottom,
   those of a field in `libadwaita`, and the corners of a mention are smaller.
 - A control is there only when it works. Each problem comes with the action that solves it.
 - Nothing moves when a field or a row appears. A window with a form grows with it.
+- The button of a form stays at the bottom, and only the rows above it scroll.
+- What a user can do with a network is in its menu. A right click, the menu key or a long press on its name opens it, and
+  the page of the network has a button for the same menu.
 - Icons come from GNOME, in one style. A button with an icon has a name for screen readers and a tooltip.
 
 ## States
@@ -84,7 +87,7 @@ Each area has a design for each of its states.
 | List of chats | Not possible | Networks at once, chats when they are known | The names are gray, and the network has an icon |
 | Messages | "No messages yet" in the middle | Nothing, because the answer takes less than a frame | The messages stay, and one line above them has the reason and one button |
 | Members | The area is hidden until the user opens it, and its button is there only with people | The last list | The area and its button are hidden |
-| Form | The button is off until the form is complete | The button is off, and the form stays readable | The reason is under the fields |
+| Form | The button is off until the form is complete | The button is off, and the form stays readable | A wrong row is red, with the reason under its group. A refused form has the reason above its button |
 
 ## Folding
 

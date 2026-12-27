@@ -70,6 +70,16 @@ impl Drafts {
         is_removed
     }
 
+    /// Gives a network another name, and says whether it had drafts.
+    pub fn rename(&mut self, old: &str, new: &str) -> bool {
+        if let Some(place) = self.current.as_mut().filter(|place| place.network == old) {
+            new.clone_into(&mut place.network);
+        }
+        let Some(chats) = self.texts.remove(old) else { return false };
+        self.texts.entry(new.to_owned()).or_default().extend(chats);
+        true
+    }
+
     /// Forgets the draft of a chat that closes, and those of a removed network.
     ///
     /// A server can also say that two names are the same channel. The second one closes then, and its draft moves.
