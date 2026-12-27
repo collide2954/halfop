@@ -52,11 +52,15 @@ impl Window {
         })
     }
 
+    pub(super) fn show_ignored(&self) {
+        self.settings.show_ignored(&self.model.borrow().ignored);
+    }
+
     /// Without the settings of the background part, there is nothing to change.
     pub(super) fn open_settings(self: &Rc<Self>) {
         let model = self.model.borrow();
         if let Some(preferences) = &model.preferences {
-            self.settings.open(&self.frame, preferences, &model.networks);
+            self.settings.open(&self.frame, preferences, &model.networks, &model.ignored);
         }
     }
 

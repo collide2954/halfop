@@ -114,6 +114,7 @@ fn nothing_is_missed_while_no_window_is_open() {
         Notice::Hello { .. },
         Notice::Preferences { .. },
         Notice::Networks { networks },
+        Notice::Ignored { .. },
         Notice::Room { .. },
         Notice::Saved { count: 0 },
     ] = world.notices()[..]

@@ -6,6 +6,7 @@ use halfop_irc::{Moment, Support, Typing};
 use halfop_link::Notice;
 
 use super::Hub;
+use super::requests::account;
 
 /// A person who writes a message.
 #[derive(Debug)]
@@ -38,6 +39,9 @@ impl Hub {
         if support.is_channel(chat)
             && !network.client.channel(chat).is_some_and(|channel| channel.has(nick, support))
         {
+            return;
+        }
+        if network.people.is_ignored(support, nick, account(network, nick).as_deref()) {
             return;
         }
         let end = now.at + typing.time();

@@ -25,9 +25,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::systemd::Systemd;
 use halfop_link::{
-    Cause, Chat, Delivery, Hit, Keyword, Kind, Line, ListedChannel, Member, Mistake, Mute, Network,
-    NetworkSettings, Notice, Outside, Password, Preferences, Refusal, Request, Section, State,
-    Term, VERSION, decode, encode,
+    Cause, Chat, Delivery, Hit, Ignored, Keyword, Kind, Line, ListedChannel, Member, Mistake, Mute,
+    Network, NetworkSettings, Notice, Outside, Password, Preferences, Refusal, Request, Section,
+    State, Term, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -255,6 +255,10 @@ fn unsent() -> Vec<Line> {
     lines
 }
 
+fn ignored(name: &str) -> Ignored {
+    Ignored { network: "Libera.Chat".to_owned(), name: name.to_owned(), is_account: false }
+}
+
 /// So few lines that the new ones surely fit below a banner on a phone. With all lines, some pixels decide it.
 fn few_lines() -> Vec<Line> {
     let mut lines = lines();
@@ -420,6 +424,7 @@ struct Scene {
     listing: Listing,
     /// The people who write in the open chat.
     writers: &'static [&'static str],
+    ignored: Vec<Ignored>,
     /// The window changes by itself for so long after the last step.
     rest: Duration,
 }
@@ -649,6 +654,7 @@ fn scenes() -> Vec<Scene> {
         hits: Vec::new(),
         listing: Listing::Complete,
         writers: &[],
+        ignored: Vec::new(),
         rest: Duration::from_millis(500),
     };
     let mut scenes = chat_scenes(&full);
@@ -707,6 +713,7 @@ fn about_scenes(full: &Scene) -> Vec<Scene> {
 fn people_scenes(full: &Scene) -> Vec<Scene> {
     const PEOPLE: &[&str] = &["mousemove", "882", "28", "click", "1"];
     const ADAM: &[&str] = &["mousemove", "860", "113", "click", "1"];
+    const ERIN: &[&str] = &["mousemove", "860", "378", "click", "1"];
     const KEVIN: &[&str] = &["mousemove", "860", "493", "click", "1"];
     const TO_LAST: &[&str] = &["mousemove", "500", "400", "click", "--repeat", "20", "5"];
     const DETAILS: &[&str] = &["mousemove", "500", "604", "click", "1"];
@@ -739,6 +746,7 @@ fn people_scenes(full: &Scene) -> Vec<Scene> {
         },
         // Little is known about this person.
         Scene { name: "person-new", looks: ONE, steps: &[PEOPLE, KEVIN, &AWAY], ..full.clone() },
+        Scene { name: "person-ignored", looks: ONE, steps: &[PEOPLE, ERIN, &AWAY], ..full.clone() },
     ]
 }
 
@@ -770,7 +778,7 @@ fn request_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "requests-delete",
             looks: ONE,
-            steps: &[REQUESTS, CLEO, &["mousemove", "850", "589", "click", "1"], &AWAY],
+            steps: &[REQUESTS, CLEO, &["mousemove", "764", "589", "click", "1"], &AWAY],
             ..full.clone()
         },
     ]
@@ -891,6 +899,13 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
             name: "settings-privacy",
             looks: BOTH,
             steps: &[OPEN_SETTINGS, &["key", "alt+p"], &AWAY],
+            ..settings.clone()
+        },
+        Scene {
+            name: "settings-ignored",
+            looks: BOTH,
+            steps: &[OPEN_SETTINGS, &["key", "alt+p"], &AWAY],
+            ignored: ["spammer", "win_a_phone"].map(ignored).to_vec(),
             ..settings.clone()
         },
         Scene {
@@ -2169,7 +2184,9 @@ fn greet(scene: &Scene) -> Vec<Notice> {
     let preferences = Notice::Preferences { preferences: scene.preferences.clone() };
     let saved = scene.hits.iter().filter(|hit| hit.line.note.is_some()).count();
     let saved = Notice::Saved { count: u32::try_from(saved).unwrap() };
-    [hello, mistake, preferences, networks, saved].into_iter().chain(report).collect()
+    let ignored = Notice::Ignored { people: scene.ignored.clone() };
+    let first = [hello, mistake, preferences, networks, saved, ignored];
+    first.into_iter().chain(report).collect()
 }
 
 /// Plays the background part in a thread, and again when the window starts it after a crash.

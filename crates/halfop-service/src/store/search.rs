@@ -11,7 +11,7 @@ use jiff::{Timestamp, ToSpan as _};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension as _, Result, params};
 
-use super::{LINE, Store, read_line};
+use super::{LINE, SHOWN, Store, case_mapping, read_line};
 use crate::notifications::plain;
 
 /// A window never shows more hits at once.
@@ -40,6 +40,11 @@ pub fn add_functions(database: &Connection) -> Result<()> {
     })?;
     database.create_scalar_function("search_link", 1, flags, |context| {
         Ok(has_link(context.get_raw(0).as_str()?))
+    })?;
+    // The numbers are those of `Store::fold_again`.
+    database.create_scalar_function("fold_name", 2, flags, |context| {
+        let case_mapping = case_mapping(context.get(0)?);
+        Ok(context.get_raw(1).as_str_or_null()?.map(|name| case_mapping.fold(name)))
     })?;
     database.create_scalar_function("search_key", 2, flags, |context| {
         let kind = context.get_raw(0).as_str()?;
@@ -96,6 +101,8 @@ struct Filter {
     /// The nicks in small letters. Without one, each nick fits.
     nicks: Vec<String>,
     excluded_nicks: Vec<String>,
+    /// The condition for each line in the database.
+    rule: &'static str,
     chats: HashMap<i64, Place>,
     has_all_chats: bool,
     /// Whether a line has to have a link or a mention, or must not have it.
@@ -109,7 +116,7 @@ struct Filter {
 }
 
 impl Filter {
-    fn new(database: &Connection, query: &Query) -> Result<Self> {
+    fn new(database: &Connection, query: &Query, rule: &'static str) -> Result<Self> {
         let texts = |terms: &[Term]| {
             let texts = terms.iter().filter_map(|term| match term {
                 Term::Text(text) => Some(fold(text)).filter(|text| !text.is_empty()),
@@ -149,6 +156,7 @@ impl Filter {
             excluded_texts: texts(&query.excluded),
             nicks: nicks(&query.wanted),
             excluded_nicks: nicks(&query.excluded),
+            rule,
             chats,
             has_all_chats,
             link: state(Term::Link),
@@ -296,7 +304,22 @@ fn months(start: i64, end: i64) -> Option<Vec<String>> {
 impl Store {
     /// Finds the newest lines that fit, or those before the line with this ID.
     pub fn search(&self, query: &Query, before: Option<i64>, limit: u32) -> Result<Found> {
-        let filter = Filter::new(&self.database, query)?;
+        self.find(query, before, limit, SHOWN)
+    }
+
+    /// Finds the messages of ignored people too.
+    pub fn search_all(&self, query: &Query, before: Option<i64>, limit: u32) -> Result<Found> {
+        self.find(query, before, limit, "TRUE")
+    }
+
+    fn find(
+        &self,
+        query: &Query,
+        before: Option<i64>,
+        limit: u32,
+        rule: &'static str,
+    ) -> Result<Found> {
+        let filter = Filter::new(&self.database, query, rule)?;
         let limit = usize::try_from(limit).unwrap_or(MOST_HITS).clamp(1, MOST_HITS);
         if filter.saved == Some(true) {
             let mut found = Found::default();
@@ -314,10 +337,16 @@ impl Store {
         let started = Instant::now();
         let last = before.map_or(last, |before| last.min(before.saturating_sub(1)));
         let source = if question.is_some() {
-            "search CROSS JOIN line ON line.id = search.rowid
-             WHERE search MATCH ?3 AND search.rowid BETWEEN ?1 AND ?2 ORDER BY search.rowid"
+            format!(
+                "search CROSS JOIN line ON line.id = search.rowid
+                 WHERE search MATCH ?3 AND search.rowid BETWEEN ?1 AND ?2 AND {rule}
+                 ORDER BY search.rowid"
+            )
         } else {
-            "line WHERE id BETWEEN ?1 AND ?2 AND kind IN (0, 1, 2, 9, 11) AND ?3 IS NULL ORDER BY id"
+            format!(
+                "line WHERE id BETWEEN ?1 AND ?2 AND kind IN (0, 1, 2, 9, 11) AND ?3 IS NULL
+                 AND {rule} ORDER BY id"
+            )
         };
         let mut statement = self
             .database
@@ -345,8 +374,8 @@ impl Store {
         };
         let (before, after) = if filter.has_neighbors {
             (
-                self.beside(chat, &line, "(time, id) < (?2, ?3)", "DESC")?,
-                self.beside(chat, &line, "(time, id) > (?2, ?3)", "ASC")?,
+                self.beside(filter, chat, &line, "(time, id) < (?2, ?3)", "DESC")?,
+                self.beside(filter, chat, &line, "(time, id) > (?2, ?3)", "ASC")?,
             )
         } else {
             (None, None)
@@ -356,10 +385,18 @@ impl Store {
     }
 
     /// The next message above or below a line in its chat.
-    fn beside(&self, chat: i64, line: &Line, side: &str, order: &str) -> Result<Option<Line>> {
+    fn beside(
+        &self,
+        filter: &Filter,
+        chat: i64,
+        line: &Line,
+        side: &str,
+        order: &str,
+    ) -> Result<Option<Line>> {
+        let rule = filter.rule;
         self.database
             .prepare_cached(&format!(
-                "SELECT {LINE} FROM line WHERE chat = ?1 AND {side} AND kind IN (0, 1, 2)
+                "SELECT {LINE} FROM line WHERE chat = ?1 AND {side} AND kind IN (0, 1, 2) AND {rule}
                  ORDER BY time {order}, id {order} LIMIT 1"
             ))?
             .query_row([chat, line.time, line.id], read_line)
@@ -376,7 +413,8 @@ impl Store {
     ) -> Result<()> {
         let mut statement = self.database.prepare_cached(&format!(
             "SELECT {LINE}, line.chat FROM saved CROSS JOIN line ON line.id = saved.line
-             WHERE saved.line >= ?1 AND saved.line < ?2 ORDER BY saved.line DESC"
+             WHERE saved.line >= ?1 AND saved.line < ?2 AND {} ORDER BY saved.line DESC",
+            filter.rule
         ))?;
         let first = found.next.unwrap_or(i64::MIN);
         let mut rows = statement.query([first, before.unwrap_or(i64::MAX)])?;

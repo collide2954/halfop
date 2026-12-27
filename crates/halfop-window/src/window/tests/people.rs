@@ -130,3 +130,45 @@ fn the_own_card_has_nothing_that_makes_no_sense() {
     let card = stage.card_of(Person { is_own: true, ..person() });
     assert!(!card.chat.is_visible() && !card.star.is_visible() && !card.note.is_visible());
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_switch_on_a_card_hides_the_messages_and_brings_them_back() {
+    let stage = Stage::new();
+    let card = stage.card_of(person());
+    card.ignore.set_active(true);
+    assert_eq!(stage.asked(), [change(PersonChange::Ignore(true))]);
+    stage.describe(Person { is_ignored: true, last: Vec::new(), ..person() });
+    assert!(card.ignore.is_active() && card.messages.borrow().is_empty());
+    assert_eq!(stage.asked(), [], "an answer is no click");
+    card.ignore.set_active(false);
+    assert_eq!(stage.asked(), [change(PersonChange::Ignore(false))]);
+    stage.describe(Person { is_own: true, ..person() });
+    assert!(!card.ignore.is_visible());
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn hidden_messages_leave_the_open_chat() {
+    let stage = Stage::new();
+    stage.answer((SEEN - 9..=SEEN).map(|id| line(id, Kind::Message)).collect(), false);
+    let shows = |id: i64| {
+        let texts = screen::texts(stage.window.conversation.column.upcast_ref());
+        texts.contains(&format!("This is message {id}"))
+    };
+    let last = SEEN + 3;
+    for id in SEEN + 1..=last {
+        stage.tell(Stage::message(id));
+    }
+    frames(&stage.window.frame, 5);
+    assert!(shows(last));
+    stage.asked();
+    stage.tell(Notice::LinesChanged { network: "Test".to_owned() });
+    let asked = stage.asked();
+    let [Request::Newer { network, chat, .. }] = asked.as_slice() else { panic!("{asked:?}") };
+    let (network, chat) = (network.clone(), chat.clone());
+    let lines = (SEEN - 20..last).map(|id| line(id, Kind::Message)).collect();
+    stage.tell(Notice::Newer { network, chat, lines, has_newer: false });
+    frames(&stage.window.frame, 5);
+    assert!(!shows(last) && shows(last - 1));
+}

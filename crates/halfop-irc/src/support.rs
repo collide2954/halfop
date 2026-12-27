@@ -11,6 +11,21 @@ pub enum CaseMapping {
     StrictRfc1459,
 }
 
+impl CaseMapping {
+    /// The form of a name that is equal for all its spellings.
+    pub fn fold(self, name: &str) -> String {
+        name.chars()
+            .map(|letter| match (letter, self) {
+                ('[', Self::Rfc1459 | Self::StrictRfc1459) => '{',
+                (']', Self::Rfc1459 | Self::StrictRfc1459) => '}',
+                ('\\', Self::Rfc1459 | Self::StrictRfc1459) => '|',
+                ('~', Self::Rfc1459) => '^',
+                (other, _) => other.to_ascii_lowercase(),
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Support {
     pub network: Option<String>,
@@ -144,15 +159,7 @@ impl Support {
 
     /// The form of a name that is equal for all its spellings.
     pub fn fold(&self, name: &str) -> String {
-        name.chars()
-            .map(|letter| match (letter, self.case_mapping) {
-                ('[', CaseMapping::Rfc1459 | CaseMapping::StrictRfc1459) => '{',
-                (']', CaseMapping::Rfc1459 | CaseMapping::StrictRfc1459) => '}',
-                ('\\', CaseMapping::Rfc1459 | CaseMapping::StrictRfc1459) => '|',
-                ('~', CaseMapping::Rfc1459) => '^',
-                (other, _) => other.to_ascii_lowercase(),
-            })
-            .collect()
+        self.case_mapping.fold(name)
     }
 
     pub fn is_same(&self, one: &str, other: &str) -> bool {

@@ -190,6 +190,8 @@ says that, and the user selects a chat. The search and the message field are not
 - The card of the user has nothing to write or to star.
 - Someone new waits on the page "Requests", which has a row above the networks only while there is a request. Such a chat
   has a bar with the decision above the message field, and no menu.
+- The messages of an ignored person are nowhere: not in a chat, the search, a count or a notification. The switch on the
+  card, "Undo" and the settings bring them back.
 
 ## Writing
 

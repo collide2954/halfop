@@ -237,7 +237,9 @@ impl MessagePage {
                     self.show();
                 }
             }
-            Notice::Networks { .. } | Notice::NetworkRemoved { .. } => self.start(),
+            Notice::Networks { .. }
+            | Notice::NetworkRemoved { .. }
+            | Notice::LinesChanged { .. } => self.start(),
             _ => {}
         }
     }

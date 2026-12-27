@@ -737,9 +737,7 @@ impl Window {
                         self.old.update(|old| Old { has_chats: true, ..old });
                         self.follow_found();
                     }
-                    Some(Change::FirstLines(pane)) => {
-                        self.show_first_lines(pane);
-                    }
+                    Some(Change::FirstLines(pane)) => self.show_first_lines(pane),
                     Some(Change::Lines) => {
                         self.old.update(|old| Old { has_lines: true, ..old });
                     }
@@ -762,6 +760,7 @@ impl Window {
                         self.show_lines(pane);
                         self.follow_line();
                     }
+                    Some(Change::OtherLines(pane)) => self.show_other_lines(pane),
                     Some(Change::Members) => {
                         self.old.update(|old| Old { has_members: true, ..old });
                     }
@@ -785,6 +784,7 @@ impl Window {
                         self.add_found(number, hits, next);
                     }
                     Some(Change::Preferences) => self.show_preferences(),
+                    Some(Change::Ignored) => self.show_ignored(),
                     Some(Change::SettingsFile) => {
                         self.follow_mistake();
                         self.show_sidebar();
@@ -792,13 +792,7 @@ impl Window {
                     None => {}
                 }
             }
-            Event::Lost(reason) => {
-                if self.is_restarting() || self.background.get() == Background::Foreign {
-                    return;
-                }
-                let text = gettext("Halfop does not run in the background: {reason}");
-                self.explain(&Problem::warning(text.replace("{reason}", &reason), None));
-            }
+            Event::Lost(reason) => self.explain_loss(&reason),
             // Only a deletion ends like this.
             Event::Deleted => {}
             Event::Stopped if self.is_restarting() => {}
@@ -807,6 +801,14 @@ impl Window {
                 self.explain(&Problem::warning(text, Some(Action::Restart)));
             }
         }
+    }
+
+    fn explain_loss(&self, reason: &str) {
+        if self.is_restarting() || self.background.get() == Background::Foreign {
+            return;
+        }
+        let text = gettext("Halfop does not run in the background: {reason}");
+        self.explain(&Problem::warning(text.replace("{reason}", reason), None));
     }
 
     fn show_first_lines(&self, pane: Pane) {

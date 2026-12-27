@@ -95,6 +95,7 @@ fn people(nick: &str) -> Vec<Person> {
             };
             vec![first, second]
         }
+        "erin" => vec![Person { is_ignored: true, ..person }],
         "ada" => vec![Person { is_own: true, account: Some("ada".to_owned()), ..person }],
         // The server says nothing more about the others.
         _ => vec![person],

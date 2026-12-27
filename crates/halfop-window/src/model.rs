@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use halfop_link::{
-    Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Person, Position,
-    Preferences, Request,
+    Chat, Delivery, Hit, Ignored, Line, Member, Mistake, Network, NetworkSettings, Notice, Person,
+    Position, Preferences, Request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,8 @@ pub enum Answer {
     /// A line with those around it.
     Around(i64),
     Newer,
+    /// The visible lines and those between them, after some came or went.
+    Again,
 }
 
 /// A chat that the window shows.
@@ -93,6 +95,8 @@ pub enum Change {
     OlderLines(Pane),
     /// Newer lines came below the last one.
     NewerLines(Pane),
+    /// The same part of the chat has other lines now.
+    OtherLines(Pane),
     /// The open chat shows this line with those around it.
     LinesAround(i64),
     /// The line that the user wants to see is no longer in the history.
@@ -126,6 +130,8 @@ pub enum Change {
     },
     /// The settings that belong to no network.
     Preferences,
+    /// The user ignores other people than before.
+    Ignored,
     /// The settings file has a mistake, or is right again.
     SettingsFile,
     /// The answer to a search.
@@ -176,6 +182,8 @@ pub struct Model {
     pub preferences: Option<Preferences>,
     /// The number of messages that the user saved.
     pub saved: u32,
+    /// Everyone whom the user ignores.
+    pub ignored: Vec<Ignored>,
     /// What is wrong in the settings file.
     pub mistake: Option<Mistake>,
     /// The background part has sent its networks, so an empty list means that there are none.
@@ -370,10 +378,6 @@ impl Model {
                     Background::Current
                 }))
             }
-            Notice::Preferences { preferences } => {
-                self.preferences = Some(preferences);
-                Some(Change::Preferences)
-            }
             Notice::Networks { networks } => {
                 self.networks = networks;
                 self.writers.clear();
@@ -419,14 +423,10 @@ impl Model {
             Notice::Returned { network, chat, text, reason } => {
                 Some(Change::Returned { place: Place { network, chat }, text, reason })
             }
-            Notice::Settings { settings, messages } => {
-                Some(Change::Settings { settings, messages })
-            }
-            Notice::SettingsFile { mistake } => {
-                self.mistake = mistake;
-                // Until the networks are there, the window cannot know where to show it.
-                self.is_known.then_some(Change::SettingsFile)
-            }
+            Notice::Settings { .. }
+            | Notice::SettingsFile { .. }
+            | Notice::Preferences { .. }
+            | Notice::Ignored { .. } => self.take_settings(notice),
             Notice::Report { title, text } => Some(Change::Report { title, text }),
             Notice::Person { network, person } => Some(Change::Person { network, person }),
             Notice::Channels { .. }
@@ -437,7 +437,8 @@ impl Model {
             Notice::History { .. }
             | Notice::Around { .. }
             | Notice::Newer { .. }
-            | Notice::Members { .. } => self.take_content(notice),
+            | Notice::Members { .. }
+            | Notice::LinesChanged { .. } => self.take_content(notice),
             Notice::Found { number, hits, next } => Some(Change::Found { number, hits, next }),
             Notice::Open { network, chat } => {
                 let place = Place { network, chat };
@@ -458,6 +459,29 @@ impl Model {
                 self.renamed = None;
                 Some(Change::Problem(text))
             }
+        }
+    }
+
+    /// Takes what the settings and the forms show.
+    fn take_settings(&mut self, notice: Notice) -> Option<Change> {
+        match notice {
+            Notice::Settings { settings, messages } => {
+                Some(Change::Settings { settings, messages })
+            }
+            Notice::SettingsFile { mistake } => {
+                self.mistake = mistake;
+                // Until the networks are there, the window cannot know where to show it.
+                self.is_known.then_some(Change::SettingsFile)
+            }
+            Notice::Preferences { preferences } => {
+                self.preferences = Some(preferences);
+                Some(Change::Preferences)
+            }
+            Notice::Ignored { people } => {
+                self.ignored = people;
+                Some(Change::Ignored)
+            }
+            _ => None,
         }
     }
 
@@ -535,6 +559,15 @@ impl Model {
             }
             Notice::Newer { network, chat, lines, has_newer } => {
                 let place = Place { network, chat };
+                // The answer to an earlier question starts below the known lines.
+                let is_again = |open: &OpenChat| {
+                    let last = open.lines().last().map(Line::position);
+                    lines.first().is_none_or(|line| last.is_none_or(|last| line.position() <= last))
+                };
+                if let Some((pane, open)) = self.awaiting(&place, Answer::Again, is_again) {
+                    open.show_again(lines, has_newer);
+                    return Some(Change::OtherLines(pane));
+                }
                 let (pane, open) = self.awaiting(&place, Answer::Newer, |_| true)?;
                 open.add_newer(lines, has_newer);
                 Some(Change::NewerLines(pane))
@@ -544,7 +577,27 @@ impl Model {
                 self.open.as_mut().filter(|open| open.place == place)?.members = members;
                 Some(Change::Members)
             }
+            Notice::LinesChanged { network } => {
+                self.ask_again(&network);
+                None
+            }
             _ => None,
+        }
+    }
+
+    /// Asks for the lines of the visible chats in a network again, because the user sees other ones from now on.
+    fn ask_again(&mut self, network: &str) {
+        for pane in Pane::ALL {
+            let open = self.pane_mut(pane).filter(|open| open.place.network == network);
+            // The first answer has the new lines already.
+            let Some(open) = open.filter(|open| open.is_ready) else { continue };
+            open.awaits = Some(Answer::Again);
+            let first = open.first().unwrap_or(Position { time: i64::MIN, id: 0 });
+            let after = Position { id: first.id.saturating_sub(1), ..first };
+            let count = u32::try_from(open.items.len()).unwrap_or(LARGEST_PAGE);
+            let limit = count.saturating_add(PAGE).min(LARGEST_PAGE);
+            let Place { network, chat } = open.place.clone();
+            self.requests.push(Request::Newer { network, chat, after, limit });
         }
     }
 
@@ -783,6 +836,17 @@ impl OpenChat {
         }
     }
 
+    /// Replaces all lines by those that the user sees from now on. The chat can have more above them too.
+    fn show_again(&mut self, lines: Vec<Line>, has_newer: bool) {
+        self.items.retain(|item| matches!(item, Item::Problem { .. }));
+        (self.has_more, self.has_newer) = (true, has_newer);
+        self.mark(&lines, false);
+        for line in lines {
+            self.add(line);
+        }
+        self.change(0);
+    }
+
     /// The changed lines are mostly at the end.
     fn place_of(&self, line: i64) -> Option<usize> {
         self.items.iter().rposition(|item| matches!(item, Item::Line(other) if other.id == line))
@@ -902,6 +966,33 @@ mod tests {
             Some(Change::Lines)
         );
         assert_eq!(waiting(&model), 1);
+    }
+
+    #[test]
+    fn a_chat_shows_the_same_part_after_lines_came_or_went() {
+        let mut model = model();
+        history(&mut model, (20..=30).map(|id| line(id, id)).collect(), false);
+        let changed = |network: &str| Notice::LinesChanged { network: network.to_owned() };
+        assert_eq!(model.apply(changed("Other"), 0), None);
+        assert_eq!(model.take_requests(), []);
+        assert_eq!(model.apply(changed("Test"), 0), None);
+        let Place { network, chat } = rust();
+        let after = Position { time: 20, id: 19 };
+        let (net, name) = (network.clone(), chat.clone());
+        let request = Request::Newer { network: net, chat: name, after, limit: 211 };
+        assert_eq!(model.take_requests(), [request]);
+        let mut answer = |new: &[i64], has_newer| {
+            let lines = new.iter().map(|id| line(*id, *id)).collect();
+            let (network, chat) = (network.clone(), chat.clone());
+            let change = model.apply(Notice::Newer { network, chat, lines, has_newer }, 0);
+            (change, ids(&model))
+        };
+        // This one belongs to a question from before.
+        assert_eq!(answer(&[31, 32], false), (None, (20..=30).collect()));
+        let change = Some(Change::OtherLines(Pane::Chat));
+        assert_eq!(answer(&[20, 25, 30], false), (change, vec![20, 25, 30]));
+        let open = model.open.as_ref().unwrap();
+        assert!(open.has_more && !open.has_newer && open.is_changed());
     }
 
     #[test]

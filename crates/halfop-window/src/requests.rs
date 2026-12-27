@@ -122,6 +122,7 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Accept,
+    Ignore,
     Delete,
 }
 
@@ -131,6 +132,8 @@ pub struct Bar {
     text: gtk::Label,
     #[cfg_attr(not(test), expect(dead_code, reason = "the tests click on it"))]
     pub accept: gtk::Button,
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests click on it"))]
+    pub ignore: gtk::Button,
     #[cfg_attr(not(test), expect(dead_code, reason = "the tests click on it"))]
     pub delete: gtk::Button,
 }
@@ -150,10 +153,12 @@ impl Bar {
             button
         };
         let delete = button(gettext("Delete"), Choice::Delete);
+        let ignore = button(gettext("Ignore"), Choice::Ignore);
         let accept = button(gettext("Accept"), Choice::Accept);
         accept.add_css_class("suggested-action");
         let buttons = gtk::Box::builder().spacing(6).build();
         buttons.append(&delete);
+        buttons.append(&ignore);
         buttons.append(&accept);
         let view = adw::WrapBox::builder()
             .child_spacing(12)
@@ -163,14 +168,13 @@ impl Bar {
             .build();
         view.append(&text);
         view.append(&buttons);
-        Self { view, text, accept, delete }
+        Self { view, text, accept, ignore, delete }
     }
 
     pub fn show(&self, nick: Option<&str>) {
         self.view.set_visible(nick.is_some());
         if let Some(nick) = nick {
-            let text =
-                gettext("{nick} does not see that you read this. An answer accepts the request.");
+            let text = gettext("{nick} does not see that you read this. An answer accepts it.");
             self.text.set_text(&text.replace("{nick}", nick));
         }
     }

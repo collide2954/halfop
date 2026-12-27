@@ -304,6 +304,7 @@ impl Hub {
         self.notifications.remove_network(&name);
         self.late.retain(|late| late.network != name);
         self.tell(Notice::NetworkRemoved { network: name });
+        self.show_ignored();
     }
 
     /// Whether a change of the settings file matters now. A mistake can be repaired without a window.

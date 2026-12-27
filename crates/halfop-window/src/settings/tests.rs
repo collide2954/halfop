@@ -1,7 +1,7 @@
 use std::iter::successors;
 use std::time::Duration;
 
-use halfop_link::{Chat, Keyword, State};
+use halfop_link::{Chat, Ignored, Keyword, PersonChange, State};
 
 use super::*;
 use crate::screen::{self, frames};
@@ -32,7 +32,7 @@ impl Stage {
         let frame = adw::Window::builder().default_width(width).default_height(700).build();
         frame.set_content(Some(&gtk::Label::new(None)));
         frame.present();
-        settings.open(&frame, &Preferences::default(), &[network()]);
+        settings.open(&frame, &Preferences::default(), &[network()], &[]);
         frames(&frame, 5);
         Self { frame: frame.upcast(), settings, requests }
     }
@@ -244,4 +244,42 @@ fn no_choice_is_cut_in_a_narrow_window() {
     frames(&stage.frame, 30);
     look(stage.settings.chat.borrow().as_ref().unwrap().dialog.upcast_ref());
     assert_eq!(cut, []);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn an_ignored_person_comes_back_and_can_go_again() {
+    let stage = Stage::new();
+    let person =
+        Ignored { network: "Libera.Chat".to_owned(), name: "troll".to_owned(), is_account: true };
+    let group = || {
+        let row = stage.row::<adw::ActionRow>("troll");
+        row.ancestor(adw::PreferencesGroup::static_type()).unwrap()
+    };
+    stage.settings.show_ignored(std::slice::from_ref(&person));
+    assert!(group().is_visible());
+    let row = stage.row::<adw::ActionRow>("troll");
+    assert_eq!(row.subtitle().unwrap(), "Libera.Chat");
+    let button = |part: &gtk::Widget, label: &str| {
+        let button = widgets(part).into_iter().find_map(|widget| {
+            let button = widget.downcast::<gtk::Button>().ok()?;
+            (button.label().as_deref() == Some(label)).then_some(button)
+        });
+        button.unwrap()
+    };
+    let ignore = |is_ignored| Request::ChangePerson {
+        network: "Libera.Chat".to_owned(),
+        nick: "troll".to_owned(),
+        account: Some("troll".to_owned()),
+        change: PersonChange::Ignore(is_ignored),
+    };
+    let group = group();
+    button(row.upcast_ref(), "Stop Ignoring").emit_clicked();
+    assert_eq!(stage.requests.take(), [ignore(false)]);
+    stage.settings.show_ignored(&[]);
+    assert!(!group.is_visible());
+    frames(&stage.frame, 30);
+    let dialog = stage.settings.open.borrow().as_ref().unwrap().dialog.clone();
+    button(dialog.upcast_ref(), "_Undo").emit_clicked();
+    assert_eq!(stage.requests.take(), [ignore(true)]);
 }

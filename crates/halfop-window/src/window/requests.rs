@@ -99,6 +99,7 @@ impl Window {
                 self.link.send(Request::AcceptPerson { network, chat });
                 self.conversation.field.focus();
             }
+            Choice::Ignore => self.ignore(network, chat),
             Choice::Delete => {
                 let link = self.link.clone();
                 let nick = chat.clone();

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use halfop_irc::{Client, Event, Login, Moment, Output, Settings};
 use halfop_link::{
-    Cause, Kind, Network, NetworkSettings, Notice, Password, Position, Query, Request, State,
-    VERSION,
+    Cause, Ignored, Kind, Network, NetworkSettings, Notice, Password, Position, Query, Request,
+    State, VERSION,
 };
 
 use crate::channel_lists::ChannelLists;
@@ -24,6 +24,7 @@ mod arrival;
 mod chats;
 mod commands;
 mod encryption;
+mod ignoring;
 mod keys;
 mod list;
 mod listing;
@@ -257,6 +258,8 @@ pub struct Hub {
     last_connection: u64,
     notifications: Notifications,
     keywords: Keywords,
+    /// The people whom the user ignores, as the windows know them.
+    ignored: Vec<Ignored>,
     /// The setting that systemd got last.
     starts_at_login: bool,
     /// Somebody uses the computer.
@@ -287,6 +290,7 @@ impl Hub {
             keywords: Keywords::new(&file.preferences().notifications.keywords),
             starts_at_login: file.preferences().connections.start_at_login,
             is_present: true,
+            ignored: Vec::new(),
             file,
             watches: Vec::new(),
             wishes: Vec::new(),
@@ -308,6 +312,7 @@ impl Hub {
             hub.networks.clear();
             hub.load().map_err(io::Error::other)?;
         }
+        hub.show_ignored();
         hub.measure_room(now);
         for index in 0..hub.networks.len() {
             let network = &hub.networks[index];
@@ -358,6 +363,7 @@ impl Hub {
         self.answer(window, Notice::Preferences { preferences });
         let networks = self.networks.iter().map(NetworkState::view).collect();
         self.answer(window, Notice::Networks { networks });
+        self.answer(window, Notice::Ignored { people: self.ignored.clone() });
         for network in &self.networks {
             let (network, bytes) = (network.settings.name.clone(), network.client.room());
             self.effects.push_back(Effect::Notice {
@@ -825,6 +831,7 @@ impl Hub {
     fn show_network(&mut self, index: usize) {
         let network = self.networks[index].view();
         self.tell(Notice::Network { network });
+        self.show_ignored();
         // The network can have another name now.
         self.networks[index].room = 0;
         self.show_room(index);

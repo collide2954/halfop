@@ -72,15 +72,25 @@ impl Hub {
         Ok(())
     }
 
+    /// The account of a person, as the server or the message of a request told it.
+    pub(super) fn known_account(&self, index: usize, nick: &str) -> Option<String> {
+        let network = &self.networks[index];
+        account(network, nick).or_else(|| {
+            let line = if let Some(place) = self.place(index, nick) {
+                network.chats[place].chat.request.as_ref()?.id
+            } else {
+                let folded = network.client.support().fold(nick);
+                self.store.waiting_chat(&network.settings.name, &folded).ok()??.1
+            };
+            self.store.account_of(line).ok().flatten()
+        })
+    }
+
     /// The user answers this person, or opens a private chat.
     pub(super) fn accept_chat(&mut self, index: usize, place: usize) -> rusqlite::Result<()> {
-        let network = &self.networks[index];
-        let state = &network.chats[place];
+        let state = &self.networks[index].chats[place];
         let (nick, address) = (state.chat.name.clone(), state.address.clone());
-        let mut account = account(network, &nick);
-        if let Some(line) = state.chat.request.as_ref().filter(|_| account.is_none()) {
-            account = self.store.account_of(line.id)?;
-        }
+        let account = self.known_account(index, &nick);
         let sender =
             Sender { nick: &nick, account: account.as_deref(), address: address.as_deref() };
         self.know(index, place, &sender)
@@ -93,7 +103,12 @@ impl Hub {
     }
 
     /// Accepts a person, whose chat then takes its place in the list.
-    fn know(&mut self, index: usize, place: usize, sender: &Sender<'_>) -> rusqlite::Result<()> {
+    pub(super) fn know(
+        &mut self,
+        index: usize,
+        place: usize,
+        sender: &Sender<'_>,
+    ) -> rusqlite::Result<()> {
         let network = &mut self.networks[index];
         let support = network.client.support();
         network.people.accept(&self.store, &network.settings.name, support, sender)?;
@@ -169,7 +184,7 @@ impl Hub {
 }
 
 /// The account of someone in the channels of the user, or in the last answer of the server.
-fn account(network: &NetworkState, nick: &str) -> Option<String> {
+pub(super) fn account(network: &NetworkState, nick: &str) -> Option<String> {
     let channels = network.client.shared_channels(nick);
     let member = channels.into_iter().find_map(|(_, member)| member.account.clone());
     member.or_else(|| network.people.account(&network.client.support().fold(nick)))

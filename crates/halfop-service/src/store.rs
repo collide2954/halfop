@@ -17,7 +17,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -181,6 +181,11 @@ const MIGRATIONS: [&str; 11] = [
         note TEXT NOT NULL
     ) STRICT;
 ",
+    "
+    -- The user does not see the messages of this person. They are still stored.
+    ALTER TABLE person ADD COLUMN is_ignored INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX person_ignored ON person (network, name) WHERE is_ignored;
+",
 ];
 
 mod list;
@@ -188,6 +193,7 @@ mod people;
 mod search;
 mod servers;
 
+use people::SHOWN;
 pub use people::{Key, Noted};
 pub use search::Found;
 pub use servers::EncryptionRule;
@@ -401,13 +407,8 @@ impl Store {
                  WHERE name = ?1",
             )?
             .query_row([name], |row| {
-                let case_mapping = match row.get(0)? {
-                    1 => CaseMapping::Ascii,
-                    2 => CaseMapping::StrictRfc1459,
-                    _ => CaseMapping::Rfc1459,
-                };
                 Ok(StoredNetwork {
-                    case_mapping,
+                    case_mapping: case_mapping(row.get(0)?),
                     offline_until: row.get(1)?,
                     online_until: row.get(2)?,
                     is_online: row.get(3)?,
@@ -567,6 +568,22 @@ impl Store {
             .query_row(params![network, folded, name, is_channel], read_chat)
     }
 
+    /// The history of a chat that stays closed, or that does not exist yet.
+    pub fn closed_chat(&self, network: &str, folded: &str, name: &str) -> Result<ChatId> {
+        self.database
+            .prepare_cached(
+                "INSERT INTO chat (network, folded, name, is_channel, is_open)
+                 SELECT id, ?2, ?3, 0, 0 FROM network WHERE name = ?1 ON CONFLICT DO NOTHING",
+            )?
+            .execute([network, folded, name])?;
+        self.database
+            .prepare_cached(
+                "SELECT chat.id FROM chat JOIN network ON network.id = chat.network
+                 WHERE network.name = ?1 AND folded = ?2",
+            )?
+            .query_row([network, folded], |row| Ok(ChatId(row.get(0)?)))
+    }
+
     /// Closes a chat. Its history stays, and its place in the list goes.
     pub fn close_chat(&self, chat: ChatId) -> Result<()> {
         self.database
@@ -650,7 +667,7 @@ impl Store {
         let mut lines = self
             .database
             .prepare_cached(&format!(
-                "SELECT {LINE} FROM line WHERE chat = ?1 AND (time, id) < (?2, ?3)
+                "SELECT {LINE} FROM line WHERE chat = ?1 AND (time, id) < (?2, ?3) AND {SHOWN}
                  ORDER BY time DESC, id DESC LIMIT ?4"
             ))?
             .query_map(params![chat.0, before.time, before.id, limit], read_line)?
@@ -663,7 +680,7 @@ impl Store {
     pub fn lines_after(&self, chat: ChatId, after: Position, limit: u32) -> Result<Vec<Line>> {
         self.database
             .prepare_cached(&format!(
-                "SELECT {LINE} FROM line WHERE chat = ?1 AND (time, id) > (?2, ?3)
+                "SELECT {LINE} FROM line WHERE chat = ?1 AND (time, id) > (?2, ?3) AND {SHOWN}
                  ORDER BY time, id LIMIT ?4"
             ))?
             .query_map(params![chat.0, after.time, after.id, limit], read_line)?
@@ -697,7 +714,9 @@ impl Store {
 
     pub fn line(&self, chat: ChatId, line: i64) -> Result<Option<Line>> {
         self.database
-            .prepare_cached(&format!("SELECT {LINE} FROM line WHERE id = ?2 AND chat = ?1"))?
+            .prepare_cached(&format!(
+                "SELECT {LINE} FROM line WHERE id = ?2 AND chat = ?1 AND {SHOWN}"
+            ))?
             .query_row([chat.0, line], read_line)
             .optional()
     }
@@ -764,7 +783,11 @@ impl Store {
     }
 
     pub fn count_saved(&self) -> Result<u32> {
-        self.database.prepare_cached("SELECT count(*) FROM saved")?.query_row([], |row| row.get(0))
+        self.database
+            .prepare_cached(&format!(
+                "SELECT count(*) FROM saved JOIN line ON line.id = saved.line WHERE {SHOWN}"
+            ))?
+            .query_row([], |row| row.get(0))
     }
 
     /// Ends the wait of all messages from the last run of the program. Some of them can be on the server.
@@ -815,11 +838,11 @@ impl Store {
     /// The number of unread messages of other people, and how many of them mention the user.
     pub fn unread(&self, chat: ChatId) -> Result<(u32, u32)> {
         self.database
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT count(*), coalesce(sum(is_mention), 0) FROM line
                  WHERE chat = ?1 AND id > (SELECT seen FROM chat WHERE id = ?1)
-                 AND NOT is_own AND kind IN (0, 1, 2, 12)",
-            )?
+                 AND NOT is_own AND kind IN (0, 1, 2, 12) AND {SHOWN}"
+            ))?
             .query_row([chat.0], |row| Ok((row.get(0)?, row.get(1)?)))
     }
 }
@@ -858,7 +881,12 @@ fn failure(error: io::Error) -> rusqlite::Error {
 
 /// The file itself is broken, so another attempt fails too.
 pub fn is_damage(error: &rusqlite::Error) -> bool {
-    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+    // A damaged page can name a place after the end of the file.
+    let is_short = error
+        .sqlite_error()
+        .is_some_and(|error| error.extended_code.get() == rusqlite::ffi::SQLITE_IOERR_SHORT_READ);
+    let code = error.sqlite_error_code();
+    is_short || matches!(code, Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
 /// Creates an empty file that only the user can read, or takes the rights of others from an old one.
@@ -1064,6 +1092,14 @@ fn read_chat(row: &Row<'_>) -> Result<StoredChat> {
     })
 }
 
+const fn case_mapping(number: i64) -> CaseMapping {
+    match number {
+        1 => CaseMapping::Ascii,
+        2 => CaseMapping::StrictRfc1459,
+        _ => CaseMapping::Rfc1459,
+    }
+}
+
 /// The numbers are in the database, so they never change. The kinds up to 2 count as unread, and 12 too.
 fn kind_to_number(kind: &Kind) -> (i64, Option<Cow<'_, str>>) {
     match kind {
@@ -1148,6 +1184,7 @@ mod tests {
             "ALTER TABLE chat DROP COLUMN request;
              ALTER TABLE person DROP COLUMN is_accepted; DROP TABLE accepted;",
             "DROP TABLE saved;",
+            "DROP INDEX person_ignored; ALTER TABLE person DROP COLUMN is_ignored;",
         ];
         for undo in UNDO[version - 1..].iter().rev() {
             store.database.execute_batch(undo).unwrap();

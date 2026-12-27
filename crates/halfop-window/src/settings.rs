@@ -5,15 +5,19 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use halfop_link::{CopyFormat, Network, Preferences, Request, TEXT_SIZES, WhenClosed, WhenMetered};
+use halfop_link::{
+    CopyFormat, Ignored, Network, Preferences, Request, TEXT_SIZES, WhenClosed, WhenMetered,
+};
 
 use crate::form;
 use crate::model::Place;
 
 mod chat;
+mod ignored;
 mod keywords;
 mod shortcuts;
 
+use ignored::IgnoredPeople;
 use keywords::Keywords;
 
 /// The way to a setting. It serves for reading and for writing.
@@ -51,6 +55,7 @@ struct Open {
     rows: Rc<Rows>,
     networks: NetworkRows,
     keywords: Rc<Keywords>,
+    ignored: Rc<IgnoredPeople>,
 }
 
 pub struct Settings {
@@ -76,6 +81,7 @@ impl Settings {
         parent: &impl IsA<gtk::Widget>,
         preferences: &Preferences,
         networks: &[Network],
+        ignored: &[Ignored],
     ) {
         if self.open.borrow().is_some() {
             return;
@@ -90,19 +96,27 @@ impl Settings {
             .build();
         let keywords = Keywords::new(&dialog, &rows);
         let network_rows = NetworkRows::new(&rows.handlers);
+        let ignored_people = IgnoredPeople::new(&dialog, &rows.handlers);
+        // The search of the library knows only the groups that are visible when their page comes into the dialog.
+        ignored_people.show(ignored);
         dialog.add(&messages(&rows));
         dialog.add(&notifications(&rows, &keywords.group));
-        dialog.add(&privacy(&rows));
+        dialog.add(&privacy(&rows, &ignored_people.group));
         dialog.add(&connections(&rows, &network_rows.group));
         dialog.add(&shortcuts::page(&rows));
-        // The search of the library knows only the groups that are visible when their page comes into the dialog.
         for group in rows.advanced.take() {
             group.set_visible(false);
         }
         let open = Rc::clone(&self.open);
         dialog.connect_closed(move |_| drop(open.take()));
         dialog.present(Some(parent));
-        self.open.replace(Some(Open { dialog, rows, networks: network_rows, keywords }));
+        self.open.replace(Some(Open {
+            dialog,
+            rows,
+            networks: network_rows,
+            keywords,
+            ignored: ignored_people,
+        }));
         self.show(preferences);
         self.show_networks(networks);
     }
@@ -138,6 +152,12 @@ impl Settings {
         let Some(open) = &*open else { return };
         open.rows.show(preferences);
         open.keywords.show(&preferences.notifications.keywords);
+    }
+
+    pub fn show_ignored(&self, people: &[Ignored]) {
+        if let Some(open) = &*self.open.borrow() {
+            open.ignored.show(people);
+        }
     }
 
     pub fn show_networks(&self, networks: &[Network]) {
@@ -370,7 +390,7 @@ fn notifications(rows: &Rc<Rows>, keywords: &adw::PreferencesGroup) -> adw::Pref
     page
 }
 
-fn privacy(rows: &Rc<Rows>) -> adw::PreferencesPage {
+fn privacy(rows: &Rc<Rows>, ignored: &adw::PreferencesGroup) -> adw::PreferencesPage {
     let page = page(&gettext("_Privacy"), "preferences-system-privacy-symbolic");
     let typing = rows.switch(
         &gettext("Show others when I _type"),
@@ -383,6 +403,7 @@ fn privacy(rows: &Rc<Rows>) -> adw::PreferencesPage {
         |preferences| &mut preferences.privacy.away_when_locked,
     );
     page.add(&group("", &[away.upcast_ref(), typing.upcast_ref()]));
+    page.add(ignored);
     let quit = rows.text(&gettext("Message when I _leave a network"), |preferences| {
         &mut preferences.privacy.quit_text
     });

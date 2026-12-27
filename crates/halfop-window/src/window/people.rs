@@ -2,7 +2,8 @@
 
 use std::rc::Weak;
 
-use halfop_link::{Person, State};
+use gettextrs::gettext;
+use halfop_link::{Person, PersonChange, Request, State};
 
 use super::Window;
 use crate::model::Pane;
@@ -38,6 +39,37 @@ impl Window {
         if let Some(place) = self.place_in(pane) {
             self.people.ask(place.network, nick.to_owned());
         }
+    }
+
+    /// Shows the same part of a chat with its new lines. A user at the end stays there.
+    pub(super) fn show_other_lines(&self, pane: Pane) {
+        self.fill_rows(pane);
+        let (conversation, rows) = self.talk(pane);
+        if conversation.shows_end() {
+            conversation.show(0, rows.borrow().list(), true);
+        } else {
+            conversation.show_in_place(rows.borrow().list());
+        }
+    }
+
+    /// Hides the messages of someone, and says how they come back.
+    pub(super) fn ignore(&self, network: String, nick: String) {
+        let title = gettext("You ignore {nick}").replace("{nick}", &nick);
+        let request = move |is_ignored| {
+            let (network, nick) = (network.clone(), nick.clone());
+            let change = PersonChange::Ignore(is_ignored);
+            // The background part knows the account.
+            Request::ChangePerson { network, nick, account: None, change }
+        };
+        self.link.send(request(true));
+        let toast = adw::Toast::builder()
+            .title(title)
+            .use_markup(false)
+            .button_label(gettext("_Undo"))
+            .build();
+        let link = self.link.clone();
+        toast.connect_button_clicked(move |_| link.send(request(false)));
+        self.notices().add_toast(toast);
     }
 
     pub(super) fn show_person(&self, network: &str, person: &Person) {

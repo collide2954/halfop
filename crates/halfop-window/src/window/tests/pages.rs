@@ -264,3 +264,22 @@ fn the_page_of_the_requests_and_that_of_the_mentions_replace_each_other() {
     window.enter_chat();
     assert!(window.requests.rows.borrow()[0].has_focus());
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_page_forgets_the_messages_of_an_ignored_person() {
+    let stage = Stage::new();
+    stage.answer((SEEN - 9..=SEEN).map(|id| line(id, Kind::Message)).collect(), false);
+    stage.asked();
+    stage.window.open_page(sidebar::Page::Saved);
+    let saved = Line { note: Some(String::new()), ..line(SEEN - 5, Kind::Message) };
+    stage.find(&[&[hit("#fedora", saved)]]);
+    let shows = || {
+        let text = format!("This is message {}", SEEN - 5);
+        stage.texts(Shown::Saved).contains(&text)
+    };
+    assert!(shows());
+    stage.tell(Notice::LinesChanged { network: "Test".to_owned() });
+    assert_eq!(stage.find(&[&[]])[0].wanted, [Term::Saved]);
+    assert!(!shows());
+}

@@ -7,6 +7,14 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use super::{ChatId, LINE, Store, read_line};
 
+/// Whether a line is visible. The messages of a person are not while the user ignores that person, under each nick of
+/// the account and under the nick that the user ignores.
+pub const SHOWN: &str = "(is_own OR kind NOT IN (0, 1, 2, 12, 15) OR NOT EXISTS (
+    SELECT 1 FROM person JOIN chat ON chat.network = person.network
+    JOIN network ON network.id = person.network
+    WHERE person.is_ignored AND chat.id = line.chat
+    AND person.name = fold_name(case_mapping, iif(is_account, line.account, line.nick))))";
+
 /// The name under which Halfop knows a person again, in the form that is equal for all its spellings.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -30,6 +38,7 @@ pub struct Noted {
     pub is_starred: bool,
     /// The user takes private messages from this account.
     pub is_accepted: bool,
+    pub is_ignored: bool,
 }
 
 impl Store {
@@ -37,14 +46,15 @@ impl Store {
     pub fn people(&self, network: &str) -> Result<HashMap<Key, Noted>> {
         self.database
             .prepare_cached(
-                "SELECT is_account, person.name, note, is_starred, is_accepted FROM person
+                "SELECT is_account, person.name, note, is_starred, is_accepted, is_ignored FROM person
                  JOIN network ON network.id = person.network WHERE network.name = ?1",
             )?
             .query_map([network], |row| {
                 let name = row.get(1)?;
                 let key = if row.get(0)? { Key::Account(name) } else { Key::Nick(name) };
-                let (note, is_starred, is_accepted) = (row.get(2)?, row.get(3)?, row.get(4)?);
-                Ok((key, Noted { note, is_starred, is_accepted }))
+                let (note, is_starred) = (row.get(2)?, row.get(3)?);
+                let (is_accepted, is_ignored) = (row.get(4)?, row.get(5)?);
+                Ok((key, Noted { note, is_starred, is_accepted, is_ignored }))
             })?
             .collect()
     }
@@ -63,10 +73,11 @@ impl Store {
         }
         self.database
             .prepare_cached(
-                "INSERT INTO person (network, is_account, name, note, is_starred, is_accepted)
-                 SELECT id, ?2, ?3, ?4, ?5, ?6 FROM network WHERE name = ?1
+                "INSERT INTO person (
+                     network, is_account, name, note, is_starred, is_accepted, is_ignored
+                 ) SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM network WHERE name = ?1
                  ON CONFLICT DO UPDATE SET note = excluded.note, is_starred = excluded.is_starred,
-                 is_accepted = excluded.is_accepted",
+                 is_accepted = excluded.is_accepted, is_ignored = excluded.is_ignored",
             )?
             .execute(params![
                 network,
@@ -74,7 +85,8 @@ impl Store {
                 name,
                 noted.note,
                 noted.is_starred,
-                noted.is_accepted
+                noted.is_accepted,
+                noted.is_ignored
             ])?;
         Ok(())
     }
@@ -117,6 +129,27 @@ impl Store {
             .prepare_cached("UPDATE chat SET request = ?2 WHERE id = ?1")?
             .execute(params![chat.0, first])?;
         Ok(())
+    }
+
+    /// Notes the first message in a closed chat, whose sender the user ignores.
+    pub fn wait_closed(&self, chat: ChatId, line: i64) -> Result<()> {
+        self.database
+            .prepare_cached(
+                "UPDATE chat SET request = coalesce(request, ?2) WHERE id = ?1 AND NOT is_open",
+            )?
+            .execute([chat.0, line])?;
+        Ok(())
+    }
+
+    /// The name of a closed chat with messages that came while the user ignored their sender, and the first of them.
+    pub fn waiting_chat(&self, network: &str, folded: &str) -> Result<Option<(String, i64)>> {
+        self.database
+            .prepare_cached(
+                "SELECT chat.name, request FROM chat JOIN network ON network.id = chat.network
+                 WHERE network.name = ?1 AND folded = ?2 AND NOT is_open AND request IS NOT NULL",
+            )?
+            .query_row([network, folded], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
     }
 
     /// The newest message of a request, which starts with this line.

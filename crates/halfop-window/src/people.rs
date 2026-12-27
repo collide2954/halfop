@@ -85,7 +85,7 @@ pub struct Card {
     login: gtk::Label,
     presence: gtk::Label,
     pub star: gtk::ToggleButton,
-    /// The star follows an answer, and not the user.
+    /// The star and the switch follow an answer, and not the user.
     is_following: Cell<bool>,
     pub chat: gtk::Button,
     pub note: adw::EntryRow,
@@ -93,6 +93,7 @@ pub struct Card {
     saved: RefCell<String>,
     own: adw::PreferencesGroup,
     channels: adw::ActionRow,
+    pub ignore: adw::SwitchRow,
     last: adw::PreferencesGroup,
     pub messages: RefCell<Vec<adw::ActionRow>>,
     pub details: adw::ExpanderRow,
@@ -182,6 +183,11 @@ impl Card {
         let own = adw::PreferencesGroup::new();
         own.add(&note);
         own.add(&channels);
+        let ignore = adw::SwitchRow::builder()
+            .title(gettext("Ignore"))
+            .subtitle(gettext("Halfop stores the messages, but does not show them"))
+            .build();
+        own.add(&ignore);
         let last = adw::PreferencesGroup::builder().title(gettext("Last Messages")).build();
         let facts = Facts::new();
         let details = adw::ExpanderRow::builder().title(gettext("Details")).build();
@@ -241,6 +247,7 @@ impl Card {
             saved: RefCell::default(),
             own,
             channels,
+            ignore,
             last,
             messages: RefCell::default(),
             details,
@@ -265,6 +272,12 @@ impl Card {
             card.name_star();
             if !card.is_following.get() {
                 card.change(PersonChange::Star(star.is_active()));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.ignore.connect_active_notify(move |ignore| {
+            if let Some(card) = weak.upgrade().filter(|card| !card.is_following.get()) {
+                card.change(PersonChange::Ignore(ignore.is_active()));
             }
         });
         let weak = Rc::downgrade(self);
@@ -324,6 +337,7 @@ impl Card {
         self.chat.set_visible(!person.is_own);
         self.is_following.set(true);
         self.star.set_active(person.is_starred);
+        self.ignore.set_active(person.is_ignored);
         self.is_following.set(false);
         self.name_star();
         // The user can be typing already.
@@ -332,6 +346,7 @@ impl Card {
             self.saved.replace(person.note.clone());
         }
         self.note.set_visible(!person.is_own);
+        self.ignore.set_visible(!person.is_own);
         self.channels.set_subtitle(&person.channels.join(", "));
         self.channels.set_visible(!person.channels.is_empty());
         self.own.set_visible(!person.is_own || !person.channels.is_empty());

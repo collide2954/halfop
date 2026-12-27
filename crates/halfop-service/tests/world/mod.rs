@@ -41,7 +41,7 @@ pub fn network() -> NetworkSettings {
 }
 
 fn hub(folder: &Path, now: Moment) -> Hub {
-    let store = Store::open(&folder.join("history.db")).unwrap();
+    let (store, _) = Store::open_or_repair(&folder.join("history.db")).unwrap();
     let file = SettingsFile::open(&folder.join("settings.toml"), &folder.join("good.toml"));
     let mut hub = Hub::new(store, file, now).unwrap();
     hub.lists = Some(ChannelLists::new(folder.join("channels")));

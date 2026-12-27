@@ -434,6 +434,8 @@ impl Hub {
         let folded = network.client.support().fold(chat);
         let Some(state) = network.chats.iter().find(|chat| chat.folded == folded) else { return };
         match self.store.delete_for_all(state.id, id, by) {
+            // The user does not see the line of someone whom they ignore.
+            Ok(Some(line)) if matches!(self.store.line(state.id, line.id), Ok(None)) => {}
             Ok(Some(line)) => {
                 let (network, chat) = (network.settings.name.clone(), state.chat.name.clone());
                 let place = line.id;
@@ -447,7 +449,7 @@ impl Hub {
     }
 
     /// Counts the unread messages of a chat after one of its messages has gone, which can also be in a notification.
-    fn count_again(&mut self, index: usize, folded: &str, line: i64) {
+    pub(super) fn count_again(&mut self, index: usize, folded: &str, line: i64) {
         let network = &mut self.networks[index];
         let Some(state) = network.chats.iter_mut().find(|chat| chat.folded == folded) else {
             return;
@@ -607,6 +609,21 @@ impl Hub {
             || network.online.is_some_and(|online| {
                 online.time.as_second() - line.time.as_second() > CLOCK_ERROR
             });
+        let account = self.writer(index, line);
+        let new = NewLine {
+            time: line.time.as_millisecond(),
+            nick: &line.nick,
+            account: account.as_deref(),
+            kind: kind.clone(),
+            text: &line.text,
+            is_own: line.is_own,
+            is_mention,
+            message: line.id.as_deref(),
+            delivery: Delivery::Sent,
+        };
+        if self.is_hidden(index, line, kind) {
+            return self.add_hidden(index, chat, &new, is_old, now);
+        }
         let (place, is_request) = if can_open && !chat.is_empty() {
             self.meet(index, chat, line, kind)?
         } else {
@@ -616,17 +633,7 @@ impl Hub {
         self.end_mutes(now);
         let network = &mut self.networks[index];
         let state = &mut network.chats[place];
-        let new = NewLine {
-            time: state.place_in_time(line.time.as_millisecond(), is_old, now),
-            nick: &line.nick,
-            account: line.account.as_deref(),
-            kind: kind.clone(),
-            text: &line.text,
-            is_own: line.is_own,
-            is_mention,
-            message: line.id.as_deref(),
-            delivery: Delivery::Sent,
-        };
+        let new = NewLine { time: state.place_in_time(new.time, is_old, now), ..new };
         let Some(line) = self.store.add_line(state.id, &new)? else { return Ok(()) };
         if is_request {
             self.wait_for_answer(index, place, line.clone())?;

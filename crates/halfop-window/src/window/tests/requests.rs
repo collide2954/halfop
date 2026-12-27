@@ -1,5 +1,8 @@
 //! Tests of the first messages of people whom the user does not know yet.
 
+use halfop_link::PersonChange;
+
+use super::list::button;
 use super::*;
 use crate::sidebar::Page;
 
@@ -127,4 +130,25 @@ fn a_link_to_a_person_opens_the_private_chat() {
     stage.tell(Notice::Chat { network: "Test".to_owned(), chat: chat("Cleo") });
     stage.tell(Notice::Open { network: "Test".to_owned(), chat: "Cleo".to_owned() });
     assert_eq!(stage.window.place_in(Pane::Chat).unwrap().chat, "Cleo");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_user_can_take_back_that_they_ignore_someone() {
+    let stage = Stage::with_requests(&["cleo"]);
+    let row = stage.window.requests.rows.borrow()[0].clone();
+    ActionRowExt::activate(&row);
+    stage.asked();
+    let ignore = |is_ignored| {
+        let (network, nick) = ("Test".to_owned(), "cleo".to_owned());
+        let change = PersonChange::Ignore(is_ignored);
+        Request::ChangePerson { network, nick, account: None, change }
+    };
+    stage.window.request_bar.ignore.emit_clicked();
+    assert_eq!(stage.asked(), [ignore(true)]);
+    stage.tell(closed("cleo"));
+    assert_eq!(stage.open_name().as_deref(), Some("#fedora"));
+    stage.asked();
+    button(stage.window.conversation.notices.upcast_ref(), "_Undo").unwrap().emit_clicked();
+    assert_eq!(stage.asked(), [ignore(false)]);
 }

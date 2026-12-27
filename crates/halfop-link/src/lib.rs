@@ -444,6 +444,15 @@ pub enum Notice {
         network: String,
         person: Box<Person>,
     },
+    /// Everyone whom the user ignores. It comes to a new window and after each change.
+    Ignored {
+        people: Vec<Ignored>,
+    },
+    /// Other lines are visible in the chats of this network now, because the user ignores someone or no longer does. A
+    /// window asks again for those that it shows.
+    LinesChanged {
+        network: String,
+    },
     /// The window opens this chat, because its user asked for it.
     Open {
         network: String,
@@ -1147,6 +1156,8 @@ pub struct Person {
     /// This is the user.
     pub is_own: bool,
     pub is_starred: bool,
+    /// The user does not see the messages of this person, and [`Person::last`] is empty.
+    pub is_ignored: bool,
     /// The text that the user wrote about the person.
     pub note: String,
     /// The channels in which both are.
@@ -1184,11 +1195,23 @@ pub struct Details {
     pub is_encrypted: bool,
 }
 
+/// Someone whom the user ignores on a network.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Ignored {
+    pub network: String,
+    pub name: String,
+    /// The name is an account, and otherwise the nick of someone without one.
+    pub is_account: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PersonChange {
     Note(String),
     Star(bool),
+    /// The messages of the person are stored and hidden until the user ends this.
+    Ignore(bool),
 }
 
 #[cfg(test)]

@@ -104,6 +104,24 @@ impl People {
         })
     }
 
+    /// The names of everyone whom the user ignores, and whether each of them is an account.
+    pub fn ignored(&self) -> impl Iterator<Item = (&String, bool)> {
+        let ignored = self.noted.iter().filter(|(_, noted)| noted.is_ignored);
+        ignored.map(|(key, _)| match key {
+            Key::Account(name) => (name, true),
+            Key::Nick(name) => (name, false),
+        })
+    }
+
+    /// The user ignores an account under each nick, and someone without an account under this one.
+    pub fn is_ignored(&self, support: &Support, nick: &str, account: Option<&str>) -> bool {
+        let account = account.map(|account| Key::Account(support.fold(account)));
+        [Some(Key::Nick(support.fold(nick))), account]
+            .into_iter()
+            .flatten()
+            .any(|key| self.noted.get(&key).is_some_and(|noted| noted.is_ignored))
+    }
+
     /// Takes private messages from this person from now on. The account counts under each nick.
     pub fn accept(
         &mut self,
@@ -220,13 +238,17 @@ impl Hub {
         change: PersonChange,
         now: Moment,
     ) {
+        // The bar of a request does not know the account.
+        let known = account.map(str::to_owned).or_else(|| self.known_account(index, nick));
         let network = &mut self.networks[index];
         let (name, support) = (&network.settings.name, network.client.support());
-        let person = (nick, account);
+        let person = (nick, known.as_deref());
+        let changes_lines = matches!(change, PersonChange::Ignore(_));
         let result =
             network.people.change(&self.store, name, support, person, |noted| match change {
                 PersonChange::Note(note) => note.trim().clone_into(&mut noted.note),
                 PersonChange::Star(is_starred) => noted.is_starred = is_starred,
+                PersonChange::Ignore(is_ignored) => noted.is_ignored = is_ignored,
             });
         if let Err(error) = result {
             self.store_failed(&error);
@@ -236,6 +258,10 @@ impl Hub {
             channels.into_iter().map(|(channel, _)| channel.name.clone()).collect();
         for channel in channels {
             self.members_changed(index, &channel, now);
+        }
+        if changes_lines {
+            self.show_ignored();
+            self.lines_changed(index, nick);
         }
         self.tell_person(index, nick);
     }
@@ -263,7 +289,9 @@ impl Hub {
             // Nobody is there to ask, so the last message tells who it was.
             _ => last.first().map(|hit| self.store.account_of(hit.line.id)).transpose()?.flatten(),
         };
-        let noted = network.people.noted(network.client.support(), nick, account.as_deref());
+        let support = network.client.support();
+        let noted = network.people.noted(support, nick, account.as_deref());
+        let is_ignored = network.people.is_ignored(support, nick, account.as_deref());
         let answer = answer.cloned().unwrap_or_default();
         let person = Person {
             nick: member.map_or(nick, |member| &member.nick).to_owned(),
@@ -271,9 +299,10 @@ impl Hub {
             presence,
             is_own: network.client.support().is_same(nick, network.client.nick()),
             is_starred: noted.is_starred,
+            is_ignored,
             note: noted.note,
             channels: shared.into_iter().map(|(channel, _)| channel.name.clone()).collect(),
-            last,
+            last: if is_ignored { Vec::new() } else { last },
             details: Details {
                 real_name: answer.real_name.map(|name| plain(&name)),
                 address: answer.address,
@@ -285,11 +314,12 @@ impl Hub {
         Ok(Notice::Person { network: network.settings.name.clone(), person: Box::new(person) })
     }
 
-    /// The last messages of a person in all chats of a network, with the newest first.
+    /// The last messages of a person in all chats of a network, with the newest first. Hidden ones are there too, because
+    /// they tell the account.
     fn last_messages(&self, index: usize, nick: &str) -> rusqlite::Result<Vec<Hit>> {
         let network = self.networks[index].settings.name.clone();
         let wanted = vec![Term::Nick(nick.to_owned()), Term::Network(network)];
         let query = Query { wanted, ..Query::default() };
-        Ok(self.store.search(&query, None, LAST)?.hits)
+        Ok(self.store.search_all(&query, None, LAST)?.hits)
     }
 }
