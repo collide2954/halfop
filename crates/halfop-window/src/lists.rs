@@ -8,10 +8,11 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib::BoxedAnyObject;
 use gtk::{gio, glib};
-use halfop_link::{Delivery, Kind, Member};
+use halfop_link::{Delivery, Kind, Line, Member};
 
 use crate::color::{self, Theme};
 use crate::rows::{self, Row};
+use crate::selection::Selection;
 use crate::{address, person, text};
 
 /// A list whose rows are values. Only the changed rows are drawn again.
@@ -23,6 +24,7 @@ pub struct List {
     items: Items,
     /// Fills one of these rows with its value.
     fill: Option<Fill>,
+    selection: Rc<Cell<Option<Selection>>>,
 }
 
 type Fill = Rc<dyn Fn(&gtk::ListItem)>;
@@ -37,7 +39,7 @@ impl List {
         );
         view.add_css_class(class);
         view.update_property(&[gtk::accessible::Property::Label(label)]);
-        Self { view, store, items: Rc::default(), fill: None }
+        Self { view, store, items: Rc::default(), fill: None, selection: Rc::default() }
     }
 
     pub fn len(&self) -> u32 {
@@ -62,6 +64,109 @@ impl List {
         };
         self.items.borrow_mut().retain(|item| item.upgrade().is_some());
         self.items.borrow().iter().filter_map(glib::WeakRef::upgrade).filter_map(visible).max()
+    }
+
+    /// The messages that GTK has made a row for, with these rows.
+    fn visible_messages(&self) -> Vec<(gtk::Widget, Line)> {
+        let items = self.items.borrow();
+        let items = items.iter().filter_map(glib::WeakRef::upgrade);
+        let message = |item: gtk::ListItem| {
+            let row = item.child().filter(WidgetExt::is_mapped)?;
+            let object = item.item().and_downcast::<BoxedAnyObject>()?;
+            match &*object.borrow::<Row>() {
+                Row::Message { line, .. } => Some((row, line.clone())),
+                _ => None,
+            }
+        };
+        items.filter_map(message).collect()
+    }
+
+    /// The message that is nearest to a height in the view, and whether it is really there.
+    pub fn message_at(&self, y: f64) -> Option<(Line, bool)> {
+        let distance = |row: &gtk::Widget| {
+            let bounds = row.compute_bounds(&self.view)?;
+            let (top, height) = (f64::from(bounds.y()), f64::from(bounds.height()));
+            Some((top - y).max(y - top - height).max(0.0))
+        };
+        let messages = self.visible_messages().into_iter();
+        let messages = messages.filter_map(|(row, line)| Some((distance(&row)?, line)));
+        let nearest = messages.min_by(|one, other| one.0.total_cmp(&other.0));
+        nearest.map(|(distance, line)| (line, distance <= 0.0))
+    }
+
+    /// The message whose text has the focus.
+    pub fn focused(&self) -> Option<(gtk::Widget, Line)> {
+        self.visible_messages().into_iter().find(|(row, _)| has_focus(row))
+    }
+
+    /// The row of a message, while GTK has made it.
+    pub fn row_of(&self, id: i64) -> Option<gtk::Widget> {
+        self.visible_messages().into_iter().find(|(_, line)| line.id == id).map(|(row, _)| row)
+    }
+
+    /// The addresses at a point of the view. Outside of all texts, there are none.
+    pub fn links_at(&self, x: f64, y: f64) -> Vec<String> {
+        let label = self.view.pick(x, y, gtk::PickFlags::DEFAULT).and_downcast::<gtk::Label>();
+        let line = self.message_at(y).filter(|(_, is_there)| *is_there);
+        let (Some(label), Some((line, _))) = (label, line) else { return Vec::new() };
+        #[expect(clippy::cast_possible_truncation, reason = "no screen is that large")]
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let Some(point) = self.view.compute_point(&label, &point) else { return Vec::new() };
+        let (left, top) = label.layout_offsets();
+        let unit = |value: f32, start: i32| {
+            (pixel(f64::from(value)) - start).saturating_mul(gtk::pango::SCALE)
+        };
+        let (is_inside, index, _) =
+            label.layout().xy_to_index(unit(point.x(), left), unit(point.y(), top));
+        let shown = label.text();
+        let before = usize::try_from(index).ok().and_then(|index| shown.get(..index));
+        let letter = before.filter(|_| is_inside).map(|before| before.chars().count());
+        letter.map_or_default(|letter| text::links(&line.text, Some(letter)))
+    }
+
+    /// The letters that the user selected inside one message, with that message.
+    pub fn selected_text(&self) -> Option<(Line, String)> {
+        let mut messages = self.visible_messages().into_iter();
+        messages
+            .find_map(|(row, line)| Some((selected_in(&content_of(&row)?, &line)?, line)))
+            .map(|(text, line)| (line, text))
+    }
+
+    /// Ends the selection of letters in a message, whose text no longer follows the pointer after this. Without a
+    /// reset, it would open a link when the button goes up somewhere else.
+    pub fn end_text_selection(&self, id: i64) {
+        let Some(content) = self.row_of(id).as_ref().and_then(content_of) else { return };
+        for controller in content.observe_controllers().iter::<glib::Object>().flatten() {
+            controller.downcast_ref::<gtk::EventController>().inspect(|part| part.reset());
+        }
+        content.select_region(0, 0);
+    }
+
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection.get()
+    }
+
+    /// Selects messages as a whole, or none.
+    pub fn select(&self, selection: Option<Selection>) {
+        if self.selection.replace(selection) == selection {
+            return;
+        }
+        for (row, line) in self.visible_messages() {
+            if let Some(shown) = row.first_child() {
+                show_selected(&shown, &line, selection);
+            }
+        }
+    }
+
+    /// The selected messages from the first to the last, also those outside of the window.
+    pub fn selected(&self) -> Vec<Line> {
+        let Some(selection) = self.selection.get() else { return Vec::new() };
+        let rows = self.store.iter::<BoxedAnyObject>().filter_map(Result::ok);
+        let message = |object: BoxedAnyObject| match &*object.borrow::<Row>() {
+            Row::Message { line, .. } if selection.has(line.position()) => Some(line.clone()),
+            _ => None,
+        };
+        rows.filter_map(message).collect()
     }
 
     /// The place of the first row that has a property.
@@ -136,6 +241,26 @@ pub fn replace<T: Clone + PartialEq + 'static>(store: &gio::ListStore, new: &[T]
     if removed > 0 || !added.is_empty() {
         let added: Vec<_> = added.iter().cloned().map(BoxedAnyObject::new).collect();
         store.splice(number(start), number(removed), &added);
+    }
+}
+
+/// The label with the text of a message.
+fn content_of(row: &gtk::Widget) -> Option<gtk::Label> {
+    children::<gtk::Label>(&row.first_child()?.last_child()?).into_iter().nth(1)
+}
+
+/// The selected letters of a message with whole links.
+fn selected_in(content: &gtk::Label, line: &Line) -> Option<String> {
+    let number = |letter: i32| usize::try_from(letter).unwrap_or_default();
+    let (start, end) = content.selection_bounds()?;
+    Some(text::copy(&line.text, number(start), number(end)))
+}
+
+fn show_selected(shown: &gtk::Widget, line: &Line, selection: Option<Selection>) {
+    if selection.is_some_and(|selection| selection.has(line.position())) {
+        shown.add_css_class("selected");
+    } else {
+        shown.remove_css_class("selected");
     }
 }
 
@@ -237,24 +362,7 @@ pub fn messages(
         // The style sheet decides the width, whatever the nick is.
         nick.set_max_width_chars(1);
         explain_cut(&nick);
-        let content = label("content");
-        content.set_xalign(0.0);
-        content.set_hexpand(true);
-        content.set_wrap(true);
-        content.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        address::guard(&content);
-        let weak = item.downgrade();
-        content.connect_copy_clipboard(move |label| {
-            let object = weak.upgrade().and_then(|item| item.item());
-            let Some(object) = object.and_downcast::<BoxedAnyObject>() else { return };
-            if let (Row::Message { line, .. }, Some((start, end))) =
-                (&*object.borrow::<Row>(), label.selection_bounds())
-            {
-                let number = |letter: i32| usize::try_from(letter).unwrap_or_default();
-                label.clipboard().set_text(&text::copy(&line.text, number(start), number(end)));
-                glib::signal::signal_stop_emission_by_name(label, "copy-clipboard");
-            }
-        });
+        let content = content(item);
         let line = gtk::Box::builder().spacing(12).css_classes(["line"]).build();
         let body = gtk::Box::builder().hexpand(true).valign(gtk::Align::BaselineFill).build();
         body.append(&nick);
@@ -288,6 +396,8 @@ pub fn messages(
     });
     let layout = layout.clone();
     let settle: Rc<dyn Fn(Settle, Vec<i64>)> = Rc::new(settle);
+    let selection = Rc::new(Cell::new(None));
+    let selected = Rc::clone(&selection);
     let fill: Fill = Rc::new(move |item: &gtk::ListItem| {
         let (Some(object), Some(row)) =
             (item.item().and_downcast::<BoxedAnyObject>(), item.child().and_downcast::<gtk::Box>())
@@ -296,8 +406,14 @@ pub fn messages(
         };
         let value = object.borrow::<Row>();
         bind(item, &row, &value, &layout);
-        if let Row::Unsent { text, lines } = &*value {
-            add_buttons(&row, text, lines, &settle);
+        match &*value {
+            Row::Unsent { text, lines } => add_buttons(&row, text, lines, &settle),
+            Row::Message { line, .. } => {
+                if let Some(shown) = row.first_child() {
+                    show_selected(&shown, line, selected.get());
+                }
+            }
+            _ => {}
         }
     });
     let (bound, colored) = (Rc::clone(&fill), Rc::clone(&fill));
@@ -314,7 +430,34 @@ pub fn messages(
             colored(&item);
         }
     });
-    List { items, fill: Some(fill), ..List::new(&factory, "messages", &gettext("Messages")) }
+    List {
+        items,
+        fill: Some(fill),
+        selection,
+        ..List::new(&factory, "messages", &gettext("Messages"))
+    }
+}
+
+/// The text of a message, whose copy has whole links.
+fn content(item: &gtk::ListItem) -> gtk::Label {
+    let content = label("content");
+    content.set_xalign(0.0);
+    content.set_hexpand(true);
+    content.set_wrap(true);
+    content.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    address::guard(&content);
+    let weak = item.downgrade();
+    content.connect_copy_clipboard(move |label| {
+        let object = weak.upgrade().and_then(|item| item.item());
+        let Some(object) = object.and_downcast::<BoxedAnyObject>() else { return };
+        if let Row::Message { line, .. } = &*object.borrow::<Row>()
+            && let Some(text) = selected_in(label, line)
+        {
+            label.clipboard().set_text(&text);
+            glib::signal::signal_stop_emission_by_name(label, "copy-clipboard");
+        }
+    });
+    content
 }
 
 /// Few messages have a problem, so only their rows get these widgets.

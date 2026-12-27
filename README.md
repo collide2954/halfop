@@ -14,6 +14,7 @@ Halfop is at an early stage and has no release yet. This works today:
 - A local history of every message, with a [search](docs/search.md)
 - A [list of chats](docs/list.md) in your own order, with pinned, muted and detached ones
 - A [peek](docs/peek.md) at a chat, which stays unread
+- A menu for each [message](docs/messages.md), and a copy of several messages with their times and nicks
 - A new connection after sleep or a lost network
 
 Spell check and image previews come next. Later versions get columns with several chats, proxies, bots and tools for

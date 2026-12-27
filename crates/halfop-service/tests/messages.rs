@@ -400,3 +400,61 @@ fn a_closed_chat_sends_nothing_later() {
     assert!(matches!(world.state(), State::Online));
     world.act(|hub, _, _| hub.window_closed(WINDOW));
 }
+
+fn delete(chat: &str, line: i64) -> Request {
+    Request::Delete { network: "Test".to_owned(), chat: chat.to_owned(), line }
+}
+
+#[test]
+fn a_deleted_message_goes_from_the_own_history_and_stays_away() {
+    let mut world = with_echo();
+    world.receive("@msgid=a :ben!b@test PRIVMSG #rust :ada: a secret");
+    world.receive("@msgid=b :ben!b@test PRIVMSG #rust :hello");
+    let line = world.line("#rust", "ada: a secret");
+    world.wait(10);
+    world.effects.clear();
+    world.request(delete("#rust", line));
+    let removed = Notice::LineRemoved { network: "Test".into(), chat: "#rust".into(), line };
+    assert!(world.notices().contains(&&removed));
+    assert_eq!((world.chat("#rust").unread, world.chat("#rust").mentions), (1, 0));
+    let is_removal = |effect: &Effect| matches!(effect, Effect::Notification(Change::Remove(_)));
+    assert!(world.effects.iter().any(is_removal), "the notification has the text too");
+    assert_eq!(world.sent(), [""; 0], "the others keep their messages");
+
+    // The server sends the last messages again after a lost connection.
+    world.receive("@msgid=a :ben!b@test PRIVMSG #rust :ada: a secret");
+    assert_eq!(world.history("#rust"), ["ada ", "ben hello"]);
+    world.effects.clear();
+    world.request(delete("#rust", line));
+    assert_eq!(world.effects, []);
+}
+
+#[test]
+fn a_message_that_the_server_does_not_have_yet_cannot_be_deleted() {
+    let mut world = with_echo();
+    world.say("#rust", "hello");
+    let line = world.line("#rust", "hello");
+    world.request(delete("#rust", line));
+    assert_eq!(world.own_lines("#rust"), ["w hello"]);
+    world.receive("@msgid=a :ada!a@test PRIVMSG #rust :hello");
+    world.request(delete("#rust", line));
+    assert_eq!(world.own_lines("#rust"), [""; 0]);
+}
+
+#[test]
+fn a_private_chat_opens_before_its_first_message() {
+    let mut world = with_echo();
+    let talk = |nick: &str| Request::Talk { network: "Test".to_owned(), nick: nick.to_owned() };
+    world.request(talk("ben"));
+    let open = Notice::Open { network: "Test".into(), chat: "ben".into() };
+    assert!(world.chat("ben").is_joined);
+    assert_eq!(world.notices().last(), Some(&&open));
+    world.effects.clear();
+    world.request(talk("BEN"));
+    assert_eq!(world.notices(), [&open], "it is the same chat");
+    for nick in ["#rust", "NickServ", "ben,carl", ""] {
+        world.effects.clear();
+        world.request(talk(nick));
+        assert_eq!(world.problems().len(), 1, "{nick}");
+    }
+}

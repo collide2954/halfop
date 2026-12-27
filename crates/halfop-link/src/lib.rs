@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -121,6 +121,17 @@ pub enum Request {
         network: String,
         chat: String,
         line: i64,
+    },
+    /// Removes a message from the history of the user. All others keep theirs.
+    Delete {
+        network: String,
+        chat: String,
+        line: i64,
+    },
+    /// Opens a private chat, which can be empty.
+    Talk {
+        network: String,
+        nick: String,
     },
     /// Requests the newest lines, or for those before a line.
     History {

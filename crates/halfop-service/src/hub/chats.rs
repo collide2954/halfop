@@ -3,11 +3,12 @@
 use std::io;
 use std::time::Duration;
 
-use halfop_irc::{Client, Moment};
+use halfop_irc::{Client, Moment, is_service};
 use halfop_link::{Chat, Delivery, Kind, Member, Mute, Notice, Section};
 use rusqlite::ErrorCode;
 
 use super::absence::Absence;
+use super::speech::is_person;
 use super::{ANSWER_TIME, CLOCK_ERROR, Hub, MEMBERS_PAUSE, NetworkState, WindowId, Wish};
 use crate::command;
 use crate::mention::mentions;
@@ -146,6 +147,28 @@ impl Hub {
         Ok(())
     }
 
+    /// Opens a private chat, also before its first message.
+    pub(super) fn talk(
+        &mut self,
+        window: WindowId,
+        index: usize,
+        nick: &str,
+    ) -> Result<(), String> {
+        if !is_person(nick) || is_service(nick) {
+            return Err(format!("A private chat with \"{nick}\" is not possible"));
+        }
+        match self.open_chat(index, nick) {
+            Ok(place) => {
+                let network = &self.networks[index];
+                let (network, chat) =
+                    (network.settings.name.clone(), network.chats[place].chat.name.clone());
+                self.answer(window, Notice::Open { network, chat });
+            }
+            Err(error) => self.store_failed(&error),
+        }
+        Ok(())
+    }
+
     /// Opens a channel in this window once the user is in it.
     pub(super) fn wish(&mut self, window: WindowId, network: String, channel: String) {
         self.wishes.retain(|wish| wish.window != window);
@@ -276,6 +299,36 @@ impl Hub {
                 self.notifications.seen(&subject, line, chat.count());
                 self.tell(Notice::Chat { network: subject.network, chat });
             }
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// Removes a message from the history of the user.
+    pub(super) fn delete_message(&mut self, index: usize, chat: &str, line: i64) {
+        let network = &mut self.networks[index];
+        // The server can still take such a message, or refuse it.
+        if network.outgoing.iter().any(|own| own.is(line)) {
+            return;
+        }
+        let folded = network.client.support().fold(chat);
+        let Some(state) = network.chats.iter_mut().find(|chat| chat.folded == folded) else {
+            return;
+        };
+        let is_gone = self.store.delete_message(state.id, line);
+        let is_gone = is_gone.and_then(|is_gone| Ok((is_gone, self.store.unread(state.id)?)));
+        match is_gone {
+            Ok((true, (unread, mentions))) => {
+                let has_changed = unread != state.chat.unread;
+                (state.chat.unread, state.chat.mentions) = (unread, mentions);
+                let (network, chat) = (network.settings.name.clone(), state.chat.clone());
+                let subject = Subject { network: network.clone(), chat: chat.name.clone() };
+                self.notifications.deleted(&subject, line, chat.count());
+                self.tell(Notice::LineRemoved { network, chat: chat.name.clone(), line });
+                if has_changed {
+                    self.tell(Notice::Chat { network: subject.network, chat });
+                }
+            }
+            Ok((false, _)) => {}
             Err(error) => self.store_failed(&error),
         }
     }

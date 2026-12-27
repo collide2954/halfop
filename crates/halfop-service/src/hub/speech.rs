@@ -428,6 +428,11 @@ impl Hub {
 }
 
 impl Outgoing {
+    /// Whether this is the message of a line.
+    pub const fn is(&self, line: i64) -> bool {
+        self.line == line
+    }
+
     /// When the message no longer waits.
     pub fn end(&self) -> Option<Instant> {
         match self.step {

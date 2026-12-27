@@ -182,6 +182,15 @@ impl Notifications {
         self.forget_empty();
     }
 
+    /// The user deleted a message, so its text goes from the screen too.
+    pub fn deleted(&mut self, subject: &Subject, line: i64, count: u32) {
+        let is_it = |news: &Option<News>| news.as_ref().and_then(News::line) == Some(line);
+        let mut entries = self.entries.iter();
+        if entries.any(|it| it.subject == *subject && (is_it(&it.waiting) || is_it(&it.shown))) {
+            self.seen(subject, line, count);
+        }
+    }
+
     /// The network cannot be reached. This comes again after each attempt.
     pub fn away(&mut self, network: &str, reason: &str, now: Instant) {
         let is_online = self.is_online;

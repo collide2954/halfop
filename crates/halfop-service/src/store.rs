@@ -17,7 +17,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -124,6 +124,14 @@ const MIGRATIONS: [&str; 7] = [
         SELECT count(*) FROM chat AS other WHERE other.network = chat.network
         AND (NOT other.is_channel, other.id) < (NOT chat.is_channel, chat.id)
     );
+",
+    "
+    -- The IDs of the messages that the user deleted. The server can send them again from its own history.
+    CREATE TABLE deleted (
+        chat INTEGER NOT NULL REFERENCES chat ON DELETE CASCADE,
+        message TEXT NOT NULL,
+        PRIMARY KEY (chat, message)
+    ) STRICT, WITHOUT ROWID;
 ",
 ];
 
@@ -411,6 +419,10 @@ impl Store {
                         params![id, other],
                     )?;
                     change.execute(
+                        "UPDATE OR IGNORE deleted SET chat = ?2 WHERE chat = ?1",
+                        params![id, other],
+                    )?;
+                    change.execute(
                         "UPDATE chat SET is_open = max(chat.is_open, old.is_open),
                          seen = max(chat.seen, old.seen)
                          FROM (SELECT is_open, seen FROM chat WHERE id = ?1) AS old WHERE id = ?2",
@@ -532,7 +544,7 @@ impl Store {
         })
     }
 
-    /// Adds a line. A message that the chat already has changes nothing and returns `None`.
+    /// Adds a line. A message that the chat already has, or that the user deleted, changes nothing and returns `None`.
     pub fn add_line(&self, chat: ChatId, line: &NewLine<'_>) -> Result<Option<Line>> {
         let (kind, who) = kind_to_number(&line.kind);
         let id = self
@@ -540,7 +552,8 @@ impl Store {
             .prepare_cached(
                 "INSERT INTO line
                  (chat, time, nick, account, kind, who, text, is_own, is_mention, message, delivery)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+                 WHERE NOT EXISTS (SELECT 1 FROM deleted WHERE chat = ?1 AND message = ?10)
                  ON CONFLICT DO NOTHING RETURNING id",
             )?
             .query_row(
@@ -638,6 +651,20 @@ impl Store {
     pub fn delete_line(&self, line: i64) -> Result<()> {
         self.database.prepare_cached("DELETE FROM line WHERE id = ?1")?.execute([line])?;
         Ok(())
+    }
+
+    /// Deletes a message of a chat for good, and says whether it was there.
+    pub fn delete_message(&self, chat: ChatId, line: i64) -> Result<bool> {
+        self.together(|change| {
+            change.execute(
+                "INSERT OR IGNORE INTO deleted (chat, message) SELECT chat, message FROM line
+                 WHERE id = ?2 AND chat = ?1 AND message IS NOT NULL",
+                [chat.0, line],
+            )?;
+            let count =
+                change.execute("DELETE FROM line WHERE id = ?2 AND chat = ?1", [chat.0, line])?;
+            Ok(count > 0)
+        })
     }
 
     /// Ends the wait of all messages from the last run of the program. Some of them can be on the server.
@@ -786,6 +813,7 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
           substr(folded, 1, 1) IN ('#', '&', '+', '!') AS is_channel
           FROM chat ORDER BY network, folded)",
     );
+    copy_rows(&old, to, "deleted", "deleted");
     let columns = common_columns(&old, to, "line", "line");
     let count = "SELECT count(*) FROM line INDEXED BY line_by_time";
     let all = old.query_row(count, [], |row| row.get::<_, i64>(0)).ok();
@@ -1002,6 +1030,7 @@ mod tests {
              ALTER TABLE network DROP COLUMN is_online;",
             "ALTER TABLE chat DROP COLUMN mutes_mentions; ALTER TABLE chat DROP COLUMN pin;
              ALTER TABLE chat DROP COLUMN is_detached; ALTER TABLE chat DROP COLUMN position;",
+            "DROP TABLE deleted;",
         ];
         for undo in UNDO[version - 1..].iter().rev() {
             store.database.execute_batch(undo).unwrap();
@@ -1275,6 +1304,28 @@ mod tests {
         assert!(store.add_line(rust, &line).unwrap().is_some());
         assert!(store.add_line(rust, &line).unwrap().is_none());
         assert!(store.add_line(gtk, &line).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_deleted_message_never_returns() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.open_chat("Test", "#a{", "#a{", true).unwrap().id;
+        let other = store.open_chat("Test", "#a[", "#a[", true).unwrap().id;
+        let sent = NewLine { message: Some("m1"), ..line(1, "a secret") };
+        let id = store.add_line(chat, &sent).unwrap().unwrap().id;
+        store.add_line(chat, &line(2, "stays")).unwrap();
+        assert!(!store.delete_message(other, id).unwrap(), "the message is in another chat");
+        assert!(store.delete_message(chat, id).unwrap());
+        assert!(!store.delete_message(chat, id).unwrap());
+        assert_eq!(texts(&store.lines(chat, None, 10).unwrap()), ["stays"]);
+        assert_eq!(store.add_line(chat, &sent).unwrap(), None);
+        assert!(store.add_line(other, &sent).unwrap().is_some(), "each chat has its own IDs");
+        store.delete_message(other, id + 2).unwrap();
+        // The two chats become one.
+        let fold = |name: &str| name.replace('[', "{");
+        store.fold_again("Test", CaseMapping::Rfc1459, fold).unwrap();
+        assert_eq!(texts(&store.lines(chat, None, 10).unwrap()), ["stays"]);
+        assert_eq!(store.add_line(chat, &sent).unwrap(), None);
     }
 
     #[test]

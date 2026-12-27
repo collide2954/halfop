@@ -80,7 +80,7 @@ impl Clock {
     }
 
     /// Numbers of the day and of the minute, which are cheaper to compare than their texts.
-    fn day_and_minute(&self, time: i64) -> (i64, i64) {
+    pub fn day_and_minute(&self, time: i64) -> (i64, i64) {
         let seconds = time.div_euclid(1000);
         let interval = self.zone.find_interval(glib::TimeType::Universal, seconds);
         let seconds = seconds + i64::from(self.zone.offset(interval));
@@ -89,6 +89,11 @@ impl Clock {
 
     pub fn minute(&self, time: i64) -> String {
         self.format(time, if self.has_24_hours { "%H:%M" } else { "%l:%M %p" })
+    }
+
+    /// The day and the minute, both as short as the desktop writes them.
+    pub fn dated(&self, time: i64) -> String {
+        self.format(time, if self.has_24_hours { "%x %H:%M" } else { "%x %l:%M %p" })
     }
 
     /// The time of a line from today, and the day of an older one. The year is only there if it is another one.

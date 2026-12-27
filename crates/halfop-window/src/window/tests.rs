@@ -11,6 +11,7 @@ use crate::rows::Row;
 use crate::screen::{self, frames};
 
 mod list;
+mod messages;
 mod opening;
 mod peek;
 mod writing;

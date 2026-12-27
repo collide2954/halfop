@@ -32,7 +32,7 @@ fn properties() -> Vec<(String, String)> {
 /// The code of the window without this file, and without tests.
 fn sources() -> Vec<(String, String)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let files = [folder.clone(), folder.join("window")];
+    let files = [folder.clone(), folder.join("conversation"), folder.join("window")];
     let files = files.iter().flat_map(|folder| fs::read_dir(folder).unwrap());
     files
         .map(|file| file.unwrap().path())

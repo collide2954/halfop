@@ -113,6 +113,20 @@ pub fn copy(text: &str, start: usize, end: usize) -> String {
     result
 }
 
+/// The addresses in a text. With a visible letter, only the one that has this letter.
+pub fn links(text: &str, letter: Option<usize>) -> Vec<String> {
+    let mut place = 0;
+    let mut links = Vec::new();
+    for piece in pieces(text) {
+        let start = place;
+        place += piece.text.chars().count();
+        if letter.is_none_or(|letter| (start..place).contains(&letter)) {
+            links.extend(piece.link);
+        }
+    }
+    links
+}
+
 /// Splits a message where its style changes, and around its links.
 fn pieces(text: &str) -> Vec<Piece> {
     let mut result = Vec::new();
@@ -405,6 +419,16 @@ mod tests {
         assert_eq!(copy(text, 2, 10), "e a.test");
         assert_eq!(copy(text, 13, 14), "&");
         assert_eq!(copy("äöü", 1, 2), "ö");
+    }
+
+    #[test]
+    fn a_letter_belongs_to_one_link() {
+        let text = "\u{2}see\u{2} https://a.test/b/ and http://b.test";
+        assert_eq!(links(text, None), ["https://a.test/b/", "http://b.test"]);
+        assert_eq!(links(text, Some(4)), ["https://a.test/b/"]);
+        assert_eq!(links(text, Some(11)), ["https://a.test/b/"], "the link appears as a.test/b");
+        assert_eq!(links(text, Some(12)), [""; 0]);
+        assert_eq!(links(text, Some(200)), [""; 0]);
     }
 
     /// Only a label knows links, so Pango gets the text without them.

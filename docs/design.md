@@ -127,6 +127,15 @@ says that, and the user selects a chat. The search and the message field are not
 - The place stays while the user reads. A button above the field has the number of new messages below, and goes to the first of them. It has the accent color if one of them is for the user.
 - `End` goes to the newest message while the field is empty.
 
+## Messages
+
+- A right click, the menu key or a long press opens the menu of a message. No buttons appear below the pointer.
+- The menu has what the message allows, and below the nick what the user can do with the person.
+- A message is gray while its menu or a question about it is open, so it is clear which one it is.
+- A pointer that goes from one message to another one selects both, with all between them. Inside one message it selects
+  letters.
+- Rows about people who came and left are not part of a selection.
+
 ## Search
 
 - The search takes the place of the messages. The sidebar and the header stay, so the way back is always visible.

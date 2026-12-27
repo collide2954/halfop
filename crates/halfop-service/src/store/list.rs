@@ -39,7 +39,6 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MIGRATIONS;
     use super::super::tests::go_back;
     use super::*;
 
@@ -112,7 +111,7 @@ mod tests {
         }
         let mute = Some(Mute { until: Some(9), has_mentions: false });
         store.mute(open(&store, "#gtk"), mute).unwrap();
-        go_back(&store, MIGRATIONS.len() - 1);
+        go_back(&store, 6);
         drop(store);
         let store = Store::open(&path).unwrap();
         assert_eq!(names(&store), ["#gtk", "#rust", "beth", "carl"]);

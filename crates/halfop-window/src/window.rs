@@ -107,6 +107,8 @@ pub struct Window {
     found: RefCell<Option<Target>>,
     /// The line in the open chat that the window goes to as soon as it is loaded.
     wanted_line: Cell<Option<i64>>,
+    /// The person whose private chat the user wants to open, until the background part has it.
+    wanted_person: RefCell<Option<Place>>,
 }
 
 /// The parts of the window that do not show the last events yet.
@@ -280,6 +282,7 @@ impl Window {
             target: RefCell::default(),
             found: RefCell::default(),
             wanted_line: Cell::default(),
+            wanted_person: RefCell::default(),
         }
     }
 
@@ -343,6 +346,7 @@ impl Window {
     fn conversation(layout: &lists::Layout, weak: &Weak<Self>, pane: Pane) -> Rc<Conversation> {
         let (clicked, typed, moved) = (weak.clone(), weak.clone(), weak.clone());
         let (settled, stopped, go_on) = (weak.clone(), weak.clone(), weak.clone());
+        let (asked, chosen) = (weak.clone(), weak.clone());
         let handlers = Handlers {
             open_people: Box::new(move |first| {
                 if let Some(window) = clicked.upgrade() {
@@ -372,6 +376,14 @@ impl Window {
             go_on: Box::new(move || {
                 if let Some(window) = go_on.upgrade() {
                     window.go_on(pane);
+                }
+            }),
+            deeds: Box::new(move |lines, has_link| {
+                asked.upgrade().map_or_default(|window| window.deeds(pane, lines, has_link))
+            }),
+            act: Box::new(move |deed, lines| {
+                if let Some(window) = chosen.upgrade() {
+                    window.act(pane, deed, &lines);
                 }
             }),
         };
@@ -629,6 +641,7 @@ impl Window {
                     self.refresh();
                 }
                 self.forget_drafts(&notice);
+                self.forget_hit(&notice);
                 let now = glib::real_time() / 1000;
                 let is_read = self.can_read_chat() && self.conversation.shows_end();
                 self.model.borrow_mut().is_read = is_read;
@@ -677,16 +690,7 @@ impl Window {
                     Some(Change::Members) => {
                         self.old.update(|old| Old { has_members: true, ..old });
                     }
-                    Some(Change::Open(place)) => {
-                        // A person who writes stays where they are.
-                        let is_writing = |pane| !self.talk(pane).0.field.text().trim().is_empty();
-                        let shown = if self.is_peeking() { Pane::Peek } else { Pane::Chat };
-                        if !is_writing(shown) {
-                            self.start_chat(place, None);
-                            self.enter_chat();
-                            self.show_sidebar();
-                        }
-                    }
+                    Some(Change::Open(place)) => self.show_wanted(place),
                     Some(Change::Problem(text)) => self.show_problem(&text),
                     Some(Change::Returned { place, text, reason }) => {
                         self.return_text(&place, &text);
@@ -1142,6 +1146,18 @@ impl Window {
         }
     }
 
+    /// Shows a chat that the user asked for some time ago.
+    fn show_wanted(self: &Rc<Self>, place: Place) {
+        // A person who writes stays where they are.
+        let is_writing = |pane| !self.talk(pane).0.field.text().trim().is_empty();
+        let shown = if self.is_peeking() { Pane::Peek } else { Pane::Chat };
+        if self.is_wanted_person(&place) || !is_writing(shown) {
+            self.start_chat(place, None);
+            self.enter_chat();
+            self.show_sidebar();
+        }
+    }
+
     fn step(&self, by: isize) {
         let place = {
             let model = self.model.borrow();
@@ -1568,6 +1584,7 @@ fn add_breakpoints(
 
 mod actions;
 mod closing;
+mod deeds;
 mod list;
 mod opening;
 mod peek;

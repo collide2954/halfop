@@ -7,10 +7,16 @@ use std::time::Duration;
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gdk, glib};
+use halfop_link::Line;
 
 use crate::field::Field;
 use crate::lists::{self, Layout, List, Settle, after_layout};
+use crate::message::Deed;
 use crate::rows::Row;
+
+mod selecting;
+
+use selecting::Selecting;
 
 /// The distance to the end, in pixels, at which the user still reads the newest messages.
 const NEAR: f64 = 24.0;
@@ -28,6 +34,8 @@ struct Aim {
     top: usize,
 }
 
+type Deeds = Box<dyn Fn(&[Line], bool) -> Vec<Deed>>;
+
 /// What a conversation reports to its owner.
 pub struct Handlers {
     /// The user clicked the row of people that starts with this line.
@@ -42,6 +50,10 @@ pub struct Handlers {
     pub moved: Box<dyn Fn()>,
     /// The user wants to go on to the newest messages, which are not loaded.
     pub go_on: Box<dyn Fn()>,
+    /// Says what the user can do with messages, one of which can have a link.
+    pub deeds: Deeds,
+    /// The user wants to do this with messages.
+    pub act: Box<dyn Fn(Deed, Vec<Line>)>,
 }
 
 /// The new messages below the visible ones.
@@ -59,6 +71,9 @@ pub struct Conversation {
     pub field: Field,
     messages: List,
     scroll: gtk::ScrolledWindow,
+    /// The messages with what stands above them.
+    area: gtk::Overlay,
+    selecting: Selecting,
     /// Stands in place of the messages while there are none.
     empty: gtk::Label,
     /// Goes to the first message below the visible ones that the user has not seen.
@@ -80,11 +95,13 @@ pub struct Conversation {
     is_reporting: Cell<bool>,
     moved: Box<dyn Fn()>,
     go_on: Box<dyn Fn()>,
+    deeds: Deeds,
+    act: Box<dyn Fn(Deed, Vec<Line>)>,
 }
 
 impl Conversation {
     pub fn new(layout: &Layout, handlers: Handlers) -> Rc<Self> {
-        let Handlers { open_people, send, settle, stop, moved, go_on } = handlers;
+        let Handlers { open_people, send, settle, stop, moved, go_on, deeds, act } = handlers;
         let conversation = Rc::new_cyclic(|weak: &Weak<Self>| {
             let messages = lists::messages(layout, open_people, settle);
             // A short conversation stands directly above the field, as a long one does.
@@ -134,6 +151,8 @@ impl Conversation {
                 field,
                 messages,
                 scroll,
+                selecting: Selecting::new(&middle),
+                area: middle,
                 empty,
                 news,
                 news_text,
@@ -146,9 +165,12 @@ impl Conversation {
                 is_reporting: Cell::default(),
                 moved,
                 go_on,
+                deeds,
+                act,
             }
         });
         conversation.connect();
+        conversation.connect_selecting();
         conversation
     }
 
@@ -246,6 +268,7 @@ impl Conversation {
     /// Removes the messages of the last chat, before those of the next one come.
     pub fn clear(&self) {
         self.stop_jump();
+        self.messages.select(None);
         self.has_end.set(true);
         self.follows.set(true);
         self.show(0, &[], false);
@@ -474,25 +497,30 @@ impl Conversation {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::HashSet;
     use std::time::{Duration, Instant};
 
-    use halfop_link::{Delivery, Kind, Line};
+    use halfop_link::{Delivery, Kind};
 
     use super::*;
     use crate::rows::{Clock, Item, rows};
     use crate::screen::{self, frames};
 
+    type Acts = Vec<(Deed, Vec<i64>)>;
+
     /// A conversation in a window of its own.
-    struct Talk {
-        window: gtk::Window,
-        conversation: Rc<Conversation>,
+    pub(super) struct Talk {
+        pub(super) window: gtk::Window,
+        pub(super) conversation: Rc<Conversation>,
         layout: Layout,
         items: Vec<Item>,
         /// How often the conversation reported other visible messages.
         reports: Rc<Cell<u32>>,
         /// How often the user wanted to go on to the newest messages.
         wishes: Rc<Cell<u32>>,
+        /// What the user wanted to do with which messages.
+        pub(super) acts: Rc<RefCell<Acts>>,
     }
 
     impl Drop for Talk {
@@ -502,13 +530,15 @@ mod tests {
     }
 
     impl Talk {
-        fn new(count: usize) -> Self {
+        pub(super) fn new(count: usize) -> Self {
             screen::start();
             let layout = Layout::default();
             let reports = Rc::new(Cell::new(0));
             let counted = Rc::clone(&reports);
             let wishes = Rc::new(Cell::new(0));
             let asked = Rc::clone(&wishes);
+            let acts = Rc::new(RefCell::new(Vec::new()));
+            let known = Rc::clone(&acts);
             let handlers = Handlers {
                 open_people: Box::new(|_| ()),
                 send: Box::new(|| ()),
@@ -516,11 +546,16 @@ mod tests {
                 stop: Box::new(|| ()),
                 moved: Box::new(move || counted.set(counted.get() + 1)),
                 go_on: Box::new(move || asked.set(asked.get() + 1)),
+                deeds: Box::new(|_, _| vec![Deed::Copy, Deed::Delete]),
+                act: Box::new(move |deed, lines| {
+                    let ids = lines.iter().map(|line| line.id).collect();
+                    known.borrow_mut().push((deed, ids));
+                }),
             };
             let conversation = Conversation::new(&layout, handlers);
             let window = gtk::Window::builder().child(&conversation.column).build();
             let mut talk =
-                Self { window, conversation, layout, items: Vec::new(), reports, wishes };
+                Self { window, conversation, layout, items: Vec::new(), reports, wishes, acts };
             talk.window.set_default_size(700, 500);
             talk.window.present();
             for _ in 0..count {

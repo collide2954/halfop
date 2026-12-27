@@ -343,6 +343,13 @@ impl SearchPage {
         }
     }
 
+    /// Removes a deleted message.
+    pub fn forget(&self, line: i64) {
+        if self.search.borrow_mut().hits.extract_if(.., |hit| hit.line.id == line).count() > 0 {
+            self.show_hits();
+        }
+    }
+
     /// Shows a text in the place of the hits.
     fn say(&self, title: &str, text: &str, can_widen: bool) {
         self.nothing.set_title(&glib::markup_escape_text(title));

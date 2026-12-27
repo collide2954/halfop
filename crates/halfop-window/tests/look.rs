@@ -492,6 +492,12 @@ const DRAG: &[&str] = &[
 /// The button for the menu of the open chat.
 const HEADER_MENU: &[&str] = &["mousemove", "932", "28", "click", "1"];
 
+/// A right click on a message.
+const OPEN_MESSAGE_MENU: [&[&str]; 2] = [
+    &["mousemove", "500", "216", "click", "3"],
+    &["mousemove", "300", "600", "mousemove", "1200", "800"],
+];
+
 /// Turns the wheel of the mouse until the last message is visible.
 const TO_END: [&str; 7] = ["mousemove", "350", "400", "click", "--repeat", "20", "5"];
 
@@ -575,6 +581,7 @@ fn scenes() -> Vec<Scene> {
     };
     let mut scenes = chat_scenes(&full);
     scenes.extend(writing_scenes(&full));
+    scenes.extend(message_scenes(&full));
     scenes.extend(peek_scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
@@ -825,6 +832,54 @@ fn writing_scenes(full: &Scene) -> Vec<Scene> {
         },
         // The answer to `/whois` is in the chat of the question.
         Scene { name: "whois", looks: BOTH, lines: whois(), ..full.clone() },
+    ]
+}
+
+/// What the user does with messages.
+fn message_scenes(full: &Scene) -> Vec<Scene> {
+    let menu =
+        Scene { name: "message-menu", looks: BOTH, steps: &OPEN_MESSAGE_MENU, ..full.clone() };
+    vec![
+        // The pointer is on the link.
+        Scene {
+            name: "message-link",
+            looks: ONE,
+            steps: const { &[&["mousemove", "760", "244", "click", "3"], OPEN_MESSAGE_MENU[1]] },
+            ..full.clone()
+        },
+        Scene {
+            name: "message-delete",
+            looks: BOTH,
+            steps: const { &[OPEN_MESSAGE_MENU[0], OPEN_MESSAGE_MENU[1], &["key", "d"]] },
+            ..full.clone()
+        },
+        // The pointer goes from one message to another one, and the row of people between them is not selected.
+        Scene {
+            name: "message-selection",
+            looks: LOOKS.first_chunk::<4>().unwrap(),
+            steps: &[
+                &["mousemove", "500", "216", "mousedown", "1"],
+                &["mousemove", "560", "225"],
+                &["mousemove", "450", "376"],
+                &["mouseup", "1"],
+                &AWAY,
+            ],
+            ..full.clone()
+        },
+        Scene {
+            name: "message-menu-narrow",
+            looks: NARROW,
+            steps: const {
+                &[
+                    OPEN_CHAT[0],
+                    &["mousemove", "150", "385", "click", "3"],
+                    &["mousemove", "20", "640"],
+                    &AWAY,
+                ]
+            },
+            ..full.clone()
+        },
+        menu,
     ]
 }
 

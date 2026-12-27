@@ -383,7 +383,9 @@ impl Hub {
             | Request::Unsee { ref network, .. }
             | Request::Mute { ref network, .. }
             | Request::Arrange { ref network, .. }
-            | Request::MoveChat { ref network, .. } => {
+            | Request::MoveChat { ref network, .. }
+            | Request::Delete { ref network, .. }
+            | Request::Talk { ref network, .. } => {
                 if let Some(index) = self.find(network) {
                     self.request_in(window, index, request, now);
                 }
@@ -437,6 +439,11 @@ impl Hub {
                 self.move_chat(index, &chat, before.as_deref());
                 Ok(())
             }
+            Request::Delete { chat, line, .. } => {
+                self.delete_message(index, &chat, line);
+                Ok(())
+            }
+            Request::Talk { nick, .. } => self.talk(window, index, &nick),
             _ => Ok(()),
         };
         if let Err(text) = result {
