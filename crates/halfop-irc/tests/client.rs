@@ -359,6 +359,16 @@ fn a_silent_connection_is_closed() {
 }
 
 #[test]
+fn a_check_finds_a_dead_connection_soon() {
+    let mut world = World::in_channel("");
+    world.act(Client::check);
+    world.act(Client::check);
+    assert_eq!(world.sent, ["PING halfop"]);
+    world.wait(30);
+    assert!(world.is_closed);
+}
+
+#[test]
 fn the_next_tick_is_never_in_the_past() {
     let mut world = World::in_channel("");
     for text in 0..9 {

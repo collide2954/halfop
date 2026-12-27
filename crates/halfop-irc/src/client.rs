@@ -134,9 +134,20 @@ impl Client {
                 self.output.push_back(Output::Close);
             }
         } else if self.heard.is_some_and(|heard| now.at.duration_since(heard) >= QUIET) {
-            self.asked = Some(now.at);
-            self.send_now(&Message::new("PING", ["halfop"]));
+            self.ask(now.at);
         }
+    }
+
+    /// Asks the server for a sign of life, for example after the computer slept.
+    pub fn check(&mut self, now: Moment) {
+        if self.is_online() && self.asked.is_none() {
+            self.ask(now.at);
+        }
+    }
+
+    fn ask(&mut self, now: Instant) {
+        self.asked = Some(now);
+        self.send_now(&Message::new("PING", ["halfop"]));
     }
 
     /// When the client needs the next [`Client::tick`].
