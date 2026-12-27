@@ -518,6 +518,7 @@ fn scenes() -> Vec<Scene> {
     };
     let mut scenes = chat_scenes(&full);
     scenes.extend(peek_scenes(&full));
+    scenes.extend(about_scenes(&full));
     scenes.extend(closing_scenes(&full));
     scenes.extend(search_scenes(&full));
     scenes.extend(form_scenes(&full));
@@ -530,6 +531,27 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(open_scenes(&full));
     scenes.push(full);
     scenes
+}
+
+/// The way to the reports of the last crashes. The other pages of this dialog have versions, which change too often for a
+/// picture.
+fn about_scenes(full: &Scene) -> Vec<Scene> {
+    const HELP: [&str; 5] = ["mousemove", "500", "487", "click", "1"];
+    const HELP_NARROW: [&str; 5] = ["mousemove", "180", "558", "click", "1"];
+    vec![
+        Scene {
+            name: "about-help",
+            looks: BOTH,
+            steps: &[&["key", "F10"], &["key", "a"], &HELP, &AWAY],
+            ..full.clone()
+        },
+        Scene {
+            name: "about-help-narrow",
+            looks: NARROW,
+            steps: &[&["key", "F10"], &["key", "a"], &HELP_NARROW, &AWAY],
+            ..full.clone()
+        },
+    ]
 }
 
 /// What the user can open, hide and choose while all is well.
@@ -1484,6 +1506,11 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     let settings = format!("[org/gnome/desktop/interface]\nclock-format='{clock}'\n");
     fs::create_dir_all(path("config/glib-2.0/settings")).unwrap();
     fs::write(path("config/glib-2.0/settings/keyfile"), settings).unwrap();
+    let icons = path("data/icons/hicolor/scalable/apps");
+    fs::create_dir_all(&icons).unwrap();
+    let icon = "io.github.collide2954.Halfop.svg";
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    fs::copy(data.join(icon), icons.join(icon)).unwrap();
     let (_bus, bus) = start_bus(folder.path());
     let systemd = scene.steps.contains(&&CRASH[..]).then(|| Systemd::start(&bus));
     let talk = Arc::new(Talk::default());

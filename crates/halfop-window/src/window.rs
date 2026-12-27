@@ -11,6 +11,7 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use halfop_link::{Network, Notice, Request, State};
 
+use crate::about;
 use crate::arguments::Target;
 use crate::color;
 use crate::conversation::{Conversation, Handlers, News};
@@ -483,6 +484,9 @@ impl Window {
             people.set_active(!people.is_active());
         });
         action("close", |window| window.frame.close());
+        action("about", |window| {
+            about::dialog(halfop_crash::Reports::of_user().as_ref()).present(Some(&window.frame));
+        });
     }
 
     /// Gives letters to the visible message field, or to the search while it is open.
@@ -1525,6 +1529,9 @@ fn menu_bar() -> adw::HeaderBar {
     }
     end.append(Some(&gettext("_Quit and Disconnect")), Some("app.quit"));
     menu.append_section(None, &end);
+    let help = gio::Menu::new();
+    help.append(Some(&gettext("_About Halfop")), Some("win.about"));
+    menu.append_section(None, &help);
     let button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
