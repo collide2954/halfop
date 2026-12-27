@@ -330,6 +330,9 @@ const OPEN_MENU: &[&[&str]] =
     &[&["mousemove", "60", "75", "click", "3", "mousemove", "1200", "800"]];
 const OPEN_EDIT: &[&[&str]] = &[OPEN_MENU[0], &["key", "e"]];
 const OPEN_REMOVE: &[&[&str]] = &[OPEN_MENU[0], &["key", "r"]];
+/// The same with the mouse. After a key, a slow computer shows where the focus is, and a fast one does not.
+const CLICK_REMOVE: &[&[&str]] =
+    &[OPEN_MENU[0], &["mousemove", "110", "176", "click", "1", "mousemove", "1200", "800"]];
 /// From the field to the first network, and through its menu to the last pause.
 const PAUSE_WITH_KEYS: [&[&str]; 7] = [
     &["key", "Tab", "Tab", "Tab"],
@@ -514,7 +517,7 @@ fn network_scenes(full: &Scene) -> Vec<Scene> {
     let asks_settings = || Request::Settings { network: network() };
     let menu = Scene { name: "network-menu", looks: BOTH, steps: OPEN_MENU, ..full.clone() };
     let remove =
-        Scene { name: "remove", steps: OPEN_REMOVE, asks: vec![asks_settings()], ..menu.clone() };
+        Scene { name: "remove", steps: CLICK_REMOVE, asks: vec![asks_settings()], ..menu.clone() };
     let removal = Request::RemoveNetwork { network: network(), deletes_history: true };
     vec![
         // The page of a network has the same menu, and the keyboard alone reaches both.
