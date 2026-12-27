@@ -254,6 +254,7 @@ fn members() -> Vec<Member> {
 }
 
 /// What the background part answers in a scene.
+#[expect(clippy::struct_excessive_bools, reason = "a scene names only what is special about it")]
 #[derive(Clone)]
 struct Scene {
     name: &'static str,
@@ -268,8 +269,11 @@ struct Scene {
     has_24_hours: bool,
     /// The window chooses its size.
     has_own_size: bool,
+    has_animations: bool,
     /// What is wrong in the settings file.
     mistake: Option<Mistake>,
+    /// The networks that the repaired file adds.
+    repaired: Vec<Network>,
     /// What the user does, as arguments for `xdotool`.
     steps: &'static [&'static [&'static str]],
     /// What the window asks for because of these steps.
@@ -353,7 +357,9 @@ fn scenes() -> Vec<Scene> {
         is_replaced: false,
         has_24_hours: true,
         has_own_size: false,
+        has_animations: false,
         mistake: None,
+        repaired: Vec::new(),
         steps: &[],
         asks: Vec::new(),
         problem: None,
@@ -510,6 +516,30 @@ fn network_scenes(full: &Scene) -> Vec<Scene> {
             ..menu.clone()
         },
         Scene { name: "remove-narrow", looks: NARROW, ..remove.clone() },
+        // The window becomes small when the question has faded out, and not before.
+        Scene {
+            name: "removed-last",
+            networks: networks(State::Online)[..1].to_vec(),
+            looks: ONE,
+            has_own_size: true,
+            has_animations: true,
+            steps: const {
+                &[
+                    OPEN_REMOVE[0],
+                    OPEN_REMOVE[1],
+                    &["key", "alt+r"],
+                    // The form starts at the nick.
+                    &["key", "ctrl+a"],
+                    TYPE_NICK[1],
+                    TYPE_NICK[2],
+                ]
+            },
+            asks: vec![
+                asks_settings(),
+                Request::RemoveNetwork { network: network(), deletes_history: false },
+            ],
+            ..remove.clone()
+        },
         Scene {
             name: "removed",
             looks: ONE,
@@ -717,6 +747,15 @@ fn mistake_scenes(full: &Scene) -> Vec<Scene> {
             steps: const { &[&REPAIR, TYPE_NICK[0], TYPE_NICK[1], TYPE_NICK[2]] },
             ..first.clone()
         },
+        // The window becomes large when the dialog has faded out, and not before.
+        Scene {
+            name: "mistake-first-networks",
+            looks: ONE,
+            has_animations: true,
+            steps: const { &[&["key", "Tab"], &["key", "Return"], &REPAIR, &AWAY] },
+            repaired: networks(State::Online),
+            ..first.clone()
+        },
         first,
         wrong,
     ]
@@ -856,7 +895,10 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     let path = |name: &str| folder.path().join(name);
     fs::create_dir_all(path("run/halfop")).unwrap();
     fs::create_dir_all(path("config/gtk-4.0")).unwrap();
-    let settings = "[Settings]\ngtk-font-name=Adwaita Sans 11\ngtk-enable-animations=0\ngtk-cursor-blink=0\ngtk-decoration-layout=:close\n";
+    let animations = u8::from(scene.has_animations);
+    let settings = format!(
+        "[Settings]\ngtk-font-name=Adwaita Sans 11\ngtk-enable-animations={animations}\ngtk-cursor-blink=0\ngtk-decoration-layout=:close\n"
+    );
     fs::write(path("config/gtk-4.0/settings.ini"), settings).unwrap();
     // The bar of a list disappears after two seconds, so a picture would have it by chance.
     let style = "scrollbar.overlay-indicator { opacity: 0; }";
@@ -914,6 +956,8 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
         // On a busy computer, a key can arrive before the click that it depends on.
         wait_until_still(display, &window, picture, Duration::from_millis(300));
         if **step == REPAIR {
+            let networks = scene.repaired.iter().cloned();
+            networks.for_each(|network| assert!(talk.tell(&Notice::Network { network })));
             assert!(talk.tell(&Notice::SettingsFile { mistake: None }));
         } else {
             tool(step);

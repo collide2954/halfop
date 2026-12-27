@@ -12,6 +12,7 @@ use halfop_link::{Network, Notice, Request, State};
 
 use crate::color;
 use crate::conversation::{Conversation, Handlers};
+use crate::dialogs;
 use crate::drafts;
 use crate::form::{self, Form};
 use crate::header::Header;
@@ -71,6 +72,9 @@ pub struct Window {
     last: RefCell<Vec<Place>>,
     /// The current page. There is none before the first answer of the background part.
     page: Cell<Option<Page>>,
+    /// The page that waits until the dialogs above the current one are gone.
+    next_page: Cell<Option<Page>>,
+    this: Weak<Self>,
     /// The user has asked for the window.
     is_wanted: Cell<bool>,
 }
@@ -178,6 +182,8 @@ impl Window {
             memory: RefCell::new(memory),
             is_keeping: Cell::default(),
             page: Cell::new(None),
+            next_page: Cell::new(None),
+            this: weak.clone(),
             is_wanted: Cell::new(false),
         }
     }
@@ -387,11 +393,25 @@ impl Window {
         });
     }
 
-    /// The form has a small window, and the chats have a large one.
+    /// Goes to a page once no dialog is above the current one.
     fn show_page(&self, page: Page) {
-        if self.page.replace(Some(page)) == Some(page) {
-            return;
+        if self.page.get() == Some(page) {
+            self.next_page.take();
+        } else if self.next_page.replace(Some(page)).is_none() {
+            let weak = self.this.clone();
+            dialogs::close_all(self.toasts.upcast_ref(), move || {
+                if let Some(window) = weak.upgrade()
+                    && let Some(page) = window.next_page.take()
+                {
+                    window.turn_to(page);
+                }
+            });
         }
+    }
+
+    /// The form has a small window, and the chats have a large one.
+    fn turn_to(&self, page: Page) {
+        self.page.set(Some(page));
         match page {
             Page::Blank => {
                 self.pages.set_visible_child_name("blank");

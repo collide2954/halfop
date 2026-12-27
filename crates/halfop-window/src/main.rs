@@ -5,6 +5,7 @@ mod color;
 mod conversation;
 #[cfg(test)]
 mod design;
+mod dialogs;
 mod drafts;
 mod field;
 mod form;

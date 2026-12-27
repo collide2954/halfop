@@ -142,20 +142,9 @@ fn question(
         group.add(&deletes_history);
         dialog.set_extra_child(Some(&group));
     }
-    let request = move || Request::RemoveNetwork {
-        network: network.clone(),
-        deletes_history: deletes_history.is_active(),
-    };
-    let send = Rc::new(send);
-    dialog.connect_response(Some("remove"), move |dialog, _| {
-        // Without the last network, the window becomes small, and GTK cannot do that while the dialog still fades out.
-        // Without animations, the dialog is already gone.
-        if dialog.is_mapped() {
-            let (send, request) = (Rc::clone(&send), request());
-            dialog.connect_unmap(move |_| send(request.clone()));
-        } else {
-            send(request());
-        }
+    dialog.connect_response(Some("remove"), move |_, _| {
+        let (network, deletes_history) = (network.clone(), deletes_history.is_active());
+        send(Request::RemoveNetwork { network, deletes_history });
     });
     dialog
 }
