@@ -15,6 +15,7 @@ mod lists;
 mod login;
 mod memory;
 mod menu;
+mod mistake;
 mod model;
 mod networks;
 mod person;

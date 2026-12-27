@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -17,8 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use halfop_link::{
-    Cause, Chat, Delivery, Kind, Line, Member, Network, NetworkSettings, Notice, Password, Request,
-    State, VERSION, decode, encode,
+    Cause, Chat, Delivery, Kind, Line, Member, Mistake, Network, NetworkSettings, Notice, Password,
+    Request, State, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -268,6 +268,8 @@ struct Scene {
     has_24_hours: bool,
     /// The window chooses its size.
     has_own_size: bool,
+    /// What is wrong in the settings file.
+    mistake: Option<Mistake>,
     /// What the user does, as arguments for `xdotool`.
     steps: &'static [&'static [&'static str]],
     /// What the window asks for because of these steps.
@@ -331,6 +333,9 @@ const PAUSE_WITH_KEYS: [&[&str]; 7] = [
     &["key", "Return"],
 ];
 
+/// The user repairs the settings file. This is the only step without `xdotool`.
+const REPAIR: [&str; 1] = ["repair"];
+
 /// The mouse pointer far away from everything that it could change.
 const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
 const NARROW: &[Look] = &[PHONE];
@@ -348,6 +353,7 @@ fn scenes() -> Vec<Scene> {
         is_replaced: false,
         has_24_hours: true,
         has_own_size: false,
+        mistake: None,
         steps: &[],
         asks: Vec::new(),
         problem: None,
@@ -357,6 +363,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(network_scenes(&full));
     scenes.extend(edit_scenes(&full));
     scenes.extend(problem_scenes(&full));
+    scenes.extend(mistake_scenes(&full));
     scenes.push(full);
     scenes
 }
@@ -681,10 +688,62 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// What the window says about a wrong settings file, until the user repairs it.
+fn mistake_scenes(full: &Scene) -> Vec<Scene> {
+    let mistake = Mistake {
+        path: "/home/ada/.config/halfop/settings.toml".to_owned(),
+        line: Some(12),
+        text: "invalid boolean, expected `true` or `false`".to_owned(),
+    };
+    let wrong = Scene { name: "mistake", mistake: Some(mistake), looks: BOTH, ..full.clone() };
+    // Without networks, the page has only one button.
+    let first =
+        Scene { name: "mistake-first", networks: Vec::new(), has_own_size: true, ..wrong.clone() };
+    let show = const { &[&["mousemove", "935", "71", "click", "1"] as &[&str], &AWAY, &REPAIR] };
+    vec![
+        Scene { name: "mistake-narrow", looks: NARROW, steps: &OPEN_CHAT, ..wrong.clone() },
+        Scene { name: "mistake-shown", steps: &show[..2], ..wrong.clone() },
+        Scene { name: "mistake-repaired", looks: ONE, steps: show, ..wrong.clone() },
+        Scene {
+            name: "mistake-first-shown",
+            looks: NARROW,
+            has_own_size: false,
+            steps: &[&["key", "Tab"], &["key", "Return"]],
+            ..first.clone()
+        },
+        Scene {
+            name: "mistake-first-repaired",
+            looks: ONE,
+            steps: const { &[&REPAIR, TYPE_NICK[0], TYPE_NICK[1], TYPE_NICK[2]] },
+            ..first.clone()
+        },
+        first,
+        wrong,
+    ]
+}
+
+/// What the played background part shares with the test.
+#[derive(Default)]
+struct Talk {
+    /// What the window has asked for.
+    asks: Mutex<Vec<Request>>,
+    /// The way to the window.
+    window: Mutex<Option<UnixStream>>,
+}
+
+impl Talk {
+    /// Without a window, the result is false.
+    fn tell(&self, notice: &Notice) -> bool {
+        let mut window = self.window.lock().unwrap();
+        let text = encode(notice).unwrap();
+        window.as_mut().is_some_and(|window| window.write_all(text.as_bytes()).is_ok())
+    }
+}
+
 /// Answers the window as the background part would.
-fn play(listener: &UnixListener, scene: &Scene, asks: &Mutex<Vec<Request>>) {
+fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
     let Ok((stream, _)) = listener.accept() else { return };
-    let mut writer = stream.try_clone().unwrap();
+    talk.window.lock().unwrap().replace(stream.try_clone().unwrap());
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
         let request = decode(&line).unwrap();
@@ -696,7 +755,7 @@ fn play(listener: &UnixListener, scene: &Scene, asks: &Mutex<Vec<Request>>) {
                 | Request::Seen { .. }
         );
         if !is_usual {
-            asks.lock().unwrap().push(request.clone());
+            talk.asks.lock().unwrap().push(request.clone());
         }
         let notices = match request {
             Request::Hello { .. } if scene.version != VERSION => {
@@ -709,6 +768,7 @@ fn play(listener: &UnixListener, scene: &Scene, asks: &Mutex<Vec<Request>>) {
                     program: "Halfop".to_owned(),
                     is_replaced: scene.is_replaced,
                 },
+                Notice::SettingsFile { mistake: scene.mistake.clone() },
                 Notice::Networks { networks: scene.networks.clone() },
             ],
             Request::History { network, chat, .. } => {
@@ -740,7 +800,7 @@ fn play(listener: &UnixListener, scene: &Scene, asks: &Mutex<Vec<Request>>) {
             _ => Vec::new(),
         };
         for notice in notices {
-            if writer.write_all(encode(&notice).unwrap().as_bytes()).is_err() {
+            if !talk.tell(&notice) {
                 return;
             }
         }
@@ -807,9 +867,9 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     fs::write(path("config/glib-2.0/settings/keyfile"), settings).unwrap();
     let listener = UnixListener::bind(path("run/halfop/socket")).unwrap();
     let played = scene.clone();
-    let asks = Arc::new(Mutex::new(Vec::new()));
-    let asked = Arc::clone(&asks);
-    thread::spawn(move || play(&listener, &played, &asked));
+    let talk = Arc::new(Talk::default());
+    let played_talk = Arc::clone(&talk);
+    thread::spawn(move || play(&listener, &played, &played_talk));
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_halfop"));
     // Without a bus, the window cannot find another one that is open.
@@ -853,7 +913,11 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     for step in scene.steps {
         // On a busy computer, a key can arrive before the click that it depends on.
         wait_until_still(display, &window, picture, Duration::from_millis(300));
-        tool(step);
+        if **step == REPAIR {
+            assert!(talk.tell(&Notice::SettingsFile { mistake: None }));
+        } else {
+            tool(step);
+        }
     }
     // The window can still grow until here.
     wait_until_still(display, &window, picture, Duration::from_millis(500));
@@ -873,7 +937,7 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
         |line: &&str| line.contains("Gdk-WARNING") || line.contains("settings/keyfile");
     let warnings: Vec<_> = warnings.filter(|line| !is_from_test(line)).collect();
     assert!(warnings.is_empty(), "{warnings:#?}");
-    let asks = asks.lock().unwrap();
+    let asks = talk.asks.lock().unwrap();
     if *asks == scene.asks { String::new() } else { format!("The window asks for {asks:#?}\n") }
 }
 

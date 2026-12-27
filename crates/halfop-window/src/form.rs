@@ -104,19 +104,21 @@ impl Form {
 
     /// A dialog with this form, which grows with it.
     pub fn dialog(&self, title: &str) -> adw::Dialog {
-        let dialog = adw::Dialog::builder()
-            .title(title)
-            .content_width(WIDTH)
-            .content_height(self.height())
-            .child(&self.view)
-            .build();
+        let dialog = adw::Dialog::builder().title(title).content_width(WIDTH).build();
+        self.fill(&dialog);
+        dialog
+    }
+
+    /// Replaces the content of a dialog.
+    pub fn fill(&self, dialog: &adw::Dialog) {
+        dialog.set_child(Some(&self.view));
+        dialog.set_content_height(self.height());
         let (form, weak) = (self.clone(), dialog.downgrade());
         self.connect_resized(&move || {
             if let Some(dialog) = weak.upgrade() {
                 dialog.set_content_height(form.height());
             }
         });
-        dialog
     }
 
     /// Explains the form above its first row.

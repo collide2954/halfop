@@ -76,7 +76,7 @@ pub enum Change {
         messages: u64,
     },
     /// The settings file has a mistake, or is right again.
-    SettingsFile(Option<Mistake>),
+    SettingsFile,
     /// Something that happened while no window was open.
     Report {
         title: String,
@@ -101,6 +101,10 @@ pub struct Model {
     pub open: Option<OpenChat>,
     /// The old and the new name of a network, until the background part has removed the old one.
     pub renamed: Option<(String, String)>,
+    /// What is wrong in the settings file.
+    pub mistake: Option<Mistake>,
+    /// The background part has sent its networks, so an empty list means that there are none.
+    pub is_known: bool,
 }
 
 impl Model {
@@ -178,6 +182,7 @@ impl Model {
     pub fn apply(&mut self, notice: Notice, now: i64) -> Option<Change> {
         match notice {
             Notice::Hello { version, is_replaced, .. } => {
+                (self.mistake, self.is_known) = (None, false);
                 Some(Change::Background(if version != halfop_link::VERSION {
                     Background::Foreign
                 } else if is_replaced {
@@ -189,6 +194,7 @@ impl Model {
             Notice::Networks { networks } => {
                 self.networks = networks;
                 self.networks.iter_mut().for_each(|network| sort(&mut network.chats));
+                self.is_known = true;
                 Some(Change::Networks)
             }
             Notice::Network { network } => Some(self.add(network)),
@@ -242,7 +248,11 @@ impl Model {
             Notice::Settings { settings, messages } => {
                 Some(Change::Settings { settings, messages })
             }
-            Notice::SettingsFile { mistake } => Some(Change::SettingsFile(mistake)),
+            Notice::SettingsFile { mistake } => {
+                self.mistake = mistake;
+                // Until the networks are there, the window cannot know where to show it.
+                self.is_known.then_some(Change::SettingsFile)
+            }
             Notice::Report { title, text } => Some(Change::Report { title, text }),
             Notice::History { network, chat, lines, has_more } => {
                 let open = self.opened(&network, &chat)?;
@@ -354,7 +364,7 @@ fn sort(chats: &mut [Chat]) {
 
 #[cfg(test)]
 mod tests {
-    use halfop_link::{Delivery, Kind, State};
+    use halfop_link::{Delivery, Kind, State, VERSION};
 
     use super::*;
 
@@ -570,6 +580,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mistake_waits_for_the_networks_and_ends_with_its_background_part() {
+        let mut model = Model::default();
+        let hello =
+            || Notice::Hello { version: VERSION, program: String::new(), is_replaced: false };
+        let file = |mistake| Notice::SettingsFile { mistake };
+        let mistake =
+            Mistake { path: "settings.toml".to_owned(), line: Some(12), text: "No".to_owned() };
+        model.apply(hello(), 0);
+        assert_eq!(model.apply(file(Some(mistake.clone())), 0), None, "no networks yet");
+        model.apply(Notice::Networks { networks: Vec::new() }, 0);
+        assert_eq!(model.mistake.as_ref(), Some(&mistake));
+        assert_eq!(model.apply(file(None), 0), Some(Change::SettingsFile));
+        assert_eq!(model.mistake, None, "the user has repaired it");
+        model.apply(file(Some(mistake)), 0);
+        model.apply(hello(), 0);
+        assert_eq!(model.mistake, None, "a new background part reads the file again");
+    }
+
+    #[test]
     fn a_refused_name_changes_nothing() {
         let mut model = model();
         model.expect_name("Test", "Work");
@@ -583,9 +612,9 @@ mod tests {
     fn another_version_is_noticed() {
         let mut model = Model::default();
         for (version, is_replaced, background) in [
-            (halfop_link::VERSION, false, Background::Current),
-            (halfop_link::VERSION, true, Background::Old),
-            (halfop_link::VERSION + 1, true, Background::Foreign),
+            (VERSION, false, Background::Current),
+            (VERSION, true, Background::Old),
+            (VERSION + 1, true, Background::Foreign),
         ] {
             let hello = Notice::Hello { version, program: String::new(), is_replaced };
             assert_eq!(model.apply(hello, 0), Some(Change::Background(background)));

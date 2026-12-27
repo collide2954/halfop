@@ -24,6 +24,8 @@ pub enum Action {
     Connect,
     LogIn,
     EditNick,
+    /// Shows what is wrong in the settings file.
+    ShowMistake,
 }
 
 impl Action {
@@ -33,6 +35,7 @@ impl Action {
             Self::Connect => gettext("Connect"),
             Self::LogIn => gettext("Log In…"),
             Self::EditNick => gettext("Edit…"),
+            Self::ShowMistake => gettext("Show"),
         }
     }
 }

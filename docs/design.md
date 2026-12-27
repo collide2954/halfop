@@ -67,6 +67,8 @@ A conversation has the full width of its area. A short one stands at the bottom,
 - A control is there only when it works. Each problem comes with the action that solves it.
 - Nothing moves when a field or a row appears. A window with a form grows with it.
 - The button of a form stays at the bottom, and only the rows above it scroll.
+- A mistake in the settings file has the line above the chat, or the small window while there are no networks. Its button
+  shows where the mistake is, and all of that goes away when the file is right again.
 - What a user can do with a network is in its menu. A right click, the menu key or a long press on its name opens it, and
   the page of the network has a button for the same menu.
 - Icons come from GNOME, in one style. A button with an icon has a name for screen readers and a tooltip.

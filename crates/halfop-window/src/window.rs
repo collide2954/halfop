@@ -21,6 +21,7 @@ use crate::lists::{self, Settle};
 use crate::login;
 use crate::memory::{self, Memory};
 use crate::menu::{self, Choice, NetworkMenu};
+use crate::mistake::{self, Details};
 use crate::model::{Background, Change, Model, OpenChat, Place};
 use crate::networks::Networks;
 use crate::rows::{Clock, Row, rows};
@@ -59,6 +60,7 @@ pub struct Window {
     /// The form for the first network.
     setup: Setup,
     networks: Networks,
+    mistake: Details,
     background: Cell<Background>,
     /// When the user replaced the background part. It is away for a moment.
     restart: Cell<Option<Instant>>,
@@ -148,6 +150,7 @@ impl Window {
         });
 
         Self {
+            mistake: Details::new(&frame),
             frame,
             link,
             model: RefCell::default(),
@@ -410,6 +413,7 @@ impl Window {
                     Some(Change::Background(background)) => self.meet(background),
                     Some(Change::Networks) => {
                         self.release_forms();
+                        self.follow_mistake();
                         self.open_again();
                         self.show_sidebar();
                     }
@@ -442,7 +446,11 @@ impl Window {
                     Some(Change::Settings { settings, messages }) => {
                         self.networks.answer(settings, messages, &self.model.borrow().networks);
                     }
-                    Some(Change::SettingsFile(_)) | None => {}
+                    Some(Change::SettingsFile) => {
+                        self.follow_mistake();
+                        self.show_sidebar();
+                    }
+                    None => {}
                 }
             }
             Event::Lost(reason) => {
@@ -483,6 +491,11 @@ impl Window {
         }
     }
 
+    fn follow_mistake(&self) {
+        let mistake = self.model.borrow().mistake.clone();
+        self.mistake.update(mistake.as_ref());
+    }
+
     fn show_problem(&self, text: &str) {
         if self.networks.show_problem(text) {
             return;
@@ -503,7 +516,14 @@ impl Window {
 
     fn show_sidebar(self: &Rc<Self>) {
         let has_networks = !self.model.borrow().networks.is_empty();
-        self.show_page(if has_networks { Page::Chats } else { Page::Setup });
+        self.show_page(if has_networks {
+            Page::Chats
+        } else if self.model.borrow().mistake.is_some() {
+            // The background part could not save a first network.
+            Page::Blank
+        } else {
+            Page::Setup
+        });
         if has_networks && self.model.borrow().open.is_none() {
             self.open_first();
         }
@@ -783,6 +803,9 @@ impl Window {
             });
         }
         let model = self.model.borrow();
+        if let Some(mistake) = &model.mistake {
+            return Some(Problem::warning(mistake::summary(mistake), Some(Action::ShowMistake)));
+        }
         let network = model.open.as_ref().and_then(|open| model.network(&open.place.network))?;
         // A lost connection is more urgent than an update.
         Problem::of(network, &self.clock.borrow())
@@ -802,6 +825,14 @@ impl Window {
             return;
         }
         let model = self.model.borrow();
+        if action == Action::ShowMistake {
+            let mistake = model.mistake.clone();
+            drop(model);
+            if let Some(mistake) = mistake {
+                self.mistake.open(&mistake);
+            }
+            return;
+        }
         let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
         let Some(network) = network.cloned() else { return };
         drop(model);
@@ -814,7 +845,7 @@ impl Window {
                 let send = move |request| link.send(request);
                 login::dialog(&network.name, account, send).present(Some(&self.frame));
             }
-            Action::Restart => {}
+            Action::Restart | Action::ShowMistake => {}
         }
     }
 
