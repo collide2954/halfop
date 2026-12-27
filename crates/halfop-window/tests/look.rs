@@ -414,6 +414,8 @@ const ADD_NETWORK: [&[&str]; 2] = [&["mousemove", "20", "23", "click", "1"], &AW
 const OPEN_CHAT: [&[&str]; 1] =
     [&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]];
 
+const TAB: [&[&str]; 3] = [OPEN_CHAT[0], &["type", "thanks a"], &["key", "Tab"]];
+
 /// A click with `Alt` on the channel with many new messages.
 const PEEK: &[&[&str]] = &[&[
     "keydown",
@@ -556,6 +558,8 @@ fn about_scenes(full: &Scene) -> Vec<Scene> {
 
 /// What the user can open, hide and choose while all is well.
 fn chat_scenes(full: &Scene) -> Vec<Scene> {
+    let mut adam_away = members();
+    adam_away[0].is_away = true;
     // The chat is already selected, and a click still opens its page.
     let narrow = Scene { name: "narrow-chat", looks: NARROW, steps: &OPEN_CHAT, ..full.clone() };
     vec![
@@ -617,6 +621,19 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             name: "draft-back",
             looks: ONE,
             steps: &[&["type", "a private word"], &["key", "alt+Down"], &["key", "alt+Up"], &AWAY],
+            ..full.clone()
+        },
+        // `Tab` shows everyone in the channel. The first name is marked, and people who are away are gray. The names that appear without it look the
+        // same, but they depend on the clock of the computer.
+        Scene { name: "complete", looks: &LOOKS, steps: &TAB, members: adam_away, ..full.clone() },
+        // The list is above the word, also at the end of a line, and has the channels of the network.
+        Scene {
+            name: "complete-channel",
+            looks: ONE,
+            steps: &[
+                &["type", "I think that is a better question for the people in #"],
+                &["key", "Tab", "Down"],
+            ],
             ..full.clone()
         },
         // The rest of a long chat waits below, and the button says how much there is.

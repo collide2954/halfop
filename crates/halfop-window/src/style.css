@@ -7,7 +7,7 @@
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) { :root { --text: #ffffff; --quiet: #c9c9ce; } }
 
 /* The text of the library is transparent, and so are the links in it. */
-.chats, .messages, .results, .members, .field, .full-topic { color: var(--text); }
+.chats, .messages, .results, .members, .field, .full-topic, .suggestions { color: var(--text); }
 .quiet { color: var(--quiet); }
 /* GTK 4.24 redraws one pixel too little above bold text, so a name that moves would leave dots behind. An invisible
    background makes the redrawn area as large as the label. It needs an opaque color, because GTK drops one that is
@@ -56,6 +56,11 @@
 /* A button of the usual size would make the field higher. */
 .field button { min-width: 22px; min-height: 22px; padding: 0; }
 .line button { min-height: 24px; padding: 0 12px; font-weight: normal; }
+
+/* The list that completes a word. A menu of the library shows only the row below the pointer, so the marked one gets the
+   gray of a selected row. */
+.suggestions > row:selected { background: color-mix(in srgb, currentColor 10%, transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
+.suggestions > row:selected .quiet { color: var(--text); }
 
 /* The card with a chat that stays unread, and the darker area around it. */
 .peek { border-radius: 9px; }

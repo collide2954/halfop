@@ -90,6 +90,15 @@ pub fn fields() -> [Parts; 4] {
     ]
 }
 
+/// The menus of the library in the same order as the fields, and their marked rows.
+fn menus() -> [[Parts; 2]; 4] {
+    let texts = color("--text");
+    [0, 1, 2, 3].map(|index| {
+        let gray = if index % 2 == 0 { "ffffff" } else { "36363a" };
+        [parts(gray), raised(gray, &texts[index], 0.1)]
+    })
+}
+
 /// A part of a color, first in the usual style and then with high contrast.
 fn percents(name: &str) -> [f64; 2] {
     let values: Vec<_> = properties()
@@ -212,6 +221,19 @@ fn text_is_readable_on_gray_fields() {
         assert!(contrast >= least[index], "a selected row: {contrast:.2}");
     }
     assert!(STYLE.contains(".chats > row:selected .quiet { color: var(--text); }"));
+}
+
+#[test]
+fn text_is_readable_in_menus() {
+    let (texts, quiets) = (color("--text"), color("--quiet"));
+    let least = [4.5, 4.5, 7.0, 7.0];
+    for (index, [gray, marked]) in menus().into_iter().enumerate() {
+        for (text, background) in [(&texts, gray), (&texts, marked), (&quiets, gray)] {
+            let contrast = contrast(parts(&text[index]), background);
+            assert!(contrast >= least[index], "{} on {background:.2?}: {contrast:.2}", text[index]);
+        }
+    }
+    assert!(STYLE.contains(".suggestions > row:selected .quiet { color: var(--text); }"));
 }
 
 /// An accent color as the library uses it for text: the same hue with a limit for its lightness in `Oklab`.

@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use halfop_link::{Cause, Network, State};
 
+use crate::announce::announce;
 use crate::rows::Clock;
 
 /// Something that the user has to know, and what they can do about it.
@@ -120,9 +121,7 @@ impl StatusBanner {
     pub fn show(&self, problem: &Problem) {
         let Problem { text, action, .. } = problem;
         if !self.banner.is_revealed() || self.banner.title() != *text {
-            self.banner
-                .upcast_ref::<gtk::Widget>()
-                .announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+            announce(&self.banner, text, gtk::AccessibleAnnouncementPriority::Medium);
         }
         self.action.set(*action);
         self.banner.set_title(text);
@@ -163,7 +162,7 @@ impl StatusPage {
 
     pub fn show(&self, problem: &Problem) {
         let Problem { text, icon, action } = problem;
-        self.button.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+        announce(&self.button, text, gtk::AccessibleAnnouncementPriority::Medium);
         self.page.set_icon_name(*icon);
         self.page.set_title(text);
         self.action.set(*action);

@@ -1,20 +1,24 @@
 //! The field for a new message.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gdk, glib};
 
+use crate::completion::{Choice, Reach, Word};
 use crate::lists::after_layout;
 use crate::person;
+use crate::suggestions::Suggestions;
 
-#[derive(Clone, Debug)]
 pub struct Field {
     pub area: gtk::Box,
     nick: gtk::Label,
     view: gtk::TextView,
     hint: gtk::Label,
+    /// Completes the word at the cursor.
+    suggestions: Rc<Suggestions>,
     /// The number of messages that wait, with a button that stops them.
     waiting: gtk::Box,
     count: gtk::Label,
@@ -88,18 +92,30 @@ impl Field {
                 }
             });
         });
+        let suggestions = Suggestions::new(&view, &area);
+        let list = Rc::clone(&suggestions);
+        let text = view.downgrade();
         let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(move |_, key, _, state| {
+        keys.connect_key_pressed(move |keys, key, _, state| {
             // Shift and Enter start a new line.
-            let is_enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
-            if !is_enter || state.contains(gdk::ModifierType::SHIFT_MASK) {
+            let is_enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && !state.contains(gdk::ModifierType::SHIFT_MASK);
+            if !is_enter && !list.wants(key, state) {
                 return glib::Propagation::Proceed;
             }
-            send();
+            // An input method needs the same keys while the user chooses a letter with it.
+            let is_composing = (text.upgrade().zip(keys.current_event()))
+                .is_some_and(|(text, event)| text.im_context_filter_keypress(&event));
+            if !is_composing && is_enter {
+                list.close();
+                send();
+            } else if !is_composing {
+                list.press(key);
+            }
             glib::Propagation::Stop
         });
         view.add_controller(keys);
-        Self { area, nick, view, hint, waiting, count }
+        Self { area, nick, view, hint, suggestions, waiting, count }
     }
 
     /// Moves the focus to the view that takes the text of the user.
@@ -114,15 +130,22 @@ impl Field {
     }
 
     pub fn clear(&self) {
-        self.view.buffer().set_text("");
+        self.suggestions.without(|| self.view.buffer().set_text(""));
     }
 
     /// Shows the draft of another chat. Undo cannot bring back the text of the last one, which can be private.
     pub fn set_text(&self, text: &str) {
         let buffer = self.view.buffer();
-        buffer.begin_irreversible_action();
-        buffer.set_text(text);
-        buffer.end_irreversible_action();
+        self.suggestions.without(|| {
+            buffer.begin_irreversible_action();
+            buffer.set_text(text);
+            buffer.end_irreversible_action();
+        });
+    }
+
+    /// Completes the word at the cursor with what `find` returns for it.
+    pub fn complete_with(&self, find: impl Fn(&Word, Reach) -> Vec<Choice> + 'static) {
+        self.suggestions.set_source(find);
     }
 
     pub fn connect_changed(&self, run: impl Fn() + 'static) {
@@ -147,6 +170,18 @@ impl Field {
         self.nick.set_css_classes(&["nick", &person::style(nick, true)]);
         self.hint.set_text(hint);
         self.view.update_property(&[gtk::accessible::Property::Label(hint)]);
+    }
+}
+
+#[cfg(test)]
+impl Field {
+    /// The rows of the visible list, the marked one with a star.
+    pub fn suggestions(&self) -> Vec<String> {
+        self.suggestions.rows()
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.view.has_focus()
     }
 }
 

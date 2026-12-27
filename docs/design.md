@@ -142,6 +142,17 @@ Each area has a design for each of its states.
 - The keyboard goes into the field of the card, and at the end back to where it was.
 - The list does not show that the user looked at a chat.
 
+## Writing
+
+- The list that completes a word is a menu of the library. It stands 6 pixels above the field, with its names above the
+  word, and the field keeps the keyboard.
+- It opens by itself after two letters, for at most five people who wrote in the last four hours. `Tab` opens it for
+  everyone in the channel. After "#", it has the channels of the network.
+- `Tab` takes the marked row, the arrows mark another one, and `Escape` closes the list until the next word. `Enter`
+  always sends.
+- A nick at the start of a message gets a colon, as in other IRC programs. Everything else gets only a space.
+- A person who is away is gray, as in the list of members.
+
 ## Drafts
 
 - Each chat has its own text in the field. It stays when the user opens another chat, and after a restart.

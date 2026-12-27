@@ -8,6 +8,7 @@ use gettextrs::gettext;
 use gtk::{gdk, glib};
 use halfop_link::Chat;
 
+use crate::announce::announce;
 use crate::conversation::Conversation;
 use crate::lists;
 use crate::model::Place;
@@ -211,8 +212,7 @@ impl Card {
 
     /// Says to a screen reader which chat the card shows now, because the focus does not move.
     pub fn announce(&self, text: &str) {
-        let card: &gtk::Widget = self.content.upcast_ref();
-        card.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+        announce(&self.content, text, gtk::AccessibleAnnouncementPriority::Medium);
     }
 
     pub fn is_open(&self) -> bool {

@@ -4,9 +4,11 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gettextrs::ngettext;
+use gtk::glib;
 use halfop_link::Request;
 
 use super::{Page, Window};
+use crate::completion;
 use crate::lists::Layout;
 use crate::menu::{self, ChatChoice};
 use crate::model::{Pane, Place};
@@ -53,10 +55,17 @@ impl Window {
     pub(super) fn connect_fields(self: &Rc<Self>) {
         for pane in Pane::ALL {
             let weak = Rc::downgrade(self);
-            self.talk(pane).0.field.connect_changed(move || {
+            let field = &self.talk(pane).0.field;
+            field.connect_changed(move || {
                 if let Some(window) = weak.upgrade() {
                     window.keep_draft_soon(pane);
                 }
+            });
+            let weak = Rc::downgrade(self);
+            field.complete_with(move |word, reach| {
+                let Some(window) = weak.upgrade() else { return Vec::new() };
+                let now = glib::real_time() / 1000;
+                completion::choices(&window.model.borrow(), pane, word, reach, now)
             });
         }
     }

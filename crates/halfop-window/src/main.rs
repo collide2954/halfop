@@ -2,8 +2,10 @@
 
 mod about;
 mod address;
+mod announce;
 mod arguments;
 mod color;
+mod completion;
 mod conversation;
 #[cfg(test)]
 mod design;
@@ -33,6 +35,7 @@ mod sending;
 mod setup;
 mod sidebar;
 mod status;
+mod suggestions;
 mod text;
 mod typing;
 mod window;

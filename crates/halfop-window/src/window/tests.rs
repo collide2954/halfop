@@ -12,6 +12,7 @@ use crate::screen::{self, frames};
 
 mod opening;
 mod peek;
+mod writing;
 
 const LIMIT: Duration = Duration::from_secs(30);
 /// The last line of the first channel that the user has read.

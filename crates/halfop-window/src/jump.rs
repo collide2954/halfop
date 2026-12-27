@@ -11,6 +11,7 @@ use halfop_link::{Network, State};
 use crate::lists;
 use crate::model::{Model, Place};
 use crate::sidebar::{ChatRow, News};
+use crate::suggestions::reveal;
 
 const WIDTH: i32 = 420;
 const HEIGHT: i32 = 480;
@@ -224,21 +225,12 @@ impl Jump {
                 let index = jump.list.selected_row().map_or(0, |row| row.index() + by);
                 if let Some(row) = jump.list.row_at_index(index) {
                     jump.list.select_row(Some(&row));
-                    jump.reveal(&row);
+                    reveal(&jump.list, &row);
                 }
             }
             glib::Propagation::Stop
         });
         self.entry.add_controller(keys);
-    }
-
-    /// Scrolls to a row that has no focus.
-    fn reveal(&self, row: &gtk::ListBoxRow) {
-        let Some(adjustment) = self.list.adjustment() else { return };
-        if let Some(area) = row.compute_bounds(&self.list) {
-            let (top, height) = (f64::from(area.y()), f64::from(area.height()));
-            adjustment.clamp_page(top, top + height);
-        }
     }
 }
 

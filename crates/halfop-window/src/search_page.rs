@@ -10,6 +10,7 @@ use gtk::glib::BoxedAnyObject;
 use gtk::{gdk, gio, glib, pango};
 use halfop_link::{Hit, Kind, Request};
 
+use crate::announce::announce;
 use crate::color::{self, Theme};
 use crate::lists::{self, Layout};
 use crate::model::Place;
@@ -338,7 +339,7 @@ impl SearchPage {
             let number = u32::try_from(count).unwrap_or(u32::MAX);
             let text = ngettext("%d message found", "%d messages found", number);
             let text = text.replace("%d", &count.to_string());
-            self.view.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
+            announce(&self.view, &text, gtk::AccessibleAnnouncementPriority::Medium);
         }
     }
 

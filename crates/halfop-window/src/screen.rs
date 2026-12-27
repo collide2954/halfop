@@ -4,6 +4,7 @@
 //! `xvfb-run cargo test -p halfop-window --bin halfop -- --ignored`.
 
 use std::cell::Cell;
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::Once;
 use std::time::{Duration, Instant};
@@ -35,4 +36,20 @@ pub fn frames(window: &impl IsA<gtk::Widget>, count: u32) {
         glib::MainContext::default().iteration(true);
     }
     clock.disconnect(handler);
+}
+
+/// Presses keys as a user does, such as `Tab` or `ctrl+b`. The window handles them in one of its next frames.
+pub fn press(keys: &[&str]) {
+    xdotool(&[&["key"], keys].concat());
+}
+
+/// Types a text into the part of the window that has the focus.
+pub fn type_text(text: &str) {
+    xdotool(&["type", text]);
+}
+
+fn xdotool(arguments: &[&str]) {
+    // Without a language, the tool types only ASCII.
+    let status = Command::new("xdotool").env("LANG", "C.UTF-8").args(arguments).status();
+    assert!(status.unwrap().success(), "{arguments:?}");
 }
