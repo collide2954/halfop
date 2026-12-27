@@ -32,18 +32,26 @@ fn properties() -> Vec<(String, String)> {
 /// The code of the window without this file, and without tests.
 fn sources() -> Vec<(String, String)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let files = [folder.clone(), folder.join("conversation"), folder.join("window")];
-    let files = files.iter().flat_map(|folder| fs::read_dir(folder).unwrap());
-    files
-        .map(|file| file.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|end| end == "rs"))
-        .filter(|path| !path.ends_with("design.rs") && !path.ends_with("window/tests.rs"))
-        .map(|path| {
-            let text = fs::read_to_string(&path).unwrap();
-            let code = text.split("#[cfg(test)]").next().unwrap().to_owned();
-            (path.strip_prefix(&folder).unwrap().to_string_lossy().into_owned(), code)
-        })
-        .collect()
+    let mut folders = vec![folder.clone()];
+    let mut found = Vec::new();
+    while let Some(next) = folders.pop() {
+        for file in fs::read_dir(next).unwrap() {
+            let path = file.unwrap().path();
+            let is_test = ["design", "tests"].iter().any(|name| path.file_stem().unwrap() == *name);
+            if is_test {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                let code = text.split("#[cfg(test)]").next().unwrap().to_owned();
+                let name = path.strip_prefix(&folder).unwrap().to_string_lossy().into_owned();
+                found.push((name, code));
+            }
+        }
+    }
+    found
 }
 
 /// The numbers directly after each place of a text.
@@ -408,19 +416,37 @@ fn each_text_that_can_be_cut_has_a_hint() {
 }
 
 #[test]
+fn the_rows_of_the_library_keep_their_own_classes() {
+    for (file, code) in sources() {
+        for start in code.split("adw::").skip(1) {
+            let Some((name, rest)) = start.split_once("::builder()") else { continue };
+            let chain = rest.split(';').next().unwrap();
+            // An action row has no classes of its own.
+            let has_own = name.ends_with("Row") && name != "ActionRow";
+            let is_wrong = has_own && chain.contains(".css_classes(");
+            assert!(!is_wrong, "{file}: {name} loses its height and its frame with css_classes");
+        }
+    }
+}
+
+#[test]
 fn each_icon_is_known_and_each_icon_button_has_a_name() {
     let known = BTreeSet::from([
         "avatar-default-symbolic",
         "chat-message-new-symbolic",
         "dialog-warning-symbolic",
         "document-edit-symbolic",
+        "edit-undo-symbolic",
         "go-down-symbolic",
         "go-next-symbolic",
         "go-previous-symbolic",
+        "input-keyboard-symbolic",
         "list-add-symbolic",
+        "mail-unread-symbolic",
         "network-offline-symbolic",
         "network-server-symbolic",
         "non-starred-symbolic",
+        "notifications-disabled-symbolic",
         "open-menu-symbolic",
         "pan-down-symbolic",
         "pan-end-symbolic",
@@ -431,6 +457,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "starred-symbolic",
         "system-search-symbolic",
         "system-users-symbolic",
+        "user-bookmarks-symbolic",
         "view-more-symbolic",
         "user-trash-symbolic",
     ]);
