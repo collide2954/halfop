@@ -137,7 +137,7 @@ fn the_focus_goes_with_a_chat_that_gets_a_pin() {
     let focus = stage.window.card.view.root().and_then(|root| root.focus());
     let row = focus.and_then(|focus| focus.downcast::<gtk::ListBoxRow>().ok()).unwrap();
     assert!(row.is_selected());
-    assert_eq!(row.index(), 0);
+    assert_eq!(row.index(), 1, "only the row for mentions stands above it");
 }
 
 #[gtk::test]

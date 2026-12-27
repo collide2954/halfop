@@ -20,7 +20,10 @@ fn last(texts: &[(&str, &str)], nick: &str) -> Vec<Hit> {
             is_own: false,
             is_mention: false,
             delivery: halfop_link::Delivery::Sent,
+            note: None,
         },
+        before: None,
+        after: None,
     };
     (1..).zip(texts).map(hit).collect()
 }

@@ -16,7 +16,7 @@ const PAGE: u32 = 200;
 const LARGEST_PAGE: u32 = 1000;
 
 /// Names a chat in a network.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Place {
     pub network: String,
     pub chat: String,
@@ -174,6 +174,8 @@ pub struct Model {
     pub renamed: Option<(String, String)>,
     /// The settings that belong to no network, once the background part has sent them.
     pub preferences: Option<Preferences>,
+    /// The number of messages that the user saved.
+    pub saved: u32,
     /// What is wrong in the settings file.
     pub mistake: Option<Mistake>,
     /// The background part has sent its networks, so an empty list means that there are none.
@@ -183,6 +185,11 @@ pub struct Model {
 }
 
 impl Model {
+    const fn count_saved(&mut self, count: u32) -> Change {
+        self.saved = count;
+        Change::Sidebar
+    }
+
     pub fn network(&self, name: &str) -> Option<&Network> {
         self.networks.iter().find(|network| network.name == name)
     }
@@ -374,6 +381,7 @@ impl Model {
                 self.has_no_last &= !self.networks.is_empty();
                 Some(Change::Networks)
             }
+            Notice::Saved { count } => Some(self.count_saved(count)),
             Notice::Network { network } => Some(self.add(network)),
             Notice::NetworkRemoved { network } => {
                 self.renamed.take_if(|(old, _)| *old == network);
@@ -845,6 +853,7 @@ mod tests {
             is_own: false,
             is_mention: false,
             delivery: Delivery::Sent,
+            note: None,
         }
     }
 

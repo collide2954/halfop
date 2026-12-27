@@ -18,6 +18,8 @@ Halfop is at an early stage and has no release yet. This works today:
 - A menu for each [message](docs/messages.md), and a copy of several messages with their times and nicks
 - A [list of all public channels](docs/list.md) of a network, and links to channels in a browser
 - Channels with a password, and several channels at once from a pasted list
+- Pages with all [mentions](docs/messages.md#mentions) and all [saved messages](docs/messages.md#saved-messages), which
+  can have a note
 - A new connection after sleep or a lost network
 - Away for others while the screen is locked
 

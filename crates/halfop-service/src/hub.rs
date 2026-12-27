@@ -357,6 +357,9 @@ impl Hub {
                 notice: Notice::Room { network, bytes },
             });
         }
+        if let Some(saved) = self.saved() {
+            self.answer(window, saved);
+        }
         for writers in self.all_writers() {
             self.answer(window, writers);
         }
@@ -428,6 +431,10 @@ impl Hub {
                 self.effects.push_back(Effect::Search { window, number, query, before, limit });
             }
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
+            Request::Save { network, chat, line, note } => {
+                self.save(network, chat, line, Some(note.trim()));
+            }
+            Request::Unsave { network, chat, line } => self.save(network, chat, line, None),
             Request::SeeAll { network } => self.see_all(network.as_deref()),
             Request::ChangePreferences { preferences } => {
                 self.change_preferences(window, preferences);

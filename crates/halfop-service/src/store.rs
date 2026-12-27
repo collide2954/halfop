@@ -17,7 +17,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -174,6 +174,13 @@ const MIGRATIONS: [&str; 10] = [
             SELECT 1 FROM line WHERE line.chat = chat.id AND is_own AND kind IN (0, 1, 2)
         );
 ",
+    "
+    -- The messages that the user saved, with a note that can be empty.
+    CREATE TABLE saved (
+        line INTEGER PRIMARY KEY REFERENCES line ON DELETE CASCADE,
+        note TEXT NOT NULL
+    ) STRICT;
+",
 ];
 
 mod list;
@@ -210,6 +217,10 @@ pub struct StoredChat {
 /// The columns of a [`StoredChat`].
 const CHAT: &str =
     "chat.id, chat.name, is_channel, seen, muted_until, mutes_mentions, pin, is_detached, request";
+/// The columns of a [`Line`].
+const LINE: &str =
+    "line.id, line.time, line.nick, line.kind, line.who, line.text, line.is_own, line.is_mention,
+    line.delivery, line.reason, (SELECT note FROM saved WHERE saved.line = line.id)";
 /// The time of a mute that only the user ends.
 const NO_END: i64 = i64::MAX;
 
@@ -629,6 +640,7 @@ impl Store {
             is_own: line.is_own,
             is_mention: line.is_mention,
             delivery: line.delivery.clone(),
+            note: None,
         }))
     }
 
@@ -637,11 +649,10 @@ impl Store {
         let before = before.unwrap_or(Position { time: i64::MAX, id: i64::MAX });
         let mut lines = self
             .database
-            .prepare_cached(
-                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
-                 WHERE chat = ?1 AND (time, id) < (?2, ?3)
-                 ORDER BY time DESC, id DESC LIMIT ?4",
-            )?
+            .prepare_cached(&format!(
+                "SELECT {LINE} FROM line WHERE chat = ?1 AND (time, id) < (?2, ?3)
+                 ORDER BY time DESC, id DESC LIMIT ?4"
+            ))?
             .query_map(params![chat.0, before.time, before.id, limit], read_line)?
             .collect::<Result<Vec<_>>>()?;
         lines.reverse();
@@ -651,10 +662,10 @@ impl Store {
     /// The lines after a position, from the oldest to the newest.
     pub fn lines_after(&self, chat: ChatId, after: Position, limit: u32) -> Result<Vec<Line>> {
         self.database
-            .prepare_cached(
-                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
-                 WHERE chat = ?1 AND (time, id) > (?2, ?3) ORDER BY time, id LIMIT ?4",
-            )?
+            .prepare_cached(&format!(
+                "SELECT {LINE} FROM line WHERE chat = ?1 AND (time, id) > (?2, ?3)
+                 ORDER BY time, id LIMIT ?4"
+            ))?
             .query_map(params![chat.0, after.time, after.id, limit], read_line)?
             .collect()
     }
@@ -669,11 +680,11 @@ impl Store {
         let (number, reason) = delivery_to_number(delivery);
         let set = |message: Option<&str>| {
             self.database
-                .prepare_cached(
+                .prepare_cached(&format!(
                     "UPDATE OR IGNORE line
                      SET delivery = ?2, reason = ?3, message = coalesce(?4, message) WHERE id = ?1
-                     RETURNING id, time, nick, kind, who, text, is_own, is_mention, delivery, reason",
-                )?
+                     RETURNING {LINE}"
+                ))?
                 .query_row(params![line, number, reason, message], read_line)
                 .optional()
         };
@@ -686,10 +697,7 @@ impl Store {
 
     pub fn line(&self, chat: ChatId, line: i64) -> Result<Option<Line>> {
         self.database
-            .prepare_cached(
-                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
-                 WHERE id = ?2 AND chat = ?1",
-            )?
+            .prepare_cached(&format!("SELECT {LINE} FROM line WHERE id = ?2 AND chat = ?1"))?
             .query_row([chat.0, line], read_line)
             .optional()
     }
@@ -697,6 +705,17 @@ impl Store {
     pub fn delete_line(&self, line: i64) -> Result<()> {
         self.database.prepare_cached("DELETE FROM line WHERE id = ?1")?.execute([line])?;
         Ok(())
+    }
+
+    /// The ID of a chat, which can be closed.
+    pub fn chat(&self, network: &str, folded: &str) -> Result<Option<ChatId>> {
+        self.database
+            .prepare_cached(
+                "SELECT chat.id FROM chat JOIN network ON network.id = chat.network
+                 WHERE network.name = ?1 AND chat.folded = ?2",
+            )?
+            .query_row([network, folded], |row| row.get(0).map(ChatId))
+            .optional()
     }
 
     /// Deletes a message of a chat for good, and says whether it was there.
@@ -718,13 +737,34 @@ impl Store {
         let kind = Kind::Deleted { by: by.to_owned() };
         let (number, who) = kind_to_number(&kind);
         self.database
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "UPDATE line SET kind = ?3, who = ?4, text = '', is_mention = 0
-                 WHERE chat = ?1 AND message = ?2 AND kind IN (0, 1, 2, 11, 12)
-                 RETURNING id, time, nick, kind, who, text, is_own, is_mention, delivery, reason",
-            )?
+                 WHERE chat = ?1 AND message = ?2 AND kind IN (0, 1, 2, 11, 12) RETURNING {LINE}"
+            ))?
             .query_row(params![chat.0, message, number, who], read_line)
             .optional()
+    }
+
+    /// Saves a line with a note, or removes it from the saved ones without one. Returns the line if it is there.
+    pub fn save(&self, line: i64, note: Option<&str>) -> Result<Option<Line>> {
+        if let Some(note) = note {
+            self.database
+                .prepare_cached(
+                    "INSERT INTO saved (line, note) SELECT id, ?2 FROM line WHERE id = ?1
+                     ON CONFLICT DO UPDATE SET note = excluded.note",
+                )?
+                .execute(params![line, note])?;
+        } else {
+            self.database.prepare_cached("DELETE FROM saved WHERE line = ?1")?.execute([line])?;
+        }
+        self.database
+            .prepare_cached(&format!("SELECT {LINE} FROM line WHERE id = ?1"))?
+            .query_row([line], read_line)
+            .optional()
+    }
+
+    pub fn count_saved(&self) -> Result<u32> {
+        self.database.prepare_cached("SELECT count(*) FROM saved")?.query_row([], |row| row.get(0))
     }
 
     /// Ends the wait of all messages from the last run of the program. Some of them can be on the server.
@@ -907,6 +947,7 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
         Some(all) => Some(all.saturating_sub(copied)),
         None => newest.is_ok().then_some(missing),
     };
+    copy_rows(&old, to, "saved", "saved");
     Ok((copied, lost))
 }
 
@@ -928,7 +969,13 @@ fn copy_rows(old: &Connection, new: &Connection, table: &str, source: &str) {
         let mut rows = rows.query([])?;
         let mut insert = new.prepare(&insertion(table, &columns))?;
         while let Some(row) = rows.next()? {
-            insert.execute(params_from_iter(values(row, columns.len())?))?;
+            let inserted = insert.execute(params_from_iter(values(row, columns.len())?));
+            // The row can belong to another one that is lost.
+            if let Err(error) = inserted
+                && error.sqlite_error_code() != Some(ErrorCode::ConstraintViolation)
+            {
+                return Err(error);
+            }
         }
         Ok(())
     };
@@ -983,6 +1030,7 @@ fn read_line(row: &Row<'_>) -> Result<Line> {
             3 => Delivery::Unconfirmed,
             _ => Delivery::Sent,
         },
+        note: row.get(10)?,
     })
 }
 
@@ -1099,6 +1147,7 @@ mod tests {
             "DROP TABLE person;",
             "ALTER TABLE chat DROP COLUMN request;
              ALTER TABLE person DROP COLUMN is_accepted; DROP TABLE accepted;",
+            "DROP TABLE saved;",
         ];
         for undo in UNDO[version - 1..].iter().rev() {
             store.database.execute_batch(undo).unwrap();
@@ -1205,6 +1254,9 @@ mod tests {
         for time in 0..3000 {
             store.add_line(chat, &line(time, &text)).unwrap();
         }
+        for id in 1..=3000 {
+            store.save(id, Some("")).unwrap();
+        }
         store.database.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
         drop(store);
         // Some pages in the middle of the file.
@@ -1225,6 +1277,7 @@ mod tests {
         let lines = store.lines(chat, None, 5000).unwrap();
         assert_eq!(lines.len() as u64, repair.copied);
         assert_eq!((lines[0].time, lines[0].id), (0, 1));
+        assert!(lines.iter().all(|line| line.note.is_some()), "they are still saved");
         assert!(store.add_line(chat, &line(9999, "new")).unwrap().is_some());
 
         // Nothing of this file is a database.

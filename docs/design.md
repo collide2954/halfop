@@ -152,6 +152,20 @@ says that, and the user selects a chat. The search and the message field are not
 - An old part of a chat does not follow new messages. The button above the field says "Newest" there, or the number of
   new messages.
 
+## Pages
+
+- "Mentions" and "Saved" stand at the top of the list. A page takes the place of the open chat, which stays open behind it.
+  Nothing in that chat counts as read then.
+- "Saved" is in the list only while something is saved, or while its page is open.
+- A page has the rows of the search: the name of the chat, and below it its messages with the date.
+- A mention has the message above it and the one below it, in the gray of quiet text. A mention that the user has read is
+  gray too, and stands below all unread ones.
+- The number beside "Mentions" counts the unread ones. "Saved" has no number, because nothing there is new.
+- A note stands below its message, with the sign for saved messages in front of it.
+- A notice after "Save" offers a note, so nobody has to write one. A notice after "Remove from Saved" brings the message
+  back with its note.
+- The search on a page starts with the messages of this page.
+
 ## Peeking
 
 - A card shows a chat for a moment, and the chat stays unread. Only "Mark as Read" and an own message change that.

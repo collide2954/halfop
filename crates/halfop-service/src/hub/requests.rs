@@ -41,6 +41,7 @@ impl Hub {
             is_own: false,
             is_mention: false,
             delivery: Delivery::Sent,
+            note: None,
         });
         let place = self.open_chat_with(index, chat, first)?;
         self.networks[index].chats[place].address.clone_from(&line.address);
@@ -144,6 +145,7 @@ impl Hub {
         if let Err(error) = self.store.delete_from(state.id, first) {
             return Err(self.failure(&error));
         }
+        self.tell_saved();
         self.close_chat(index, chat, self.now)
     }
 

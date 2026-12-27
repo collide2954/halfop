@@ -8,7 +8,7 @@ use crate::people::Card;
 fn person() -> Person {
     let hit = |id: i64, chat: &str| {
         let line = Line { nick: "Ben".to_owned(), ..line(id, Kind::Message) };
-        Hit { network: "Test".to_owned(), chat: chat.to_owned(), line }
+        Hit { network: "Test".to_owned(), chat: chat.to_owned(), line, before: None, after: None }
     };
     Person {
         nick: "Ben".to_owned(),

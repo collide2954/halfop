@@ -263,7 +263,7 @@ impl Conversation {
         let address = addresses.pop().filter(|_| addresses.is_empty());
         let deeds = (self.deeds)(&lines, address.is_some());
         self.selecting.target.replace(Target { lines, text, link: address });
-        self.selecting.popup.open(&message::menu(&deeds, &nick), area);
+        self.selecting.popup.open(&message::menu(&deeds, &nick, true), area);
     }
 
     /// The entries of the menu work with what it was opened for.
@@ -287,7 +287,7 @@ impl Conversation {
         let text = match deed {
             Deed::Copy => target.text,
             Deed::CopyLink => target.link,
-            Deed::Unsee | Deed::Delete | Deed::Person | Deed::Talk => None,
+            _ => None,
         };
         match text {
             Some(text) => self.column.clipboard().set_text(&text),

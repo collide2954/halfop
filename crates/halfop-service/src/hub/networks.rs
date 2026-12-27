@@ -282,6 +282,7 @@ impl Hub {
         {
             self.store_failed(&error);
         }
+        self.tell_saved();
         if self.networks.is_empty() {
             self.effects.push_back(Effect::StartAtLogin { is_on: false });
         }

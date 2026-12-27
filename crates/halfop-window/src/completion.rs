@@ -308,6 +308,7 @@ mod tests {
             is_own: *nick == "ada",
             is_mention: false,
             delivery: Delivery::Sent,
+            note: None,
         };
         let Place { network, chat } = place;
         let lines = (1..).zip(lines).map(line).collect();

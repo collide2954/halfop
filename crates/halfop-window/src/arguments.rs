@@ -20,6 +20,8 @@ pub enum Wish {
     Follow(Address),
     /// The window comes to the front and says that it cannot read this link.
     Unreadable,
+    /// The window comes to the front with the messages that mention the user.
+    ShowMentions,
     /// Halfop leaves all networks, without a window.
     GoOffline,
     /// The window and the background part end.
@@ -29,6 +31,7 @@ pub enum Wish {
 /// Reads the arguments after the name of the program.
 pub fn read(arguments: &[OsString]) -> Wish {
     match arguments.get(1).and_then(|argument| argument.to_str()) {
+        Some("--mentions") => Wish::ShowMentions,
         Some("--offline") => Wish::GoOffline,
         Some("--quit") => Wish::Quit,
         Some(link) if link.contains("://") => {
@@ -84,7 +87,8 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_of_the_icon_needs_no_window() {
+    fn the_menu_of_the_icon_has_its_own_words() {
+        assert_eq!(wish(&["halfop", "--mentions"]), Wish::ShowMentions);
         assert_eq!(wish(&["halfop", "--offline"]), Wish::GoOffline);
         assert_eq!(wish(&["halfop", "--quit"]), Wish::Quit);
         assert_eq!(

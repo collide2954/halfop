@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use halfop_link::{Kind, Line, Notice, Request};
+use halfop_link::{Line, Request};
 
 use super::Window;
 use crate::dialogs;
@@ -20,6 +20,21 @@ impl Window {
 
     pub(super) fn act(self: &Rc<Self>, pane: Pane, deed: Deed, lines: &[Line]) {
         let (Some(place), Some(line)) = (self.place_in(pane), lines.first()) else { return };
+        if deed == Deed::Unsee {
+            self.unsee(pane, &place, line.id);
+        } else if let Some(question) = self.act_in(place, deed, lines) {
+            self.talk(pane).0.show_until_closed(line, &question);
+        }
+    }
+
+    /// Does something with messages of a chat that can be closed, and returns the question that it opens.
+    pub(super) fn act_in(
+        self: &Rc<Self>,
+        place: Place,
+        deed: Deed,
+        lines: &[Line],
+    ) -> Option<adw::AlertDialog> {
+        let line = lines.first()?;
         match deed {
             Deed::Copy => {
                 let model = self.model.borrow();
@@ -28,13 +43,16 @@ impl Window {
                     message::to_text(lines, &self.clock.borrow(), format.unwrap_or_default());
                 self.frame.clipboard().set_text(&text);
             }
-            // The conversation knows which link it is.
-            Deed::CopyLink => {}
-            Deed::Unsee => self.unsee(pane, &place, line.id),
-            Deed::Delete => self.delete(pane, place, line),
-            Deed::Person => self.ask_person(pane, &line.nick),
+            Deed::Save => self.save(&place, lines),
+            Deed::Note => return Some(self.ask_note(place, line)),
+            Deed::Unsave => self.unsave(place, lines),
+            Deed::Delete => return Some(self.delete(place, line)),
+            Deed::Person => self.people.ask(place.network, line.nick.clone()),
             Deed::Talk => self.talk_to(place.network, &line.nick),
+            // The conversation does both.
+            Deed::CopyLink | Deed::Unsee => {}
         }
+        None
     }
 
     fn unsee(&self, pane: Pane, place: &Place, line: i64) {
@@ -46,17 +64,17 @@ impl Window {
         conversation.wait_for_scroll();
     }
 
-    fn delete(self: &Rc<Self>, pane: Pane, place: Place, line: &Line) {
+    fn delete(self: &Rc<Self>, place: Place, line: &Line) -> adw::AlertDialog {
         let id = line.id;
         let weak = Rc::downgrade(self);
-        let question = message::question(move || {
+        let question = message::question(line, move || {
             if let Some(window) = weak.upgrade() {
                 let Place { network, chat } = place.clone();
                 window.link.send(Request::Delete { network, chat, line: id });
             }
         });
-        self.talk(pane).0.show_until_closed(line, &question);
         dialogs::ask(&question, &self.frame);
+        question
     }
 
     /// Opens the private chat with a person, which can be new.
@@ -71,16 +89,5 @@ impl Window {
             wanted.network == place.network
                 && wanted.chat.to_lowercase() == place.chat.to_lowercase()
         })
-    }
-
-    /// A deleted message is no longer among the hits of the search.
-    pub(super) fn forget_hit(&self, notice: &Notice) {
-        match notice {
-            Notice::LineRemoved { line, .. } => self.search.forget(*line),
-            Notice::LineChanged { line, .. } if matches!(line.kind, Kind::Deleted { .. }) => {
-                self.search.forget(line.id);
-            }
-            _ => {}
-        }
     }
 }

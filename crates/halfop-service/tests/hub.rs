@@ -115,6 +115,7 @@ fn nothing_is_missed_while_no_window_is_open() {
         Notice::Preferences { .. },
         Notice::Networks { networks },
         Notice::Room { .. },
+        Notice::Saved { count: 0 },
     ] = world.notices()[..]
     else {
         panic!("{:?}", world.effects)

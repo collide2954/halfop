@@ -8,7 +8,7 @@ use halfop_link::{Query, Term};
 const FEWEST_LETTERS: usize = 3;
 
 /// The words before a colon that filter the lines, with an example for each.
-pub fn filters() -> [(&'static str, String); 9] {
+pub fn filters() -> [(&'static str, String); 10] {
     // Translators: These are examples for filters of the search. The words before the colons stay in English.
     [
         ("from:adam", gettext("Messages of a person")),
@@ -19,6 +19,7 @@ pub fn filters() -> [(&'static str, String); 9] {
         ("has:link", gettext("Messages with a link")),
         ("is:mention", gettext("Messages that mention you")),
         ("is:private", gettext("Messages in private chats")),
+        ("is:saved", gettext("Messages that you saved, also by their notes")),
         ("-from:adam", gettext("Without the messages of a person")),
     ]
 }
@@ -75,6 +76,7 @@ pub fn read(text: &str) -> Result<Query, Mistake> {
                 ("has", "link") => Term::Link,
                 ("is", "mention") => Term::Mention,
                 ("is", "private") => Term::Private,
+                ("is", "saved") => Term::Saved,
                 ("before" | "after", date) => {
                     let time = start_of(date).ok_or_else(|| Mistake::Date(date.to_owned()))?;
                     // Everything except the lines before a day is the same as the lines from that day on.
@@ -213,6 +215,7 @@ mod tests {
             ),
             ("on:\"My Network\"", vec![Term::Network("My Network".to_owned())]),
             ("has:link is:mention is:private", vec![Term::Link, Term::Mention, Term::Private]),
+            ("is:saved mesa", vec![Term::Saved, text("mesa")]),
             ("std::fs https://a.test/b", vec![text("std::fs"), text("https://a.test/b")]),
             ("\"from:adam\"", vec![text("from:adam")]),
             ("from: adam", vec![text("adam")]),

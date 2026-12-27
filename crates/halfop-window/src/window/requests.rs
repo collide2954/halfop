@@ -42,6 +42,7 @@ impl Window {
     /// Shows everyone who waits, in the place of the chat.
     pub(super) fn open_requests(&self) {
         self.close_peek();
+        self.leave_page();
         self.header.search.set_active(false);
         // The search is for the open chat first, and there is none.
         self.header.search.set_visible(false);
@@ -49,14 +50,14 @@ impl Window {
         self.keep_drafts();
         self.model.borrow_mut().open = None;
         self.is_in_requests.set(true);
-        self.views.set_visible_child_name(REQUESTS);
+        self.show_view();
         self.show_members();
         self.show_chats();
         self.show_header();
         self.show_status();
     }
 
-    /// The user is on the page of the requests, and not in one of them.
+    /// The user is on the page of the requests, or on another page that they opened from there, and not in a request.
     pub(super) fn shows_requests(&self) -> bool {
         self.is_in_requests.get() && self.model.borrow().open.is_none()
     }
@@ -64,7 +65,7 @@ impl Window {
     /// Goes to another request after one is gone. Without any, the last chat opens.
     pub(super) fn open_next(self: &Rc<Self>) {
         let is_waiting = !waiting(&self.model.borrow().networks).is_empty();
-        if self.is_in_requests.get() && is_waiting {
+        if self.is_in_requests.get() && is_waiting && self.shown_page.get().is_none() {
             self.open_requests();
         } else {
             self.is_in_requests.set(false);

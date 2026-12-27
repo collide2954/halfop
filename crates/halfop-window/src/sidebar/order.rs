@@ -11,9 +11,7 @@ use crate::model::Place;
 pub enum Page {
     /// Only while someone new waits for an answer.
     Requests,
-    #[expect(dead_code, reason = "the page comes next")]
     Mentions,
-    #[cfg_attr(not(test), expect(dead_code, reason = "the page comes next"))]
     Saved,
 }
 

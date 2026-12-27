@@ -84,7 +84,8 @@ impl Window {
         let is_open = self.model.borrow().open.as_ref().is_some_and(|open| open.place == *place);
         let is_visible = self.page.get() == Some(Page::Chats)
             && (!self.split.is_collapsed() || self.split.shows_content())
-            && !self.header.search.is_active();
+            && !self.header.search.is_active()
+            && self.shown_page.get().is_none();
         let is_page = place.chat.is_empty();
         !(is_page || is_open && is_visible)
     }

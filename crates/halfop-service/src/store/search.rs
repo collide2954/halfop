@@ -1,16 +1,17 @@
 //! Finds lines in the history.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use halfop_link::{Hit, Query, Term};
+use halfop_link::{Hit, Line, Query, Term};
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use jiff::{Timestamp, ToSpan as _};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension as _, Result, params};
 
-use super::{Store, read_line};
+use super::{LINE, Store, read_line};
 use crate::notifications::plain;
 
 /// A window never shows more hits at once.
@@ -80,6 +81,14 @@ fn key(kind: &str, value: &str) -> String {
     letters
 }
 
+/// A chat whose lines can fit.
+struct Place {
+    network: String,
+    name: String,
+    /// The last line that the user has read. In a closed chat, nothing is new.
+    seen: i64,
+}
+
 /// A query in the form in which each line is compared with it.
 struct Filter {
     texts: Vec<String>,
@@ -87,12 +96,14 @@ struct Filter {
     /// The nicks in small letters. Without one, each nick fits.
     nicks: Vec<String>,
     excluded_nicks: Vec<String>,
-    /// The network and the name of each chat that fits.
-    chats: HashMap<i64, (String, String)>,
+    chats: HashMap<i64, Place>,
     has_all_chats: bool,
     /// Whether a line has to have a link or a mention, or must not have it.
     link: Option<bool>,
     mention: Option<bool>,
+    saved: Option<bool>,
+    unread: Option<bool>,
+    has_neighbors: bool,
     start: i64,
     end: i64,
 }
@@ -120,14 +131,15 @@ impl Filter {
         let mut chats = HashMap::new();
         let mut has_all_chats = true;
         let mut statement = database.prepare_cached(
-            "SELECT chat.id, network.name, chat.name, is_channel FROM chat
+            "SELECT chat.id, network.name, chat.name, is_channel, is_open, seen FROM chat
              JOIN network ON network.id = chat.network",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let (network, name): (String, String) = (row.get(1)?, row.get(2)?);
             if fits_chat(query, &network, &name, row.get(3)?) {
-                chats.insert(row.get(0)?, (network, name));
+                let seen = if row.get(4)? { row.get(5)? } else { i64::MAX };
+                chats.insert(row.get(0)?, Place { network, name, seen });
             } else {
                 has_all_chats = false;
             }
@@ -141,6 +153,9 @@ impl Filter {
             has_all_chats,
             link: state(Term::Link),
             mention: state(Term::Mention),
+            saved: state(Term::Saved),
+            unread: state(Term::Unread),
+            has_neighbors: query.has_neighbors,
             start: query.start.unwrap_or(i64::MIN),
             end: query.end.unwrap_or(i64::MAX),
         })
@@ -214,18 +229,21 @@ impl Filter {
         Ok((first, last))
     }
 
-    fn fits(&self, chat: i64, line: &halfop_link::Line) -> bool {
+    fn fits(&self, chat: i64, line: &Line) -> bool {
         let is_in_time = (self.start..self.end).contains(&line.time);
-        if !is_in_time || !self.chats.contains_key(&chat) {
-            return false;
-        }
+        let Some(place) = self.chats.get(&chat).filter(|_| is_in_time) else { return false };
+        let is_unread = line.id > place.seen && !line.is_own && line.kind.is_text();
         let (text, nick) = (fold(&line.text), fold(&line.nick));
-        self.texts.iter().all(|wanted| text.contains(wanted))
-            && !self.excluded_texts.iter().any(|unwanted| text.contains(unwanted))
+        let note = line.note.as_deref().map_or_default(fold);
+        let has = |part: &String| text.contains(part) || note.contains(part);
+        self.texts.iter().all(has)
+            && !self.excluded_texts.iter().any(has)
             && (self.nicks.is_empty() || self.nicks.contains(&nick))
             && !self.excluded_nicks.contains(&nick)
             && self.link.is_none_or(|state| state == has_link(&line.text))
             && self.mention.is_none_or(|state| state == line.is_mention)
+            && self.saved.is_none_or(|state| state == line.note.is_some())
+            && self.unread.is_none_or(|state| state == is_unread)
     }
 }
 
@@ -278,16 +296,18 @@ fn months(start: i64, end: i64) -> Option<Vec<String>> {
 impl Store {
     /// Finds the newest lines that fit, or those before the line with this ID.
     pub fn search(&self, query: &Query, before: Option<i64>, limit: u32) -> Result<Found> {
-        const LINE: &str =
-            "line.id, time, line.nick, kind, who, line.text, is_own, is_mention, delivery,
-            reason, line.chat";
         let filter = Filter::new(&self.database, query)?;
+        let limit = usize::try_from(limit).unwrap_or(MOST_HITS).clamp(1, MOST_HITS);
+        if filter.saved == Some(true) {
+            let mut found = Found::default();
+            self.add_saved(&filter, before, limit, &mut found)?;
+            return Ok(found);
+        }
         let question = filter.question();
         let has_time = query.start.is_some() || query.end.is_some();
         if filter.chats.is_empty() || question.is_none() && !has_time {
             return Ok(Found::default());
         }
-        let limit = usize::try_from(limit).unwrap_or(MOST_HITS).clamp(1, MOST_HITS);
         let mut found = Found::default();
         let (first, last) = filter.ids(&self.database)?;
         // Only the lines count, so each part of a long search has more than one.
@@ -299,23 +319,79 @@ impl Store {
         } else {
             "line WHERE id BETWEEN ?1 AND ?2 AND kind IN (0, 1, 2, 9, 11) AND ?3 IS NULL ORDER BY id"
         };
-        let mut statement =
-            self.database.prepare_cached(&format!("SELECT {LINE} FROM {source} DESC"))?;
+        let mut statement = self
+            .database
+            .prepare_cached(&format!("SELECT {LINE}, line.chat FROM {source} DESC"))?;
         let mut rows = statement.query(params![first, last, question])?;
         while let Some(row) = rows.next()? {
-            let (line, chat) = (read_line(row)?, row.get(10)?);
+            let (line, chat) = (read_line(row)?, row.get("chat")?);
             let id = line.id;
-            if filter.fits(chat, &line)
-                && let Some((network, chat)) = filter.chats.get(&chat).cloned()
-            {
-                found.hits.push(Hit { network, chat, line });
-            }
+            found.hits.extend(self.hit(&filter, chat, line)?);
             if found.hits.len() == limit || started.elapsed() > PATIENCE {
                 found.next = Some(id);
                 break;
             }
         }
+        if !filter.texts.is_empty() && filter.saved.is_none() {
+            self.add_saved(&filter, before, limit, &mut found)?;
+        }
         Ok(found)
+    }
+
+    /// The line of a chat as a hit, if it fits.
+    fn hit(&self, filter: &Filter, chat: i64, line: Line) -> Result<Option<Hit>> {
+        let Some(place) = filter.chats.get(&chat).filter(|_| filter.fits(chat, &line)) else {
+            return Ok(None);
+        };
+        let (before, after) = if filter.has_neighbors {
+            (
+                self.beside(chat, &line, "(time, id) < (?2, ?3)", "DESC")?,
+                self.beside(chat, &line, "(time, id) > (?2, ?3)", "ASC")?,
+            )
+        } else {
+            (None, None)
+        };
+        let (network, chat) = (place.network.clone(), place.name.clone());
+        Ok(Some(Hit { network, chat, line, before, after }))
+    }
+
+    /// The next message above or below a line in its chat.
+    fn beside(&self, chat: i64, line: &Line, side: &str, order: &str) -> Result<Option<Line>> {
+        self.database
+            .prepare_cached(&format!(
+                "SELECT {LINE} FROM line WHERE chat = ?1 AND {side} AND kind IN (0, 1, 2)
+                 ORDER BY time {order}, id {order} LIMIT 1"
+            ))?
+            .query_row([chat, line.time, line.id], read_line)
+            .optional()
+    }
+
+    /// Adds the saved lines that fit. The index does not know their notes, but a user saves few lines.
+    fn add_saved(
+        &self,
+        filter: &Filter,
+        before: Option<i64>,
+        limit: usize,
+        found: &mut Found,
+    ) -> Result<()> {
+        let mut statement = self.database.prepare_cached(&format!(
+            "SELECT {LINE}, line.chat FROM saved CROSS JOIN line ON line.id = saved.line
+             WHERE saved.line >= ?1 AND saved.line < ?2 ORDER BY saved.line DESC"
+        ))?;
+        let first = found.next.unwrap_or(i64::MIN);
+        let mut rows = statement.query([first, before.unwrap_or(i64::MAX)])?;
+        while let Some(row) = rows.next()? {
+            let (line, chat) = (read_line(row)?, row.get("chat")?);
+            if !found.hits.iter().any(|hit| hit.line.id == line.id) {
+                found.hits.extend(self.hit(filter, chat, line)?);
+            }
+        }
+        found.hits.sort_by_key(|hit| Reverse(hit.line.id));
+        if found.hits.len() > limit {
+            found.hits.truncate(limit);
+            found.next = found.hits.last().map(|hit| hit.line.id);
+        }
+        Ok(())
     }
 }
 
@@ -433,6 +509,85 @@ mod tests {
             let query = Query { excluded: vec![term.clone()], ..wanted([text("mesa")]) };
             assert_eq!(texts(&store, &query), found, "{term:?}");
         }
+    }
+
+    #[test]
+    fn saved_lines_are_found_by_their_text_and_their_note() {
+        let store = history();
+        let save = |line, note| store.save(line, Some(note)).unwrap().unwrap();
+        assert_eq!(save(2, "for the laptop").note.as_deref(), Some("for the laptop"));
+        save(4, "");
+        assert_eq!(texts(&store, &wanted([Term::Saved])), ["MÜNCHEN ", "the mesa"]);
+        for (part, found) in [("LAPTOP", 1), ("me", 1), ("mesa laptop", 0), ("nowhere", 0)] {
+            let hits = texts(&store, &wanted([Term::Saved, text(part)]));
+            assert_eq!(hits.len(), found, "{part}");
+        }
+        assert_eq!(texts(&store, &wanted([Term::Saved, text("mesa"), text("laptop")])).len(), 1);
+        assert_eq!(texts(&store, &wanted([Term::Saved, Term::Private])), ["MÜNCHEN "]);
+        // Each search finds a note, and each line only once.
+        assert_eq!(texts(&store, &wanted([text("laptop")])), ["the mesa"]);
+        save(1, "mesa for ben");
+        assert_eq!(texts(&store, &wanted([text("mesa")])), ["see http", "the mesa", "Mesa 26."]);
+        let without = Query { excluded: vec![Term::Saved], ..wanted([text("mesa")]) };
+        assert_eq!(texts(&store, &without), ["see http"]);
+        let without = Query { excluded: vec![text("laptop")], ..wanted([text("mesa")]) };
+        assert_eq!(texts(&store, &without), ["see http", "Mesa 26."]);
+
+        // The answers come in parts, also when only the note has the text.
+        save(3, "for ben");
+        let query = wanted([text("ben")]);
+        let first = store.search(&query, None, 1).unwrap();
+        let ids = |found: &Found| found.hits.iter().map(|hit| hit.line.id).collect::<Vec<_>>();
+        assert_eq!((ids(&first), first.next), (vec![3], Some(3)));
+        let second = store.search(&query, first.next, 1).unwrap();
+        assert_eq!((ids(&second), second.next), (vec![1], None));
+
+        assert_eq!(store.save(2, None).unwrap().unwrap().note, None);
+        store.delete_line(4).unwrap();
+        assert_eq!(texts(&store, &wanted([Term::Saved])), ["see http", "Mesa 26."]);
+        assert_eq!(store.save(99, Some("")).unwrap(), None);
+    }
+
+    #[test]
+    fn unread_mentions_come_with_the_messages_around_them() {
+        let store = Store::in_memory().unwrap();
+        let rust = chat(&store, "Libera.Chat", "#rust");
+        let ben = chat(&store, "Libera.Chat", "ben");
+        let lines: Vec<_> = ["one", "ada: two", "three", "ada: four"]
+            .into_iter()
+            .zip(DECEMBER..)
+            .map(|(text, time)| add(&store, rust, time, "ben", text))
+            .collect();
+        let join = NewLine {
+            time: DECEMBER + 10,
+            nick: "carl",
+            account: None,
+            kind: Kind::Join,
+            text: "",
+            is_own: false,
+            is_mention: false,
+            message: None,
+            delivery: Delivery::Sent,
+        };
+        store.add_line(rust, &join).unwrap();
+        add(&store, rust, DECEMBER + 11, "ben", "five");
+        add(&store, ben, DECEMBER, "ben", "ada: in private");
+        let find = |wanted: &[Term], excluded: &[Term]| {
+            let (wanted, excluded) = (wanted.to_vec(), [excluded, &[Term::Private]].concat());
+            let query = Query { wanted, excluded, has_neighbors: true, ..Query::default() };
+            let text = |line: Option<Line>| line.map_or_else(String::new, |line| line.text);
+            let row = |hit: Hit| [text(hit.before), hit.line.text, text(hit.after)].join("|");
+            store.search(&query, None, 10).unwrap().hits.into_iter().map(row).collect::<Vec<_>>()
+        };
+        let unread = [Term::Mention, Term::Unread];
+        assert_eq!(find(&unread, &[]), ["three|ada: four|five", "one|ada: two|three"]);
+        assert_eq!(find(&[Term::Mention], &[Term::Unread]), [""; 0]);
+        store.set_seen(rust, lines[1]).unwrap();
+        assert_eq!(find(&unread, &[]), ["three|ada: four|five"]);
+        assert_eq!(find(&[Term::Mention], &[Term::Unread]), ["one|ada: two|three"]);
+        store.close_chat(rust).unwrap();
+        assert_eq!(find(&unread, &[]), [""; 0], "nothing is new in a closed chat");
+        assert_eq!(find(&[Term::Mention], &[Term::Unread]).len(), 2);
     }
 
     #[test]

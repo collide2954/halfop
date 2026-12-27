@@ -10,8 +10,7 @@ use halfop_link::{Mute, NetworkSettings, Request, Section};
 use super::Window;
 use crate::menu::{self, ChatChoice};
 use crate::model::Place;
-use crate::requests::waiting;
-use crate::sidebar::{self, Content, Landing, Page, Side, pins};
+use crate::sidebar::{self, Content, Landing, Side, pins};
 use crate::width;
 
 /// How many seconds the user can take back that everything counts as read.
@@ -23,14 +22,11 @@ impl Window {
         let model = self.model.borrow();
         let open = model.open.as_ref().map(|open| &open.place);
         let memory = self.memory.borrow();
-        let requests = waiting(&model.networks).len();
-        let requests =
-            (requests > 0).then(|| (Page::Requests, u32::try_from(requests).unwrap_or(u32::MAX)));
         use_it(&Content {
             networks: &model.networks,
             open,
-            pages: requests.as_slice(),
-            page: self.is_in_requests.get().then_some(Page::Requests),
+            pages: &self.listed_pages(),
+            page: self.current_page(),
             memory: &memory,
         });
     }

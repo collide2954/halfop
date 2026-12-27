@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use halfop_link::Line;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
-use super::{ChatId, Store, read_line};
+use super::{ChatId, LINE, Store, read_line};
 
 /// The name under which Halfop knows a person again, in the form that is equal for all its spellings.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -122,11 +122,11 @@ impl Store {
     /// The newest message of a request, which starts with this line.
     pub fn newest_message(&self, chat: ChatId, first: i64) -> Result<Option<Line>> {
         self.database
-            .prepare_cached(
-                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
+            .prepare_cached(&format!(
+                "SELECT {LINE} FROM line
                  WHERE chat = ?1 AND id >= ?2 AND NOT is_own AND kind IN (0, 1, 2, 12)
                  ORDER BY id DESC LIMIT 1",
-            )?
+            ))?
             .query_row([chat.0, first], read_line)
             .optional()
     }

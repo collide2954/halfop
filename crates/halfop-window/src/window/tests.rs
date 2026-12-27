@@ -16,6 +16,7 @@ mod deletion;
 mod list;
 mod messages;
 mod opening;
+mod pages;
 mod passwords;
 mod peek;
 mod people;
@@ -68,6 +69,7 @@ fn line(id: i64, kind: Kind) -> Line {
         is_own: false,
         is_mention: false,
         delivery: Delivery::Sent,
+        note: None,
     }
 }
 

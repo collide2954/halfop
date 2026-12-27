@@ -7,6 +7,7 @@
 
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
+mod pages;
 mod people;
 mod systemd;
 
@@ -26,7 +27,7 @@ use crate::systemd::Systemd;
 use halfop_link::{
     Cause, Chat, Delivery, Hit, Keyword, Kind, Line, ListedChannel, Member, Mistake, Mute, Network,
     NetworkSettings, Notice, Outside, Password, Preferences, Refusal, Request, Section, State,
-    VERSION, decode, encode,
+    Term, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -168,6 +169,7 @@ fn lines() -> Vec<Line> {
         kind,
         text: text.to_owned(),
         is_own: nick == "ada",
+        note: None,
     });
     lines.collect()
 }
@@ -188,6 +190,7 @@ fn long_talk(last: i64, mention: Option<i64>) -> Vec<Line> {
             is_own: false,
             is_mention,
             delivery: Delivery::Sent,
+            note: None,
         });
     }
     lines
@@ -216,6 +219,7 @@ fn rust_talk() -> Vec<Line> {
             is_own: false,
             is_mention,
             delivery: Delivery::Sent,
+            note: None,
         }
     };
     (1..=9 + 128).map(line).collect()
@@ -244,6 +248,7 @@ fn unsent() -> Vec<Line> {
         is_own: true,
         is_mention: false,
         delivery,
+        note: None,
     }));
     lines
 }
@@ -275,6 +280,7 @@ fn whois() -> Vec<Line> {
         is_own: false,
         is_mention: false,
         delivery: Delivery::Sent,
+        note: None,
     }));
     lines
 }
@@ -301,6 +307,7 @@ fn styled() -> Vec<Line> {
         is_own: false,
         is_mention: false,
         delivery: Delivery::Sent,
+        note: None,
     }));
     lines
 }
@@ -327,7 +334,9 @@ fn hits() -> Vec<Hit> {
         ),
         ("#fedora", 400 * day, "adam", "mesa 25.3 is stable now"),
     ];
-    (1..)
+    // The newest message has the highest number.
+    (1..=6)
+        .rev()
         .zip(texts)
         .map(|(id, (chat, age, nick, text))| Hit {
             network: "Libera.Chat".to_owned(),
@@ -341,7 +350,10 @@ fn hits() -> Vec<Hit> {
                 is_own: false,
                 is_mention: false,
                 delivery: Delivery::Sent,
+                note: None,
             },
+            before: None,
+            after: None,
         })
         .collect()
 }
@@ -436,6 +448,7 @@ impl Scene {
             is_own: true,
             is_mention: false,
             delivery: Delivery::Sent,
+            note: None,
         }
     }
 }
@@ -462,7 +475,7 @@ const ADD_NETWORK: [&[&str]; 2] = [&["mousemove", "20", "23", "click", "1"], &AW
 
 /// A click on the first channel in a narrow window.
 const OPEN_CHAT: [&[&str]; 1] =
-    [&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]];
+    [&["mousemove", "100", "169", "click", "1", "mousemove", "1200", "800"]];
 
 /// A text of more than one message.
 const TWO_MESSAGES: &str = "I have the same laptop, and the second screen works since the last update of mesa. \
@@ -486,7 +499,7 @@ const PEEK: &[&[&str]] = &[&[
     "alt",
     "mousemove",
     "60",
-    "180",
+    "224",
     "click",
     "1",
     "keyup",
@@ -497,7 +510,7 @@ const PEEK: &[&[&str]] = &[&[
 ]];
 /// A right click on the same channel.
 const OPEN_CHAT_MENU: [&[&str]; 2] = [
-    &["mousemove", "60", "180", "click", "3"],
+    &["mousemove", "60", "224", "click", "3"],
     // The menu has to notice that the pointer leaves it.
     &["mousemove", "500", "400", "mousemove", "1200", "800"],
 ];
@@ -506,24 +519,24 @@ const OPEN_CHAT_MENU: [&[&str]; 2] = [
 const DRAG: &[&str] = &[
     "mousemove",
     "80",
-    "271",
+    "309",
     "mousedown",
     "1",
     "sleep",
     "0.4",
     "mousemove",
     "84",
-    "260",
+    "298",
     "sleep",
     "0.4",
     "mousemove",
     "100",
-    "210",
+    "248",
     "sleep",
     "0.4",
     "mousemove",
     "100",
-    "184",
+    "222",
 ];
 
 /// The button for the menu of the open chat.
@@ -552,12 +565,12 @@ const LONG_TEXT: [&[&str]; 8] = [
 
 /// A right click on the first network.
 const OPEN_MENU: &[&[&str]] =
-    &[&["mousemove", "60", "75", "click", "3", "mousemove", "1200", "800"]];
+    &[&["mousemove", "60", "119", "click", "3", "mousemove", "1200", "800"]];
 const OPEN_EDIT: &[&[&str]] = &[OPEN_MENU[0], &["key", "e"]];
 const OPEN_REMOVE: &[&[&str]] = &[OPEN_MENU[0], &["key", "r"]];
 /// The same with the mouse. After a key, a slow computer shows where the focus is, and a fast one does not.
 const CLICK_REMOVE: &[&[&str]] =
-    &[OPEN_MENU[0], &["mousemove", "110", "266", "click", "1", "mousemove", "1200", "800"]];
+    &[OPEN_MENU[0], &["mousemove", "110", "310", "click", "1", "mousemove", "1200", "800"]];
 /// From the field to the first network, and through its menu to the last pause.
 const PAUSE_WITH_KEYS: [&[&str]; 7] = [
     &["key", "Tab", "Tab", "Tab"],
@@ -625,6 +638,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(peek_scenes(&full));
     scenes.extend(people_scenes(&full));
     scenes.extend(request_scenes(&full));
+    scenes.extend(pages::scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
     scenes.extend(settings_scenes(&full));
@@ -750,7 +764,7 @@ fn crash_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "no-chat-left",
             looks: ONE,
-            steps: &[&["mousemove", "110", "113", "click", "1"], &AWAY],
+            steps: &[&["mousemove", "110", "157", "click", "1"], &AWAY],
             ..crashed.clone()
         },
         crashed,
@@ -933,7 +947,7 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             looks: BOTH,
             steps: &[
                 &["key", "F9"],
-                &["mousemove", "195", "75", "click", "1"],
+                &["mousemove", "195", "119", "click", "1"],
                 &["mousemove", "880", "75", "click", "1"],
                 &AWAY,
             ],
@@ -1014,7 +1028,7 @@ fn list_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "detached",
             looks: BOTH,
-            steps: &[&["mousemove", "100", "309", "click", "1"], &AWAY],
+            steps: &[&["mousemove", "100", "347", "click", "1"], &AWAY],
             ..full.clone()
         },
         // The menu in the header is the same as the one of the row.
@@ -1030,7 +1044,7 @@ fn list_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "drag-pinned",
             looks: ONE,
-            steps: const { &[DRAG, &["mousemove", "120", "60", "sleep", "1", "mouseup", "1"], &AWAY] },
+            steps: const { &[DRAG, &["mousemove", "120", "98", "sleep", "1", "mouseup", "1"], &AWAY] },
             asks: vec![arrange("beth", Section::Pinned { place: 0 })],
             ..full.clone()
         },
@@ -1051,7 +1065,7 @@ fn list_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "detach",
             looks: ONE,
-            steps: &[&["mousemove", "100", "195", "click", "3"], &["key", "d"], &AWAY],
+            steps: &[&["mousemove", "100", "233", "click", "3"], &["key", "d"], &AWAY],
             asks: vec![arrange("#gtk", Section::Detached)],
             ..full
         },
@@ -1278,8 +1292,13 @@ fn peek_scenes(full: &Scene) -> Vec<Scene> {
 fn search_scenes(full: &Scene) -> Vec<Scene> {
     let found = Scene { hits: hits(), ..full.clone() };
     let talk = long_talk(700, None);
-    let hit =
-        Hit { network: "Libera.Chat".to_owned(), chat: "#gtk".to_owned(), line: talk[300].clone() };
+    let hit = Hit {
+        network: "Libera.Chat".to_owned(),
+        chat: "#gtk".to_owned(),
+        line: talk[300].clone(),
+        before: None,
+        after: None,
+    };
     vec![
         Scene { name: "search", looks: &LOOKS, steps: &[OPEN_SEARCH], ..full.clone() },
         Scene {
@@ -1302,7 +1321,7 @@ fn search_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "search-focus",
             looks: BOTH,
-            steps: &[OPEN_SEARCH, &["type", "mesa"], &["key", "Down", "Down"]],
+            steps: &[OPEN_SEARCH, &["type", "mesa"], &["key", "Down"]],
             ..found
         },
         Scene {
@@ -1658,6 +1677,7 @@ fn notes() -> Vec<Line> {
         is_own: nick == "ada",
         is_mention: false,
         delivery: Delivery::Sent,
+        note: None,
     }));
     lines
 }
@@ -2104,7 +2124,9 @@ fn greet(scene: &Scene) -> Vec<Notice> {
     let mistake = Notice::SettingsFile { mistake: scene.mistake.clone() };
     let networks = Notice::Networks { networks: scene.networks.clone() };
     let preferences = Notice::Preferences { preferences: scene.preferences.clone() };
-    [hello, mistake, preferences, networks].into_iter().chain(report).collect()
+    let saved = scene.hits.iter().filter(|hit| hit.line.note.is_some()).count();
+    let saved = Notice::Saved { count: u32::try_from(saved).unwrap() };
+    [hello, mistake, preferences, networks, saved].into_iter().chain(report).collect()
 }
 
 /// Plays the background part in a thread, and again when the window starts it after a crash.
@@ -2214,8 +2236,8 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
             Request::Settings { .. } => {
                 vec![Notice::Settings { settings: settings(), messages: 12_345 }]
             }
-            Request::Search { number, .. } => {
-                vec![Notice::Found { number, hits: scene.hits.clone(), next: None }]
+            Request::Search { number, query, .. } => {
+                vec![Notice::Found { number, hits: pages::found(scene, &query), next: None }]
             }
             Request::RemoveNetwork { network, .. } => vec![Notice::NetworkRemoved { network }],
             Request::Person { network, nick } => people::answers(&network, &nick, None),

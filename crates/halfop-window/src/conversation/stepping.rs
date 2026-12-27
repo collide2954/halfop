@@ -34,6 +34,7 @@ impl Conversation {
         let is_control = state == ModifierType::CONTROL_MASK;
         match key {
             Key::c | Key::C if is_control => return self.copy(),
+            Key::s | Key::S if is_control => return self.save(),
             Key::Menu if state.is_empty() => return self.open_menu_with_key(),
             Key::F10 if state == ModifierType::SHIFT_MASK => return self.open_menu_with_key(),
             Key::Escape if state.is_empty() => {
@@ -87,7 +88,7 @@ impl Conversation {
         self.step_to(&line, Selection::one(line.position()));
         self.selecting.is_stepping.set(true);
         // Translators: Keys, each with what it does.
-        let keys = gettext("Ctrl+C Copy  ·  Shift+F10 Menu  ·  Esc Back");
+        let keys = gettext("Ctrl+C Copy  ·  Ctrl+S Save  ·  Shift+F10 Menu  ·  Esc Back");
         self.field.show_hint(Some(&keys));
         announce(&self.messages.view, &keys, Priority::Low);
         true
@@ -133,6 +134,16 @@ impl Conversation {
         if self.selecting.is_stepping.take() {
             self.field.show_hint(None);
         }
+    }
+
+    /// Saves the selected messages, or opens the note of a saved one.
+    fn save(&self) -> bool {
+        let lines = self.messages.selected();
+        let deed = message::deed_of_save_key(&lines).filter(|_| !lines.is_empty());
+        if let Some(deed) = deed {
+            (self.act)(deed, lines);
+        }
+        deed.is_some()
     }
 
     /// Copies what the user selected in the messages, unless the part with the focus has a selection of its own.

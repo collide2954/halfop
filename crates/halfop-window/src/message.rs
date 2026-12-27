@@ -13,6 +13,12 @@ use crate::text;
 pub enum Deed {
     Copy,
     CopyLink,
+    /// Keeps messages in the list of saved ones.
+    Save,
+    /// Changes the note of a saved message.
+    Note,
+    /// Takes messages from the list of saved ones.
+    Unsave,
     /// Makes the message and those after it new again.
     Unsee,
     /// Removes the message from the own history.
@@ -24,14 +30,26 @@ pub enum Deed {
 }
 
 impl Deed {
-    pub const ALL: [Self; 6] =
-        [Self::Copy, Self::CopyLink, Self::Unsee, Self::Delete, Self::Person, Self::Talk];
+    pub const ALL: [Self; 9] = [
+        Self::Copy,
+        Self::CopyLink,
+        Self::Save,
+        Self::Note,
+        Self::Unsave,
+        Self::Unsee,
+        Self::Delete,
+        Self::Person,
+        Self::Talk,
+    ];
 
     /// The name of its action.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Copy => "copy",
             Self::CopyLink => "copy-link",
+            Self::Save => "save",
+            Self::Note => "note",
+            Self::Unsave => "unsave",
             Self::Unsee => "unsee",
             Self::Delete => "delete",
             Self::Person => "person",
@@ -43,6 +61,9 @@ impl Deed {
         match self {
             Self::Copy => gettext("_Copy"),
             Self::CopyLink => gettext("Copy _Link"),
+            Self::Save => gettext("_Save"),
+            Self::Note => gettext("Edit _Note…"),
+            Self::Unsave => gettext("_Remove from Saved"),
             Self::Unsee => gettext("Mark as _Unread from Here"),
             Self::Delete => gettext("_Delete…"),
             // Translators: Opens the card of the person who wrote a message.
@@ -55,6 +76,7 @@ impl Deed {
     const fn keys(self) -> Option<&'static str> {
         match self {
             Self::Copy => Some("<Control>c"),
+            Self::Save | Self::Note => Some("<Control>s"),
             Self::Person => Some("Return"),
             _ => None,
         }
@@ -64,7 +86,7 @@ impl Deed {
     const fn part(self) -> usize {
         match self {
             Self::Copy | Self::CopyLink => 0,
-            Self::Unsee | Self::Delete => 1,
+            Self::Save | Self::Note | Self::Unsave | Self::Unsee | Self::Delete => 1,
             Self::Person | Self::Talk => 2,
         }
     }
@@ -75,13 +97,52 @@ pub fn is_from_person(line: &Line) -> bool {
     line.kind != Kind::Service && !line.nick.contains('.')
 }
 
+/// What is possible with the list of saved messages. One without the confirmation of the server cannot be there.
+fn saving(lines: &[Line]) -> &'static [Deed] {
+    if lines.iter().any(|line| line.delivery != Delivery::Sent) {
+        &[]
+    } else if lines.iter().any(|line| line.note.is_none()) {
+        &[Deed::Save]
+    } else if lines.len() == 1 {
+        &[Deed::Note, Deed::Unsave]
+    } else {
+        &[Deed::Unsave]
+    }
+}
+
+/// What Ctrl+S does. A saved message gets a note, and never disappears from the list by accident.
+pub fn deed_of_save_key(lines: &[Line]) -> Option<Deed> {
+    saving(lines).first().copied().filter(|deed| *deed != Deed::Unsave)
+}
+
+/// What is possible with a message in a list outside of its chat.
+pub fn deeds_outside(line: &Line) -> Vec<Deed> {
+    let has_text = !matches!(line.kind, Kind::Deleted { .. });
+    let mut deeds = Vec::new();
+    if has_text {
+        deeds.push(Deed::Copy);
+    }
+    deeds.extend(saving(std::slice::from_ref(line)));
+    if has_text && line.delivery == Delivery::Sent {
+        deeds.push(Deed::Delete);
+    }
+    if is_from_person(line) && !line.is_own {
+        deeds.push(Deed::Person);
+    }
+    deeds
+}
+
 /// What is possible with these messages of a chat.
 pub fn deeds(lines: &[Line], chat: &Chat, has_link: bool) -> Vec<Deed> {
-    let [line] = lines else { return vec![Deed::Copy] };
     let mut deeds = vec![Deed::Copy];
+    let [line] = lines else {
+        deeds.extend(saving(lines));
+        return deeds;
+    };
     if has_link {
         deeds.push(Deed::CopyLink);
     }
+    deeds.extend(saving(lines));
     // Notices of services and own messages never count as unread, and neither does a request.
     if line.id <= chat.seen && line.kind.is_text() && !line.is_own && chat.request.is_none() {
         deeds.push(Deed::Unsee);
@@ -99,15 +160,16 @@ pub fn deeds(lines: &[Line], chat: &Chat, has_link: bool) -> Vec<Deed> {
     deeds
 }
 
-/// The menu with these entries for a message of this person.
-pub fn menu(deeds: &[Deed], nick: &str) -> gio::Menu {
+/// The menu with these entries for a message of this person. Outside of its chat, Enter opens the message there.
+pub fn menu(deeds: &[Deed], nick: &str, is_in_chat: bool) -> gio::Menu {
     let menu = gio::Menu::new();
     for part in 0..=2 {
         let section = gio::Menu::new();
         for deed in deeds.iter().filter(|deed| deed.part() == part) {
             let entry =
                 gio::MenuItem::new(Some(&deed.label()), Some(&format!("message.{}", deed.name())));
-            entry.set_attribute_value("accel", deed.keys().map(ToVariant::to_variant).as_ref());
+            let keys = deed.keys().filter(|keys| is_in_chat || *keys != "Return");
+            entry.set_attribute_value("accel", keys.map(ToVariant::to_variant).as_ref());
             section.append_item(&entry);
         }
         if section.n_items() > 0 {
@@ -142,18 +204,44 @@ pub fn to_text(lines: &[Line], clock: &Clock, format: CopyFormat) -> String {
     lines.iter().map(row).collect::<Vec<_>>().join("\n")
 }
 
-/// The question before a message goes from the own history.
-pub fn question(delete: impl Fn() + 'static) -> adw::AlertDialog {
-    let dialog = adw::AlertDialog::new(
-        Some(&gettext("Delete This Message?")),
-        Some(&gettext("Only your copy goes. Others keep theirs.")),
-    );
+/// The question before a message goes from the own history, and from the saved messages.
+pub fn question(line: &Line, delete: impl Fn() + 'static) -> adw::AlertDialog {
+    let mut text = gettext("Only your copy goes. Others keep theirs.");
+    if line.note.is_some() {
+        text.push(' ');
+        text.push_str(&gettext("The message also goes from your saved messages."));
+    }
+    let dialog = adw::AlertDialog::new(Some(&gettext("Delete This Message?")), Some(&text));
     dialog.add_response("cancel", &gettext("_Cancel"));
     dialog.add_response("delete", &gettext("_Delete"));
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
     dialog.set_close_response("cancel");
     dialog.connect_response(Some("delete"), move |_, _| delete());
     dialog
+}
+
+/// Asks for the note of a saved message, with its field.
+pub fn note_question(
+    note: &str,
+    save: impl Fn(String) + 'static,
+) -> (adw::AlertDialog, adw::EntryRow) {
+    let dialog = adw::AlertDialog::new(
+        Some(&gettext("Note for This Message")),
+        Some(&gettext("Only you see the note.")),
+    );
+    let entry =
+        adw::EntryRow::builder().title(gettext("Note")).text(note).activates_default(true).build();
+    let group = adw::PreferencesGroup::new();
+    group.add(&entry);
+    dialog.set_extra_child(Some(&group));
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response("save", &gettext("_Save"));
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("save"));
+    dialog.set_close_response("cancel");
+    let field = entry.clone();
+    dialog.connect_response(Some("save"), move |_, _| save(field.text().into()));
+    (dialog, entry)
 }
 
 #[cfg(test)]
@@ -177,6 +265,7 @@ mod tests {
             is_own: nick == "ada",
             is_mention: false,
             delivery: Delivery::Sent,
+            note: None,
         }
     }
 
@@ -198,39 +287,69 @@ mod tests {
 
     #[test]
     fn the_menu_has_only_what_is_possible() {
-        let of = |line: Line, name: &str| deeds(&[line], &chat(name), false);
+        let of = |line: &Line, name: &str| deeds(std::slice::from_ref(line), &chat(name), false);
         let ben = line("ben", Kind::Message, "hello");
-        let person = [Deed::Copy, Deed::Delete, Deed::Person];
-        assert_eq!(of(ben.clone(), "#rust"), [&person[..], &[Deed::Talk]].concat());
-        assert_eq!(of(ben.clone(), "ben"), person, "the chat is private");
+        let person = [Deed::Copy, Deed::Save, Deed::Delete, Deed::Person];
+        assert_eq!(of(&ben, "#rust"), [&person[..], &[Deed::Talk]].concat());
+        assert_eq!(of(&ben, "ben"), person, "the chat is private");
         let link = deeds(std::slice::from_ref(&ben), &chat("ben"), true);
-        assert_eq!(link, [Deed::Copy, Deed::CopyLink, Deed::Delete, Deed::Person]);
-        let of_ben = ben.clone();
-        assert_eq!(deeds(&[ben.clone(), ben], &chat("#rust"), false), [Deed::Copy]);
+        assert_eq!(link[..3], [Deed::Copy, Deed::CopyLink, Deed::Save]);
         let own = line("ada", Kind::Message, "hello");
-        assert_eq!(of(own.clone(), "#rust"), [Deed::Copy, Deed::Delete]);
+        assert_eq!(of(&own, "#rust"), [Deed::Copy, Deed::Save, Deed::Delete]);
         for delivery in [Delivery::Waiting, Delivery::Failed { reason: "Muted".to_owned() }] {
-            assert_eq!(of(Line { delivery, ..own.clone() }, "#rust"), [Deed::Copy]);
+            assert_eq!(of(&Line { delivery, ..own.clone() }, "#rust"), [Deed::Copy]);
         }
         let read = Chat { seen: 1, ..chat("ben") };
-        let unread = [Deed::Copy, Deed::Unsee, Deed::Delete, Deed::Person];
-        assert_eq!(deeds(std::slice::from_ref(&of_ben), &read, false), unread);
-        let request = Chat { request: Some(of_ben.clone()), ..read.clone() };
-        assert_eq!(deeds(&[of_ben], &request, false), person, "nobody counts it");
-        for never_new in [own, line("ChanServ", Kind::Service, "Welcome")] {
-            assert_eq!(deeds(&[never_new], &read, false), [Deed::Copy, Deed::Delete]);
-        }
+        let unread = [Deed::Copy, Deed::Save, Deed::Unsee, Deed::Delete, Deed::Person];
+        assert_eq!(deeds(std::slice::from_ref(&ben), &read, false), unread);
+        let request = Chat { request: Some(ben.clone()), ..read.clone() };
+        assert_eq!(deeds(&[ben], &request, false), person, "nobody counts it");
         let service = line("ChanServ", Kind::Service, "Welcome");
-        assert_eq!(of(service, "#rust"), [Deed::Copy, Deed::Delete]);
+        for never_new in [own, service] {
+            let possible = deeds(&[never_new], &read, false);
+            assert_eq!(possible, [Deed::Copy, Deed::Save, Deed::Delete]);
+        }
+    }
+
+    #[test]
+    fn a_saved_message_has_a_note_and_can_go_from_the_list() {
+        let new = line("ben", Kind::Message, "hello");
+        let saved = Line { note: Some(String::new()), ..new.clone() };
+        let of = |lines: &[&Line]| {
+            let lines: Vec<_> = lines.iter().copied().cloned().collect();
+            (deeds(&lines, &chat("ben"), false), deed_of_save_key(&lines))
+        };
+        let (deeds, key) = of(&[&saved]);
+        assert_eq!(deeds[..3], [Deed::Copy, Deed::Note, Deed::Unsave]);
+        assert_eq!(key, Some(Deed::Note));
+        assert_eq!(of(&[&new, &saved]), (vec![Deed::Copy, Deed::Save], Some(Deed::Save)));
+        assert_eq!(of(&[&saved, &saved]), (vec![Deed::Copy, Deed::Unsave], None));
+        // Its text is gone, but the note is still there.
+        let deleted = Line { kind: Kind::Deleted { by: "ben".to_owned() }, ..saved };
+        assert_eq!(deeds_outside(&deleted), [Deed::Note, Deed::Unsave, Deed::Person]);
+        let outside = [Deed::Copy, Deed::Save, Deed::Delete, Deed::Person];
+        assert_eq!(deeds_outside(&new), outside);
     }
 
     #[test]
     fn the_actions_for_the_person_stand_below_the_nick() {
-        let menu = menu(&[Deed::Copy, Deed::Delete, Deed::Talk], "ben");
+        let menu = menu(&[Deed::Copy, Deed::Delete, Deed::Talk], "ben", true);
         assert_eq!(menu.n_items(), 3);
         let heading = menu.item_attribute_value(2, "label", None).unwrap();
         assert_eq!(heading.str(), Some("ben"));
-        assert_eq!(super::menu(&[Deed::Copy], "ben").n_items(), 1);
+        assert_eq!(super::menu(&[Deed::Copy], "ben", true).n_items(), 1);
+    }
+
+    #[test]
+    fn a_page_does_not_name_enter_for_the_card() {
+        // There, Enter opens the message in its chat.
+        let keys = |is_in_chat| {
+            let section = menu(&[Deed::Person], "ben", is_in_chat).item_link(0, "section").unwrap();
+            let keys = section.item_attribute_value(0, "accel", None);
+            keys.and_then(|keys| keys.str().map(str::to_owned))
+        };
+        assert_eq!(keys(true).as_deref(), Some("Return"));
+        assert_eq!(keys(false), None);
     }
 
     #[test]

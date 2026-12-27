@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -142,6 +142,19 @@ pub enum Request {
     },
     /// Removes a message from the history of the user. All others keep theirs.
     Delete {
+        network: String,
+        chat: String,
+        line: i64,
+    },
+    /// Keeps a message in the list of saved ones, or gives it another note. The chat can be closed.
+    Save {
+        network: String,
+        chat: String,
+        line: i64,
+        note: String,
+    },
+    /// Removes a message from the list of saved ones. It stays in its chat.
+    Unsave {
         network: String,
         chat: String,
         line: i64,
@@ -279,6 +292,10 @@ pub enum Notice {
     /// All networks with their chats. They follow the preferences.
     Networks {
         networks: Vec<Network>,
+    },
+    /// The number of messages that the user saved. It follows the networks, and comes again after each change.
+    Saved {
+        count: u32,
     },
     /// A network is new, or its nick or its state has changed.
     Network {
@@ -875,6 +892,9 @@ pub struct Line {
     pub is_mention: bool,
     #[serde(default)]
     pub delivery: Delivery,
+    /// The user saved the message with this note, which can be empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// How far a message of the user has come. A line of someone else is always `Sent`.
@@ -911,6 +931,8 @@ pub struct Query {
     pub start: Option<i64>,
     /// The time after the last one, in milliseconds since 1970.
     pub end: Option<i64>,
+    /// Each hit has the messages above and below it.
+    pub has_neighbors: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -927,6 +949,10 @@ pub enum Term {
     Mention,
     /// The line is in a private chat.
     Private,
+    /// The user saved the line. A text can be in the note too.
+    Saved,
+    /// The user has not read the line, and its chat is open.
+    Unread,
 }
 
 /// A line that a search found.
@@ -936,6 +962,11 @@ pub struct Hit {
     pub network: String,
     pub chat: String,
     pub line: Line,
+    /// The messages above and below the line, if the query wants them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Line>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Line>,
 }
 
 /// The place of a line in a chat. Lines are in the order of their time, and then of their ID.

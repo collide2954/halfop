@@ -2,7 +2,7 @@
 
 mod world;
 
-use halfop_link::{Delivery, Kind, NetworkSettings, Notice, Request, State};
+use halfop_link::{Delivery, Kind, NetworkSettings, Notice, Query, Request, State, Term};
 use halfop_service::hub::Effect;
 use halfop_service::notifications::Change;
 use world::{WINDOW, World, network};
@@ -452,6 +452,61 @@ fn a_message_that_its_sender_deletes_leaves_a_line_without_the_text() {
     // In a private chat, the server names the user as the target.
     world.receive(":ben!b@test REDACT ada b");
     assert_eq!(world.history("ben"), ["ben "]);
+}
+
+#[test]
+fn a_saved_message_keeps_its_note_until_the_user_removes_it() {
+    let mut world = with_echo();
+    world.receive("@msgid=a :ben!b@test PRIVMSG ben_ :hello");
+    world.receive("@msgid=b :ben!b@test PRIVMSG ada :the key is on the desk");
+    let line = world.line("ben", "the key is on the desk");
+    let (network, chat) = ("Test".to_owned(), "ben".to_owned());
+    let save = |note: &str| {
+        let (network, chat) = (network.clone(), chat.clone());
+        Request::Save { network, chat, line, note: note.to_owned() }
+    };
+    let saved = |world: &World| {
+        let query = Query { wanted: vec![Term::Saved], ..Query::default() };
+        let hits = world.hub.store().search(&query, None, 10).unwrap().hits;
+        let texts = hits.into_iter().map(|hit| (hit.line.text, hit.line.note.unwrap()));
+        texts.collect::<Vec<_>>()
+    };
+    let text = |text: &str, note: &str| (text.to_owned(), note.to_owned());
+    for note in ["", " ask ben about it "] {
+        world.effects.clear();
+        world.request(save(note));
+        let notices = world.notices();
+        let [Notice::LineChanged { chat, line, .. }, Notice::Saved { count: 1 }] = &notices[..]
+        else {
+            panic!("{notices:?}")
+        };
+        assert_eq!((chat.as_str(), line.note.as_deref()), ("ben", Some(note.trim())));
+    }
+    // The chat of a saved message can be closed.
+    world.request(Request::Close { network: network.clone(), chat: chat.clone() });
+    assert_eq!(saved(&world), [text("the key is on the desk", "ask ben about it")]);
+    world.request(save("later"));
+    world.receive(":ben!b@test PRIVMSG ada :hello");
+    world.receive(":ben!b@test REDACT ada b");
+    assert_eq!(saved(&world), [text("", "later")]);
+    let unsave = Request::Unsave { network: network.clone(), chat: chat.clone(), line };
+    world.request(unsave);
+    assert_eq!(saved(&world), []);
+
+    // An own deletion takes the note too, also in a closed chat.
+    let line = world.line("ben", "hello");
+    world.request(Request::Save {
+        network: network.clone(),
+        chat: chat.clone(),
+        line,
+        note: "note".to_owned(),
+    });
+    world.request(Request::Close { network: network.clone(), chat: chat.clone() });
+    world.effects.clear();
+    world.request(Request::Delete { network, chat, line });
+    let notices = world.notices();
+    assert!(matches!(&notices[..], [Notice::LineRemoved { .. }, Notice::Saved { count: 0 }]));
+    assert_eq!(saved(&world), []);
 }
 
 #[test]

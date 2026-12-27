@@ -83,7 +83,7 @@ fn the_user_reads_a_request_and_accepts_it() {
     });
     // The page goes with the last request.
     stage.tell(closed("dana"));
-    stage.window.with_list(|content| assert_eq!(content.pages, []));
+    stage.window.with_list(|content| assert_eq!(content.pages, [(Page::Mentions, 0)]));
     // The bar belongs only to requests.
     stage.window.start_chat(Place { network: "Test".into(), chat: "#gtk".into() }, None);
     assert!(!stage.window.request_bar.view.is_visible());

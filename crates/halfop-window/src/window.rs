@@ -29,9 +29,10 @@ use crate::menu::{self, ChatMenu, Choice, Menu, NetworkMenu};
 use crate::mistake::{self, Details};
 use crate::model::{Background, Change, Model, OpenChat, Pane, Place};
 use crate::networks::Networks;
+use crate::page::{MessagePage, Subject};
 use crate::peek::Card;
 use crate::people::People;
-use crate::requests::{Bar, Page as RequestsPage, title};
+use crate::requests::{Bar, Page as RequestsPage};
 use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Goal, Plan};
@@ -80,7 +81,13 @@ pub struct Window {
     /// What had the focus before the card.
     before: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     search: Rc<SearchPage>,
-    /// Shows the conversation or the search.
+    mentions: Rc<MessagePage>,
+    saved: Rc<MessagePage>,
+    /// The page that stands in the place of the open chat.
+    shown_page: Cell<Option<Subject>>,
+    /// The user has asked for the mentions, and the chats are not known yet.
+    wants_mentions: Cell<bool>,
+    /// Shows the conversation, the search or a page.
     views: gtk::Stack,
     members: lists::Members,
     people: People,
@@ -205,7 +212,9 @@ impl Window {
         let conversation = Self::conversation(&layout, weak, Pane::Chat);
         let clock = Clock { zone: glib::TimeZone::local(), has_24_hours: true };
         let search = Self::search(&layout, clock.clone(), &link, weak);
-        let views = view_stack(&conversation, &search);
+        let [mentions, saved] = [Subject::Mentions, Subject::Saved]
+            .map(|subject| Self::message_page(subject, &layout, clock.clone(), weak));
+        let views = view_stack(&conversation, &search, [&mentions, &saved]);
         views.add_named(&opening::page(), Some("no-chat"));
         let (requests, request_bar) = Self::requests(&views, &conversation, weak);
         let members = Self::members(weak);
@@ -270,6 +279,10 @@ impl Window {
             card,
             before: RefCell::default(),
             search,
+            mentions,
+            saved,
+            shown_page: Cell::default(),
+            wants_mentions: Cell::default(),
             views,
             members,
             setup,
@@ -328,10 +341,8 @@ impl Window {
                 }
             }),
             open_page: Box::new(move |page| {
-                if let Some(window) = paged.upgrade()
-                    && page == sidebar::Page::Requests
-                {
-                    window.open_requests();
+                if let Some(window) = paged.upgrade() {
+                    window.open_page(page);
                 }
             }),
             can_land: Box::new(move |place, item, side| {
@@ -418,14 +429,15 @@ impl Window {
         link: &Link,
         weak: &Weak<Self>,
     ) -> Rc<SearchPage> {
-        let (link, opened, closed) = (link.clone(), weak.clone(), weak.clone());
+        let (link, more, closed) = (link.clone(), weak.clone(), weak.clone());
+        let go_on = move || {
+            if let Some(window) = more.upgrade() {
+                window.search.go_on();
+            }
+        };
         let handlers = search_page::Handlers {
+            hits: Self::hit_handlers(weak, go_on),
             send: Box::new(move |request| link.send(request)),
-            open: Box::new(move |place, line| {
-                if let Some(window) = opened.upgrade() {
-                    window.open_found(place, line);
-                }
-            }),
             close: Box::new(move || {
                 if let Some(window) = closed.upgrade() {
                     window.header.search.set_active(false);
@@ -543,7 +555,7 @@ impl Window {
     /// Moves the focus to the place for text, if there is one.
     fn enter_text(&self) -> Option<gtk::Widget> {
         let is_visible = self.page.get() == Some(Page::Chats)
-            && self.model.borrow().open.is_some()
+            && (self.model.borrow().open.is_some() || self.shown_page.get().is_some())
             && (self.split.shows_content() || !self.split.is_collapsed());
         if self.is_peeking() {
             Some(self.card.conversation.field.enter())
@@ -551,6 +563,8 @@ impl Window {
             None
         } else if self.header.search.is_active() {
             self.search.enter()
+        } else if self.shown_page.get().is_some() {
+            None
         } else {
             Some(self.conversation.field.enter())
         }
@@ -579,6 +593,9 @@ impl Window {
                 }
             }
             window.search.set_clock(window.clock.borrow().clone());
+            for page in [&window.mentions, &window.saved] {
+                page.set_clock(window.clock.borrow().clone());
+            }
             window.show_changed_lines();
             window.show_status();
         };
@@ -672,6 +689,18 @@ impl Window {
         }
     }
 
+    /// All networks have come, which some wishes waited for.
+    fn meet_networks(self: &Rc<Self>) {
+        self.release_forms();
+        self.follow_mistake();
+        self.open_again();
+        self.peek_again();
+        self.follow_target();
+        self.follow_address();
+        self.follow_wanted_page();
+        self.show_sidebar();
+    }
+
     /// Gives the window the height of the form.
     fn fit_form(&self) {
         self.frame.set_default_size(form::WIDTH, self.setup.form.height());
@@ -688,7 +717,7 @@ impl Window {
                     self.refresh();
                 }
                 self.forget_drafts(&notice);
-                self.forget_hit(&notice);
+                self.follow_messages(&notice);
                 let now = glib::real_time() / 1000;
                 let is_read = self.can_read_chat() && self.conversation.shows_end();
                 self.model.borrow_mut().is_read = is_read;
@@ -696,15 +725,7 @@ impl Window {
                 self.send_requests();
                 match change {
                     Some(Change::Background(background)) => self.meet(background),
-                    Some(Change::Networks) => {
-                        self.release_forms();
-                        self.follow_mistake();
-                        self.open_again();
-                        self.peek_again();
-                        self.follow_target();
-                        self.follow_address();
-                        self.show_sidebar();
-                    }
+                    Some(Change::Networks) => self.meet_networks(),
                     Some(Change::Network { name, old }) => self.show_network(&name, old.as_deref()),
                     Some(Change::Sidebar) => {
                         self.old.update(|old| Old { has_chats: true, ..old });
@@ -755,7 +776,7 @@ impl Window {
                         self.answer_settings(settings, messages);
                     }
                     Some(Change::Found { number, hits, next }) => {
-                        self.search.add(number, hits, next);
+                        self.add_found(number, hits, next);
                     }
                     Some(Change::Preferences) => self.show_preferences(),
                     Some(Change::SettingsFile) => {
@@ -857,6 +878,10 @@ impl Window {
             &self.card.conversation.notices
         } else if is_hidden {
             &self.toasts
+        } else if self.header.search.is_active() {
+            &self.search.notices
+        } else if let Some(page) = self.shown_page.get() {
+            &self.page_of(page).view
         } else {
             &self.conversation.notices
         }
@@ -881,6 +906,7 @@ impl Window {
         self.show_status();
         self.show_offline();
         self.show_card();
+        self.mentions.show_count(self.unread_mentions());
     }
 
     /// Hides a part of a list or shows it again, and remembers that.
@@ -895,7 +921,7 @@ impl Window {
         let place = self.model.borrow().open.as_ref().map(|open| open.place.clone());
         let Some(place) = place else { return };
         self.model.borrow_mut().open = None;
-        self.start_chat(place, self.wanted_line.get());
+        self.load_chat(place, self.wanted_line.get());
     }
 
     /// Opens a chat again at its newest messages, after the user read an old part of it.
@@ -977,15 +1003,30 @@ impl Window {
         if is_shown {
             self.close_peek();
         }
-        self.views.set_visible_child_name(if is_shown { "search" } else { "chat" });
-        if is_shown {
-            let model = self.model.borrow();
-            let Some(open) = &model.open else { return };
-            let (place, people, chats) = (open.place.clone(), open.people(), model.names());
+        self.show_view();
+        self.rest_page(is_shown);
+        if !is_shown {
+            self.focus_view();
+            return;
+        }
+        let model = self.model.borrow();
+        let chats = model.names();
+        if let Some(page) = self.shown_page.get() {
+            drop(model);
+            self.search.start_with(self.page_of(page).filter(), chats);
+        } else if let Some(open) = &model.open {
+            let (place, people) = (open.place.clone(), open.people());
             drop(model);
             self.search.start(place, people, chats);
-        } else {
-            self.conversation.field.focus();
+        }
+    }
+
+    /// Moves the focus to the page or to the field of the open chat.
+    fn focus_view(&self) {
+        match self.shown_page.get() {
+            Some(page) => self.page_of(page).focus(),
+            None if self.shows_requests() => self.requests.focus(),
+            None => self.conversation.field.focus(),
         }
     }
 
@@ -1035,19 +1076,22 @@ impl Window {
         self.networks.release();
     }
 
-    /// Moves from the list to the open chat, which has a page of its own in a narrow window.
+    /// Moves from the list to the open chat or page, which has the whole window if that is narrow.
     fn enter_chat(&self) {
         self.close_peek();
         self.header.search.set_active(false);
         self.split.set_show_content(true);
-        if self.shows_requests() {
-            self.requests.focus();
-        } else {
-            self.conversation.field.focus();
-        }
+        self.focus_view();
     }
 
+    /// Opens a chat for the user, in the place of a page.
     fn start_chat(&self, place: Place, line: Option<i64>) {
+        self.leave_page();
+        self.load_chat(place, line);
+    }
+
+    /// Opens a chat, which stays behind an open page.
+    fn load_chat(&self, place: Place, line: Option<i64>) {
         if self.model.borrow().open.as_ref().is_some_and(|open| open.place == place) {
             return;
         }
@@ -1055,8 +1099,8 @@ impl Window {
         self.remember_chat();
         self.show_draft(Pane::Chat, &place);
         self.change_memory(|memory| memory.set_open(Some(&place)));
-        self.leave_opening();
         let requests = self.model.borrow_mut().open(place, line);
+        self.leave_opening();
         for request in requests {
             self.link.send(request);
         }
@@ -1251,8 +1295,10 @@ impl Window {
     }
 
     fn show_header(&self) {
-        if self.shows_requests() {
-            let title = title();
+        let requests = self.shows_requests().then_some(sidebar::Page::Requests);
+        let page = self.shown_page.get().map(sidebar::Page::from).or(requests);
+        if let Some(page) = page {
+            let (_, title) = page.look();
             self.frame.set_title(Some(&format!("{title} – Halfop")));
             self.header.show(&title, "");
             self.header.show_menu(None);
@@ -1413,7 +1459,7 @@ impl Window {
 
     /// Whether a visible message in the open chat counts as read. Below the card, nothing does.
     fn can_read_chat(&self) -> bool {
-        self.frame.is_active() && !self.is_peeking()
+        self.frame.is_active() && !self.is_peeking() && self.shown_page.get().is_none()
     }
 
     /// Offers the messages below the visible ones, and marks the visible ones as read in the open chat.
@@ -1459,7 +1505,8 @@ impl Window {
 
     fn show_members(&self) {
         let model = self.model.borrow();
-        let members = model.open.as_ref().map_or(&[][..], |open| &open.members);
+        let open = model.open.as_ref().filter(|_| self.shown_page.get().is_none());
+        let members = open.map_or(&[][..], |open| &open.members);
         let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
         let nick = network.map_or("", |network| &network.nick);
         self.members.show(members, nick, &self.memory.borrow().folded_roles);
@@ -1627,11 +1674,18 @@ fn list_and_chat(
     split
 }
 
-/// What stands below the bar of a chat: the chat, or the search in its place.
-fn view_stack(conversation: &Conversation, search: &SearchPage) -> gtk::Stack {
+/// What stands below the bar of a chat: the chat, or something in its place.
+fn view_stack(
+    conversation: &Conversation,
+    search: &SearchPage,
+    pages: [&MessagePage; 2],
+) -> gtk::Stack {
     let views = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
     views.add_named(&conversation.column, Some("chat"));
     views.add_named(&search.view, Some("search"));
+    for page in pages {
+        views.add_child(&page.view);
+    }
     views
 }
 
@@ -1727,11 +1781,13 @@ mod deletion;
 mod links;
 mod list;
 mod opening;
+mod pages;
 mod passwords;
 mod peek;
 mod people;
 mod preferences;
 mod requests;
+mod saving;
 #[cfg(test)]
 mod tests;
 mod writers;

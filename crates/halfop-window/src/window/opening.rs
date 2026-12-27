@@ -31,7 +31,10 @@ impl Window {
     /// is there.
     pub(super) fn open_last(self: &Rc<Self>) {
         if self.model.borrow().has_no_last {
-            self.open_nothing();
+            // A page has nothing to do with the reason for the crashes.
+            if self.shown_page.get().is_none() {
+                self.open_nothing();
+            }
             return;
         }
         let place = {
@@ -44,7 +47,7 @@ impl Window {
                 .or_else(|| model.places().next())
         };
         if let Some(place) = place {
-            self.start_chat(place, None);
+            self.load_chat(place, None);
         }
     }
 
@@ -71,7 +74,7 @@ impl Window {
         // The search closes by itself.
         if !matches!(shown.as_deref(), Some("chat" | "search")) {
             self.header.search.set_visible(true);
-            self.views.set_visible_child_name("chat");
+            self.show_view();
         }
     }
 

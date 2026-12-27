@@ -237,3 +237,16 @@ fn someone_new_does_not_see_that_the_user_writes() {
     world.request(typing);
     assert_eq!(world.sent(), ["@+typing=active TAGMSG cleo"]);
 }
+
+#[test]
+fn a_deleted_request_takes_its_saved_messages_along() {
+    let mut world = with_accounts();
+    world.receive("@account=cleo :cleo!c@test PRIVMSG ada :hello");
+    let line = world.line("cleo", "hello");
+    let (network, chat) = ("Test".to_owned(), "cleo".to_owned());
+    world.request(Request::Save { network, chat, line, note: String::new() });
+    world.effects.clear();
+    delete(&mut world, "cleo");
+    let is_told = |notice: &&Notice| matches!(notice, Notice::Saved { count: 0 });
+    assert!(world.notices().iter().any(is_told), "{:?}", world.notices());
+}

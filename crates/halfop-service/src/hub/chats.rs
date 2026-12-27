@@ -374,16 +374,45 @@ impl Hub {
             return;
         }
         let folded = network.client.support().fold(chat);
-        let Some(state) = network.chats.iter().find(|chat| chat.folded == folded) else { return };
-        match self.store.delete_message(state.id, line) {
+        let (network, chat) = (network.settings.name.clone(), chat.to_owned());
+        // The message can be in a closed chat.
+        let is_gone = self
+            .store
+            .chat(&network, &folded)
+            .and_then(|id| id.map_or(Ok(false), |id| self.store.delete_message(id, line)));
+        match is_gone {
             Ok(true) => {
-                let (network, chat) = (network.settings.name.clone(), state.chat.name.clone());
                 self.tell(Notice::LineRemoved { network, chat, line });
                 self.count_again(index, &folded, line);
                 self.renew_request(index, &folded);
+                self.tell_saved();
             }
             Ok(false) => {}
             Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// Keeps a message in the list of saved ones with a note, or removes it from there. It can be in a closed chat.
+    pub(super) fn save(&mut self, network: String, chat: String, line: i64, note: Option<&str>) {
+        match self.store.save(line, note) {
+            Ok(Some(line)) => {
+                self.tell(Notice::LineChanged { network, chat, line });
+                self.tell_saved();
+            }
+            Ok(None) => {}
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// The number of saved messages, unless the history does not work.
+    pub(super) fn saved(&mut self) -> Option<Notice> {
+        let count = self.store.count_saved().map_err(|error| self.store_failed(&error)).ok()?;
+        Some(Notice::Saved { count })
+    }
+
+    pub(super) fn tell_saved(&mut self) {
+        if let Some(saved) = self.saved() {
+            self.tell(saved);
         }
     }
 

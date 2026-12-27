@@ -55,7 +55,7 @@ pub struct Row {
 enum Part {
     Chat(ChatRow),
     Detached { name: gtk::Label, arrow: gtk::Button },
-    Page { count: gtk::Label },
+    Page { name: gtk::Label, count: gtk::Label },
 }
 
 impl Row {
@@ -101,11 +101,18 @@ impl Row {
                 name.set_text(&text.replace("%d", &count.to_string()));
                 show_arrow(arrow, !content.shows_detached(&network.name), &DETACHED);
             }
-            (Item::Page(page), Part::Page { count }) => {
+            (Item::Page(page), Part::Page { name, count }) => {
                 let news = content.pages.iter().find(|(other, _)| other == page);
                 let number = news.map_or(0, |(_, number)| *number);
                 count.set_visible(number > 0);
                 count.set_text(&number.to_string());
+                name.set_css_classes(if number > 0 { &["unread"] } else { &[] });
+                let (_, mut spoken) = page.look();
+                if number > 0 {
+                    let unread = ngettext("%d new message", "%d new messages", number);
+                    spoken = format!("{spoken}, {}", unread.replace("%d", &number.to_string()));
+                }
+                self.widget.update_property(&[gtk::accessible::Property::Label(&spoken)]);
             }
             _ => {}
         }
@@ -178,7 +185,7 @@ fn page(page: Page) -> (gtk::ListBoxRow, Part) {
     content.append(&image);
     content.append(&name);
     content.append(&count);
-    (gtk::ListBoxRow::builder().child(&content).build(), Part::Page { count })
+    (gtk::ListBoxRow::builder().child(&content).build(), Part::Page { name, count })
 }
 
 /// Whether a row has the sign for a draft. The open chat has its text in the field, so it needs no sign. A folded network

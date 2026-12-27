@@ -10,7 +10,11 @@ Categories=GTK;GNOME;Network;IRCClient;Chat;
 Keywords=irc;chat;channel;
 MimeType=x-scheme-handler/irc;x-scheme-handler/ircs;
 StartupNotify=true
-Actions=go-offline;quit;
+Actions=mentions;go-offline;quit;
+
+[Desktop Action mentions]
+Name=Mentions
+Exec=halfop --mentions
 
 [Desktop Action go-offline]
 Name=Go Offline

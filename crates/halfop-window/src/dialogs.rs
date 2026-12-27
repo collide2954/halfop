@@ -11,7 +11,8 @@ use gtk::glib;
 
 use crate::lists::after_layout;
 
-/// Shows a question. Enter gives its default answer, and without one it closes the question.
+/// Shows a question. Enter gives its default answer, and without one it closes the question. The focus is on the button of
+/// this answer, unless the question has a field for it.
 ///
 /// In a narrow window, `libadwaita` puts the buttons below each other after it has set the focus. The focus then goes to
 /// the second button, which can be the one that destroys something.

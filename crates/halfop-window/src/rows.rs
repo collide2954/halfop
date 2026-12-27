@@ -382,11 +382,19 @@ fn note(line: &Line, clock: &Clock) -> String {
         Kind::Topic => {
             fill(gettext("{nick} changed the topic: {topic}")).replace("{topic}", &line.text)
         }
+        Kind::Absence { since, is_one } => absence(*since, line.time, *is_one, clock),
+        _ => text_of(line),
+    }
+}
+
+/// The text of a message, or what stands in its place.
+pub fn text_of(line: &Line) -> String {
+    let fill = |text: String| text.replace("{nick}", &line.nick);
+    match &line.kind {
         Kind::Deleted { by } if *by == line.nick => fill(gettext("{nick} deleted a message")),
         Kind::Deleted { by } => {
             fill(gettext("{by} deleted a message from {nick}")).replace("{by}", by)
         }
-        Kind::Absence { since, is_one } => absence(*since, line.time, *is_one, clock),
         Kind::File => {
             let text =
                 gettext("{nick} offers the file {file}. Halfop does not take files directly");
@@ -464,6 +472,7 @@ mod tests {
             is_own: false,
             is_mention: false,
             delivery: Delivery::Sent,
+            note: None,
         })
     }
 

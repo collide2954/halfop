@@ -34,7 +34,9 @@ impl Window {
         action("next-unread", Self::next_unread);
         action("previous-chat", |window| window.step_pane(-1));
         action("search", |window| {
-            if window.page.get() != Some(Page::Chats) || window.model.borrow().open.is_none() {
+            let has_place =
+                window.model.borrow().open.is_some() || window.shown_page.get().is_some();
+            if window.page.get() != Some(Page::Chats) || !has_place {
                 return;
             }
             window.split.set_show_content(true);

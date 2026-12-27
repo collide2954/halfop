@@ -15,6 +15,7 @@ mod drafts;
 mod field;
 mod form;
 mod header;
+mod hits;
 mod irc_address;
 mod jump;
 mod link;
@@ -26,6 +27,7 @@ mod message;
 mod mistake;
 mod model;
 mod networks;
+mod page;
 mod peek;
 mod people;
 mod person;
@@ -103,30 +105,23 @@ fn main() -> glib::ExitCode {
     app.connect_activate(move |app| start(app).present());
     let known = Rc::clone(&current);
     app.connect_command_line(move |app, line| {
-        let target = match arguments::read(&line.arguments()) {
-            Wish::Show(target) => target,
-            Wish::Follow(address) => {
-                let window = window(app);
-                window.open_address(address);
-                window.present();
-                return glib::ExitCode::SUCCESS;
-            }
-            Wish::Unreadable => {
-                let window = window(app);
-                window.refuse_address();
-                window.present();
-                return glib::ExitCode::SUCCESS;
-            }
+        let wish = arguments::read(&line.arguments());
+        match wish {
             Wish::Quit if known.borrow().is_some() => {
                 app.activate_action("quit", None);
                 return glib::ExitCode::SUCCESS;
             }
             Wish::Quit => return tell(&Request::Quit),
             Wish::GoOffline => return tell(&Request::GoOffline),
-        };
+            _ => {}
+        }
         let window = window(app);
-        if let Some(target) = target {
-            window.open_at(target);
+        match wish {
+            Wish::Show(Some(target)) => window.open_at(target),
+            Wish::ShowMentions => window.open_mentions(),
+            Wish::Follow(address) => window.open_address(address),
+            Wish::Unreadable => window.refuse_address(),
+            _ => {}
         }
         window.present();
         glib::ExitCode::SUCCESS
