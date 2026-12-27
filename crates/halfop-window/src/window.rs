@@ -673,6 +673,11 @@ impl Window {
                 let text = gettext("Halfop does not run in the background: {reason}");
                 self.explain(&Problem::warning(text.replace("{reason}", &reason), None));
             }
+            Event::Stopped if self.is_restarting() => {}
+            Event::Stopped => {
+                let text = gettext("Halfop stopped because it crashed several times");
+                self.explain(&Problem::warning(text, Some(Action::Restart)));
+            }
         }
     }
 

@@ -6,9 +6,12 @@
 
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
+mod systemd;
+
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::systemd::Systemd;
 use halfop_link::{
     Cause, Chat, Delivery, Hit, Kind, Line, Member, Mistake, Network, NetworkSettings, Notice,
     Password, Request, State, VERSION, decode, encode,
@@ -393,6 +397,8 @@ const PAUSE_WITH_KEYS: [&[&str]; 7] = [
 
 /// The user repairs the settings file. This step does not use `xdotool`.
 const REPAIR: [&str; 1] = ["repair"];
+/// The background part crashes for the last time. This step does not use `xdotool` either.
+const CRASH: [&str; 1] = ["crash"];
 
 const REPORT: (&str, &str) = (
     "The History Was Damaged",
@@ -442,6 +448,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(edit_scenes(&full));
     scenes.extend(problem_scenes(&full));
     scenes.extend(connection_scenes(&full));
+    scenes.extend(stopped_scenes(&full));
     scenes.extend(mistake_scenes(&full));
     scenes.extend(open_scenes(&full));
     scenes.push(full);
@@ -769,6 +776,25 @@ fn edit_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// systemd gave up after several crashes, and only the button starts the background part again.
+fn stopped_scenes(full: &Scene) -> Vec<Scene> {
+    vec![
+        Scene { name: "stopped", steps: &[&CRASH], looks: BOTH, ..full.clone() },
+        Scene {
+            name: "stopped-narrow",
+            steps: &[OPEN_CHAT[0], &CRASH],
+            looks: NARROW,
+            ..full.clone()
+        },
+        Scene {
+            name: "stopped-restart",
+            steps: &[&CRASH, &["mousemove", "935", "71", "click", "1"], &AWAY],
+            looks: ONE,
+            ..full.clone()
+        },
+    ]
+}
+
 /// What the window says when something is missing or wrong.
 fn problem_scenes(full: &Scene) -> Vec<Scene> {
     vec![
@@ -1017,6 +1043,20 @@ fn greet(scene: &Scene) -> Vec<Notice> {
     [hello, mistake, networks].into_iter().chain(report).collect()
 }
 
+/// Plays the background part in a thread, and again when the window starts it after a crash.
+fn play_background(socket: PathBuf, scene: Scene, talk: &Arc<Talk>, systemd: Option<Arc<Systemd>>) {
+    let talk = Arc::clone(talk);
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        play(&listener, &scene, &talk);
+        drop(listener);
+        let Some(systemd) = systemd else { return };
+        systemd.wait_for_start();
+        fs::remove_file(&socket).unwrap();
+        play(&UnixListener::bind(&socket).unwrap(), &scene, &talk);
+    });
+}
+
 /// Answers the window as the background part would.
 fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
     let Ok((stream, _)) = listener.accept() else { return };
@@ -1218,13 +1258,11 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     let settings = format!("[org/gnome/desktop/interface]\nclock-format='{clock}'\n");
     fs::create_dir_all(path("config/glib-2.0/settings")).unwrap();
     fs::write(path("config/glib-2.0/settings/keyfile"), settings).unwrap();
-    let listener = UnixListener::bind(path("run/halfop/socket")).unwrap();
-    let played = scene.clone();
-    let talk = Arc::new(Talk::default());
-    let played_talk = Arc::clone(&talk);
-    thread::spawn(move || play(&listener, &played, &played_talk));
-
     let (_bus, bus) = start_bus(folder.path());
+    let systemd = scene.steps.contains(&&CRASH[..]).then(|| Systemd::start(&bus));
+    let talk = Arc::new(Talk::default());
+    play_background(path("run/halfop/socket"), scene.clone(), &talk, systemd.clone());
+
     let start = || program(display, look, folder.path(), &bus);
     let mut program = Running(start().args(scene.arguments).spawn().unwrap());
 
@@ -1256,6 +1294,10 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
             let networks = scene.repaired.iter().cloned();
             networks.for_each(|network| assert!(talk.tell(&Notice::Network { network })));
             assert!(talk.tell(&Notice::SettingsFile { mistake: None }));
+        } else if let Some(systemd) = systemd.as_ref().filter(|_| **step == CRASH) {
+            systemd.fail();
+            talk.window.lock().unwrap().take().unwrap().shutdown(Shutdown::Both).unwrap();
+            systemd.wait_for_question();
         } else if step[0] == "--open" {
             pass_on(start(), step);
         } else {

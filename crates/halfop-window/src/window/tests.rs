@@ -271,3 +271,22 @@ fn many_messages_at_once_need_few_updates() {
     assert!(updates <= 25, "{updates} updates");
     stage.wait("the last message", last);
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_stopped_background_part_has_a_button_until_it_runs_again() {
+    let stage = Stage::new();
+    let banner = &stage.window.status.banner;
+    stage.window.handle(Event::Stopped);
+    assert!(banner.is_revealed());
+    assert_eq!(banner.button_label().as_deref(), Some("Restart"));
+    let networks = stage.window.model.borrow().networks.clone();
+    let hello = Notice::Hello {
+        version: halfop_link::VERSION,
+        program: "Halfop".to_owned(),
+        is_replaced: false,
+    };
+    stage.tell(hello);
+    stage.tell(Notice::Networks { networks });
+    assert!(!banner.is_revealed());
+}
