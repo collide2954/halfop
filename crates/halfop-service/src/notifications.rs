@@ -82,6 +82,11 @@ enum News {
     Unanswered,
     /// The disk has no room for new messages.
     NoRoom,
+    WindowCrashed {
+        is_online: bool,
+        /// It happened several times, so the next window opens without a chat.
+        is_often: bool,
+    },
     Refused {
         cause: Cause,
         reason: String,
@@ -92,7 +97,11 @@ impl News {
     const fn line(&self) -> Option<i64> {
         match self {
             Self::Message { line, .. } => Some(*line),
-            Self::Away { .. } | Self::Unanswered | Self::NoRoom | Self::Refused { .. } => None,
+            Self::Away { .. }
+            | Self::Unanswered
+            | Self::NoRoom
+            | Self::WindowCrashed { .. }
+            | Self::Refused { .. } => None,
         }
     }
 }
@@ -205,6 +214,13 @@ impl Notifications {
         entry.due = Some(now);
     }
 
+    /// The window is gone, and the background part is still there.
+    pub fn window_crashed(&mut self, is_online: bool, is_often: bool, now: Instant) {
+        let entry = self.entry(Subject::window());
+        entry.waiting = Some(News::WindowCrashed { is_online, is_often });
+        entry.due = Some(now);
+    }
+
     /// The network waits for a decision of the user.
     pub fn refused(&mut self, network: &str, cause: Cause, reason: &str, now: Instant) {
         let entry = self.entry(Subject::network(network));
@@ -293,6 +309,11 @@ impl Subject {
         Self { network: String::new(), chat: String::new() }
     }
 
+    /// The window of Halfop, without a network.
+    pub fn window() -> Self {
+        Self { network: String::new(), chat: "window".to_owned() }
+    }
+
     /// The network itself, without one of its chats.
     pub fn network(name: &str) -> Self {
         Self { network: name.to_owned(), chat: String::new() }
@@ -316,6 +337,15 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
             "Halfop keeps new messages in memory and saves them once there is more room."
                 .to_owned(),
         ),
+        News::WindowCrashed { is_online, is_often } => {
+            let start = if *is_online { "Your connections go on. " } else { "" };
+            let end = if *is_often {
+                "It opens without your last chat now."
+            } else {
+                "Open it to continue where you were."
+            };
+            ("The Halfop window crashed".to_owned(), format!("{start}{end}"))
+        }
         News::Refused { cause, reason } => {
             let title = match cause {
                 Cause::Login => format!("Cannot log in to {network}"),
@@ -328,7 +358,9 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
     let buttons = match news {
         News::Message { .. } => Buttons::Chat,
         News::Unanswered => Buttons::Login,
-        News::Away { .. } | News::NoRoom | News::Refused { .. } => Buttons::None,
+        News::Away { .. } | News::NoRoom | News::WindowCrashed { .. } | News::Refused { .. } => {
+            Buttons::None
+        }
     };
     Notification { title, body, buttons, has_sound }
 }

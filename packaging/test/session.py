@@ -28,6 +28,8 @@ LIMIT = 30
 FORBIDDEN = ["198.51.100.7", "forbidden.test"]
 # The title of the notification after the last crash.
 STOPPED = "Halfop stopped"
+# The title of the notification after a crash of the window.
+CRASHED = "The Halfop window crashed"
 
 SERVER = """
 [Global]
@@ -252,6 +254,20 @@ class Window:
         time.sleep(1)
         run("import", "-display", DISPLAY, "-window", self.id, OUT / f"{name}.png")
 
+    def title(self):
+        return self.tool("getwindowname", self.id)
+
+    def end(self, number):
+        """Ends the program with a signal."""
+        os.kill(int(self.tool("getwindowpid", self.id)), number)
+        self.ended()
+
+    def crash(self, desktop):
+        """Ends the program as a mistake in it does."""
+        desktop.titles.clear()
+        self.end(signal.SIGABRT)
+        wait(lambda: CRASHED in desktop.titles, "no notification after a crash of the window")
+
     def ended(self):
         if self.program:
             wait(lambda: self.program.poll() is not None, "the window does not close")
@@ -287,6 +303,53 @@ def stored():
 def unread():
     chats = [chat for network in ask("networks")["networks"] for chat in network["chats"]]
     return next(chat["unread"] for chat in chats if chat["name"] == "#fedora")
+
+
+def test_window_crashes(beth, desktop):
+    desktop.titles.clear()
+    window = Window()
+    window.keys("ctrl+w")
+    window.ended()
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        Window().end(number)
+    time.sleep(2)
+    assert CRASHED not in desktop.titles, "a window without a mistake has a notification"
+    step("a window that somebody closes or stops makes no notification")
+
+    window = Window()
+    assert window.title() == "#fedora – Halfop", window.title()
+    window.type("half a sentence")
+    # The draft goes to the disk after a second.
+    time.sleep(2)
+    window.crash(desktop)
+    beth.say("your window is gone")
+    wait(lambda: "your window is gone" in stored(), "the crash of the window ends the connection")
+    desktop.click(CRASHED)
+    window = Window(is_open=True)
+    window.picture("8-window-crashed")
+    window.type(" is here")
+    window.keys("Return")
+    beth.wait(r"^:ada!\S+ PRIVMSG #fedora :half a sentence is here")
+    step("after a crash of the window, a click opens it with its chat and its draft")
+
+    window.crash(desktop)
+    window = Window()
+    assert window.title() == "#fedora – Halfop", window.title()
+    window.crash(desktop)
+    window = Window()
+    window.picture("8-without-chat")
+    assert window.title() == "Halfop", window.title()
+    window.keys("alt+Down", "alt+Down")
+    assert window.title() == "#fedora – Halfop", window.title()
+    window.keys("ctrl+w")
+    window.ended()
+    step("after three crashes in a row, the window opens without a chat")
+
+    reports = [path.read_text() for path in (HOME / ".local/state/halfop/crashes").glob("*-window-*.txt")]
+    assert len(reports) == 3 and all("SIGABRT" in report for report in reports), reports
+    for text in ("#fedora", "localhost", "ada", "sentence"):
+        assert not any(text in report for report in reports), reports
+    step("each crash has a report without private data")
 
 
 def crash(beth):
@@ -436,6 +499,11 @@ def test():
     window.keys("End")
     wait(lambda: unread() == 0, "the end of the chat does not count as read")
     step("only visible messages count as read")
+
+    window.keys("ctrl+w")
+    window.ended()
+    test_window_crashes(beth, desktop)
+    window = Window()
 
     memory = int(value("MemoryCurrent"))
     assert memory < 100_000_000, memory

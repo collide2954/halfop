@@ -366,6 +366,7 @@ struct Scene {
     version: u32,
     /// An update replaced the background part.
     is_replaced: bool,
+    crashes_often: bool,
     has_24_hours: bool,
     /// The window chooses its size.
     has_own_size: bool,
@@ -558,6 +559,7 @@ fn scenes() -> Vec<Scene> {
         looks: &LOOKS,
         version: VERSION,
         is_replaced: false,
+        crashes_often: false,
         has_24_hours: true,
         has_own_size: false,
         has_animations: false,
@@ -576,6 +578,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(peek_scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
+    scenes.extend(crash_scenes(&full));
     scenes.extend(closing_scenes(&full));
     scenes.extend(search_scenes(&full));
     scenes.extend(form_scenes(&full));
@@ -608,6 +611,21 @@ fn about_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[&["key", "F10"], &["key", "a"], &HELP_NARROW, &AWAY],
             ..full.clone()
         },
+    ]
+}
+
+/// The window after several crashes in a row.
+fn crash_scenes(full: &Scene) -> Vec<Scene> {
+    let crashed = Scene { name: "no-chat", crashes_often: true, looks: &LOOKS, ..full.clone() };
+    vec![
+        // A click on a chat ends it.
+        Scene {
+            name: "no-chat-left",
+            looks: ONE,
+            steps: &[&["mousemove", "110", "113", "click", "1"], &AWAY],
+            ..crashed.clone()
+        },
+        crashed,
     ]
 }
 
@@ -1442,6 +1460,7 @@ fn greet(scene: &Scene) -> Vec<Notice> {
         version: scene.version,
         program: "Halfop".to_owned(),
         is_replaced: scene.is_replaced,
+        crashes_often: scene.crashes_often,
     };
     if scene.version != VERSION {
         return vec![hello];

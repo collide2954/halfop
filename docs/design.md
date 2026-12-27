@@ -96,6 +96,9 @@ Each area has a design for each of its states.
 | Members | The area is hidden until the user opens it, and its button is there only with people | The last list | The area and its button are hidden |
 | Form | The button is off until the form is complete | The button is off, and the form stays readable | A wrong row is red, with the reason under its group. A refused form has the reason above its button |
 
+After three crashes in a row, the window opens without a chat, because the last one can be the reason. A page in its place
+says that, and the user selects a chat. The search and the message field are not there until then.
+
 ## Folding
 
 - The heading of a network and the heading of a role hide what is below them. Both have the same arrow at their right end,
@@ -103,7 +106,7 @@ Each area has a design for each of its states.
 - A folded network shows the number of messages for the user inside it, and its name is no longer gray when anything in it
   is new. The number beside a role never changes.
 - The open chat and each chat with a message for the user stay in the list.
-- The window looks the same after a restart.
+- The window looks the same after a restart, and it opens with the last chat.
 
 ## The list
 

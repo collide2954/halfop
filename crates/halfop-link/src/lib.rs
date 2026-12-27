@@ -203,6 +203,9 @@ pub enum Notice {
         /// An update replaced the program on the disk, so an older one still runs. Version 1 does not say it.
         #[serde(default)]
         is_replaced: bool,
+        /// The window crashed several times in a row, so this one opens without a chat.
+        #[serde(default)]
+        crashes_often: bool,
     },
     /// The settings that belong to no network. They follow the greeting, and come again after each change.
     Preferences {

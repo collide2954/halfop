@@ -60,10 +60,10 @@ impl Memory {
     }
 
     /// Takes note of the open chat, and says whether it is another one.
-    pub fn set_open(&mut self, place: &Place) -> bool {
-        let is_new = self.open.as_ref() != Some(place);
+    pub fn set_open(&mut self, place: Option<&Place>) -> bool {
+        let is_new = self.open.as_ref() != place;
         if is_new {
-            self.open = Some(place.clone());
+            self.open = place.cloned();
         }
         is_new
     }
@@ -110,7 +110,7 @@ mod tests {
         toggle(&mut memory.folded_roles, "voiced");
         toggle(&mut memory.folded_roles, "voiced");
         let place = Place { network: "OFTC".to_owned(), chat: "#debian".to_owned() };
-        assert!(memory.set_open(&place) && !memory.set_open(&place));
+        assert!(memory.set_open(Some(&place)) && !memory.set_open(Some(&place)));
         memory.save().unwrap();
         let memory = Memory::load(path.clone());
         assert_eq!(memory.open, Some(place));

@@ -32,7 +32,7 @@ impl Window {
         action("next-chat", |window| window.step_pane(1));
         action("previous-chat", |window| window.step_pane(-1));
         action("search", |window| {
-            if window.page.get() != Some(Page::Chats) {
+            if window.page.get() != Some(Page::Chats) || window.model.borrow().open.is_none() {
                 return;
             }
             window.split.set_show_content(true);

@@ -62,10 +62,15 @@ show-text = false # names the person and the chat, without the message
 sound = true
 ```
 
+## Crashes
+
+A crash leaves a short report without messages, nicks, channels and host names in `~/.local/state/halfop/crashes`. "About
+Halfop" in the main menu shows the last five below "Troubleshooting", and copies them.
+
 ## Tests
 
 Each push builds the package, installs it in a container of both systems, and uses it there with a real IRC server. The
-test types into the window, closes it, takes the server away, crashes the background part, logs out and logs in again.
+test types into the window, closes it, takes the server away, crashes both parts, logs out and logs in again.
 It fails if Halfop contacts anything except that server.
 
 A container cannot test a real login screen, a computer that goes to sleep, or a real graphics card.

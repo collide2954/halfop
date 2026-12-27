@@ -71,6 +71,10 @@ impl Stage {
 
     /// The same window with the state that an earlier one left.
     fn after(memory: &Memory) -> Self {
+        Self::greeted(memory, None)
+    }
+
+    fn greeted(memory: &Memory, hello: Option<Notice>) -> Self {
         screen::start();
         let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
         app.register(gio::Cancellable::NONE).unwrap();
@@ -90,6 +94,9 @@ impl Stage {
             misses_login: false,
             chats: vec![chat(""), Chat { seen: SEEN, ..chat("#fedora") }, chat("#gtk")],
         };
+        if let Some(hello) = hello {
+            stage.tell(hello);
+        }
         stage.tell(Notice::Networks { networks: vec![network] });
         stage.resize(1000);
         stage
@@ -317,6 +324,7 @@ fn a_stopped_background_part_has_a_button_until_it_runs_again() {
         version: halfop_link::VERSION,
         program: "Halfop".to_owned(),
         is_replaced: false,
+        crashes_often: false,
     };
     stage.tell(hello);
     stage.tell(Notice::Networks { networks });

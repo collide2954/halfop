@@ -159,6 +159,8 @@ pub struct Model {
     pub mistake: Option<Mistake>,
     /// The background part has sent its networks, so an empty list means that there are none.
     pub is_known: bool,
+    /// The window crashed several times, so the user selects the first chat.
+    pub has_no_last: bool,
 }
 
 impl Model {
@@ -215,6 +217,7 @@ impl Model {
         let members = Request::Members { network: place.network.clone(), chat: place.chat.clone() };
         let (open, lines) = OpenChat::new(place, chat, line);
         self.open = Some(open);
+        self.has_no_last = false;
         vec![lines, members]
     }
 
@@ -305,8 +308,10 @@ impl Model {
 
     pub fn apply(&mut self, notice: Notice, now: i64) -> Option<Change> {
         match notice {
-            Notice::Hello { version, is_replaced, .. } => {
+            Notice::Hello { version, is_replaced, crashes_often, .. } => {
                 (self.mistake, self.is_known) = (None, false);
+                // This window goes on if only the background part is new.
+                self.has_no_last |= crashes_often && self.open.is_none();
                 Some(Change::Background(if version != halfop_link::VERSION {
                     Background::Foreign
                 } else if is_replaced {
@@ -322,12 +327,14 @@ impl Model {
             Notice::Networks { networks } => {
                 self.networks = networks;
                 self.is_known = true;
+                self.has_no_last &= !self.networks.is_empty();
                 Some(Change::Networks)
             }
             Notice::Network { network } => Some(self.add(network)),
             Notice::NetworkRemoved { network } => {
                 self.renamed.take_if(|(old, _)| *old == network);
                 self.networks.retain(|other| other.name != network);
+                self.has_no_last &= !self.networks.is_empty();
                 self.open.take_if(|open| open.place.network == network);
                 self.peek.take_if(|peek| peek.place.network == network);
                 Some(Change::Sidebar)
@@ -1032,8 +1039,12 @@ mod tests {
     #[test]
     fn a_mistake_waits_for_the_networks_and_ends_with_its_background_part() {
         let mut model = Model::default();
-        let hello =
-            || Notice::Hello { version: VERSION, program: String::new(), is_replaced: false };
+        let hello = || Notice::Hello {
+            version: VERSION,
+            program: String::new(),
+            is_replaced: false,
+            crashes_often: false,
+        };
         let file = |mistake| Notice::SettingsFile { mistake };
         let mistake =
             Mistake { path: "settings.toml".to_owned(), line: Some(12), text: "No".to_owned() };
@@ -1241,7 +1252,12 @@ mod tests {
             (VERSION, true, Background::Old),
             (VERSION + 1, true, Background::Foreign),
         ] {
-            let hello = Notice::Hello { version, program: String::new(), is_replaced };
+            let hello = Notice::Hello {
+                version,
+                program: String::new(),
+                is_replaced,
+                crashes_often: false,
+            };
             assert_eq!(model.apply(hello, 0), Some(Change::Background(background)));
         }
     }

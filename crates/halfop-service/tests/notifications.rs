@@ -3,8 +3,10 @@
 #[expect(dead_code, reason = "the other tests of the hub use the rest")]
 mod world;
 
-use halfop_link::{NetworkSettings, Notice, Password, Request, State};
-use halfop_service::hub::{ConnectionId, Effect};
+use std::time::Duration;
+
+use halfop_link::{NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_service::hub::{ConnectionId, Effect, WindowId};
 use halfop_service::notifications::{Change, Click, Notification, Subject};
 use world::{WINDOW, World, network};
 
@@ -60,6 +62,23 @@ fn see(world: &mut World, chat: &str, line: i64) {
 
 fn click(world: &mut World, chat: &str, click: Click) {
     world.act(|hub, _, now| hub.clicked(subject(chat), click, now));
+}
+
+fn window_ends(world: &mut World, seconds: u64, has_crashed: bool) {
+    world.act(|hub, _, now| {
+        hub.window_closed(WINDOW);
+        hub.window_ended(Duration::from_secs(seconds), has_crashed, now);
+    });
+}
+
+/// Opens the window, and says whether it opens without a chat.
+fn window_opens(world: &mut World) -> bool {
+    world.request(Request::Hello { version: VERSION });
+    let hello = world.notices().into_iter().rev().find_map(|notice| match notice {
+        Notice::Hello { crashes_often, .. } => Some(*crashes_often),
+        _ => None,
+    });
+    hello.unwrap()
 }
 
 fn mention(world: &mut World) {
@@ -506,4 +525,69 @@ fn an_offered_file_opens_a_chat_and_notifies() {
     assert_eq!(chat, Some(("ben".to_owned(), 1)));
     wait(&mut world, 2000);
     assert_eq!(changes(&mut world), ["ben: Offers the file notes.pdf"]);
+}
+
+#[test]
+fn a_crash_of_the_window_says_that_the_connections_go_on() {
+    let mut world = World::online();
+    window_ends(&mut world, 3600, true);
+    wait(&mut world, 1);
+    let text =
+        "The Halfop window crashed: Your connections go on. Open it to continue where you were.";
+    assert_eq!(changes(&mut world), [text]);
+    world.act(|hub, _, now| hub.clicked(Subject::window(), Click::Open { token: None }, now));
+    let subject = Subject::window();
+    assert!(subject.network.is_empty(), "the window opens as the user left it");
+    let expected = Effect::OpenWindow { subject, line: None, token: None };
+    assert!(world.effects.contains(&expected), "{:?}", world.effects);
+    assert!(!window_opens(&mut world));
+    assert_eq!(changes(&mut world), ["removed window"]);
+
+    window_ends(&mut world, 3600, false);
+    wait(&mut world, MINUTE);
+    assert_eq!(changes(&mut world), [""; 0], "the user closed it");
+}
+
+#[test]
+fn the_notification_promises_no_connection_that_is_not_there() {
+    let mut world = World::empty();
+    window_ends(&mut world, 3600, true);
+    wait(&mut world, 1);
+    let text = "The Halfop window crashed: Open it to continue where you were.";
+    assert_eq!(changes(&mut world), [text]);
+}
+
+#[test]
+fn a_user_who_opens_the_window_at_once_gets_no_notification() {
+    let mut world = World::online();
+    world.act(|hub, _, now| {
+        hub.window_closed(WINDOW);
+        hub.request(WindowId(2), Request::Hello { version: VERSION }, now);
+        hub.window_ended(Duration::from_secs(1), true, now);
+    });
+    wait(&mut world, 1);
+    assert_eq!(changes(&mut world), [""; 0]);
+}
+
+#[test]
+fn after_three_crashes_in_a_row_the_window_opens_without_a_chat() {
+    let mut world = World::online();
+    // The first one worked for a while, and the others crash at once.
+    for (seconds, often) in [(3600, false), (59, false), (2, true), (2, true)] {
+        world.effects.clear();
+        window_ends(&mut world, seconds, true);
+        wait(&mut world, 1);
+        let news = changes(&mut world);
+        assert_eq!(news[0].ends_with("It opens without your last chat now."), often, "{news:?}");
+        assert_eq!(window_opens(&mut world), often);
+    }
+    // It worked for a minute, so another reason is likely.
+    window_ends(&mut world, 60, true);
+    assert!(!window_opens(&mut world));
+    for _ in 0..2 {
+        window_ends(&mut world, 2, true);
+    }
+    assert!(window_opens(&mut world));
+    window_ends(&mut world, 2, false);
+    assert!(!window_opens(&mut world), "a normal end starts a new count too");
 }

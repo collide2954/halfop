@@ -186,6 +186,7 @@ impl Window {
         let views = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
         views.add_named(&conversation.column, Some("chat"));
         views.add_named(&search.view, Some("search"));
+        views.add_named(&opening::page(), Some("no-chat"));
         let members = Self::members(weak);
         let sender = link.clone();
         let setup = Setup::new(Vec::new(), move |request| sender.send(request));
@@ -492,6 +493,7 @@ impl Window {
     /// Moves the focus to the place for text, if there is one.
     fn enter_text(&self) -> Option<gtk::Widget> {
         let is_visible = self.page.get() == Some(Page::Chats)
+            && self.model.borrow().open.is_some()
             && (self.split.shows_content() || !self.split.is_collapsed());
         if self.is_peeking() {
             Some(self.card.conversation.field.enter())
@@ -987,7 +989,8 @@ impl Window {
         self.wanted_line.take();
         self.remember_chat();
         self.show_draft(Pane::Chat, &place);
-        self.change_memory(|memory| memory.set_open(&place));
+        self.change_memory(|memory| memory.set_open(Some(&place)));
+        self.leave_opening();
         let requests = self.model.borrow_mut().open(place, line);
         for request in requests {
             self.link.send(request);
@@ -1145,8 +1148,9 @@ impl Window {
             let open = model.open.as_ref().map(|open| &open.place);
             let places = self.listed();
             let index = places.iter().position(|place| Some(place) == open);
+            // Without an open chat, the first one is the next.
             index
-                .and_then(|index| index.checked_add_signed(by))
+                .map_or(Some(0), |index| index.checked_add_signed(by))
                 .and_then(|index| places.get(index).cloned())
         };
         if let Some(place) = place {

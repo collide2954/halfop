@@ -8,14 +8,17 @@
 )]
 
 use std::fs;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use halfop_crash::Reports;
+use halfop_link::{Request, VERSION};
+use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{sleep, timeout};
@@ -198,6 +201,30 @@ impl Stage {
         command
     }
 
+    /// Starts a program that greets the background part as the window does, and ends it.
+    fn open_window_and_end_it(&self, signal: Signal) {
+        let mut window = Command::new(std::env::current_exe().unwrap());
+        window.args(["--exact", "a_played_window", "--ignored", "--nocapture"]);
+        window.env("HALFOP_TEST_SOCKET", self.folder.path().join("run/halfop/socket"));
+        let mut window = Running(window.stdout(Stdio::piped()).spawn().unwrap());
+        let output = BufReader::new(window.0.stdout.take().unwrap());
+        assert!(output.lines().any(|line| line.unwrap().contains(r#""version""#)), "no greeting");
+        kill_process(Pid::from_child(&window.0), signal).unwrap();
+        assert_eq!(window.0.wait().unwrap().signal(), Some(signal.as_raw()));
+    }
+
+    /// The next notification, or nothing after a pause that is long enough for it.
+    async fn news(&mut self) -> Option<(String, String)> {
+        let news = async {
+            loop {
+                if let Call::Notify { title, body, .. } = self.calls.recv().await.unwrap() {
+                    return (title, body);
+                }
+            }
+        };
+        timeout(Duration::from_secs(2), news).await.ok()
+    }
+
     async fn call(&mut self) -> Call {
         timeout(LIMIT, self.calls.recv()).await.unwrap().unwrap()
     }
@@ -289,6 +316,56 @@ async fn a_panic_leaves_a_report_without_private_data() {
     for word in ["hunter2", "Ada", "#fedora"] {
         assert!(!report.contains(word) && !journal.contains(word), "{word}: {journal}");
     }
+}
+
+/// The program for [`Stage::open_window_and_end_it`].
+#[test]
+#[ignore = "another test starts it"]
+fn a_played_window() {
+    let Some(path) = std::env::var_os("HALFOP_TEST_SOCKET") else { return };
+    let mut socket = loop {
+        match UnixStream::connect(&path) {
+            Ok(socket) => break socket,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let hello = halfop_link::encode(&Request::Hello { version: VERSION }).unwrap();
+    socket.write_all(hello.as_bytes()).unwrap();
+    for line in BufReader::new(socket).lines() {
+        println!("{}", line.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn only_a_crash_of_the_window_notifies_and_leaves_a_report() {
+    let mut stage = Stage::new(0).await;
+    let _background = stage.start("");
+    let reports = Reports::in_folder(stage.folder.path().join("state/halfop/crashes"));
+    for signal in [Signal::TERM, Signal::KILL, Signal::HUP] {
+        stage.open_window_and_end_it(signal);
+        assert_eq!(stage.news().await, None, "{signal:?} is no mistake of the window");
+    }
+    assert_eq!(reports.read(), [""; 0]);
+
+    stage.open_window_and_end_it(Signal::ABORT);
+    let (title, body) = stage.news().await.unwrap();
+    assert_eq!(title, "The Halfop window crashed");
+    assert_eq!(body, "Open it to continue where you were.");
+    let reports = reports.read();
+    let [report] = &reports[..] else { panic!("{reports:?}") };
+    assert!(report.starts_with("The window crashed on "), "{report}");
+    assert!(report.ends_with("Reason: the signal SIGABRT\n"), "{report}");
+
+    let desktop = stage.desktop().await;
+    Desktop::activation_token(&desktop, NUMBER, "token-1").await.unwrap();
+    Desktop::action_invoked(&desktop, NUMBER, "default").await.unwrap();
+    let opened = async {
+        while stage.opened().is_none() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(LIMIT, opened).await.unwrap();
+    assert_eq!(stage.opened().as_deref(), Some("|token-1\n"), "without a chat of its own");
 }
 
 #[tokio::test]

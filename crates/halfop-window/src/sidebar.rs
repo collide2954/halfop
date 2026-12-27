@@ -223,9 +223,9 @@ impl Sidebar {
         self.row_at(x, y).is_some_and(|row| self.open_menu(&row, &area))
     }
 
-    /// Moves the keyboard to the open chat in the list.
+    /// Moves the keyboard to the open chat in the list, or to the first row.
     pub fn focus(&self) {
-        if let Some(row) = self.list.selected_row() {
+        if let Some(row) = self.list.selected_row().or_else(|| self.list.row_at_index(0)) {
             row.grab_focus();
         }
     }

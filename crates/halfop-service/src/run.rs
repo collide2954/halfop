@@ -7,6 +7,7 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use halfop_crash::{Part, Reports};
 use halfop_irc::Moment;
 use halfop_link::{Notice, Password, Query, Request};
 use rusqlite::InterruptHandle;
@@ -27,6 +28,7 @@ use crate::program::{self, Program};
 use crate::secrets::Secrets;
 use crate::settings::SettingsFile;
 use crate::store::{Found, Store};
+use crate::window_process::WindowProcess;
 
 /// A message of a window is never this long.
 const LINE_LIMIT: u64 = 1024 * 1024;
@@ -42,6 +44,8 @@ const SLEEP_LIMIT: Duration = Duration::from_secs(4);
 pub enum Input {
     Request(WindowId, Request),
     WindowClosed(WindowId),
+    /// The program of a window ended after this time, by its own mistake or not.
+    WindowEnded(Duration, bool),
     /// The result of a search.
     Found(WindowId, Notice),
     Connected(ConnectionId),
@@ -123,6 +127,8 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
         uses_desktop,
         sender,
         windows: HashMap::new(),
+        processes: HashMap::new(),
+        reports: Reports::in_folder(paths.good_settings.with_file_name("crashes")),
         connections: HashMap::new(),
         open: HashSet::new(),
         sleep: None,
@@ -218,6 +224,9 @@ struct Runtime {
     uses_desktop: bool,
     sender: UnboundedSender<Input>,
     windows: HashMap<WindowId, UnboundedSender<String>>,
+    processes: HashMap<WindowId, WindowProcess>,
+    /// Where a crash of the window gets its report.
+    reports: Reports,
     connections: HashMap<ConnectionId, UnboundedSender<Vec<u8>>>,
     /// The connections that have not ended. The hub no longer uses some of them.
     open: HashSet<ConnectionId>,
@@ -282,11 +291,17 @@ impl Runtime {
             Input::Found(window, notice) => self.tell(Some(window), &notice),
             Input::WindowClosed(window) => {
                 self.windows.remove(&window);
+                if let Some(process) = self.processes.remove(&window)
+                    && self.hub.has_window(window)
+                {
+                    self.follow_to_end(process);
+                }
                 if let Some(search) = self.searches.remove(&window) {
                     search.interrupt();
                 }
                 self.hub.window_closed(window);
             }
+            Input::WindowEnded(age, has_crashed) => self.hub.window_ended(age, has_crashed, now),
             Input::Connected(connection) => self.hub.connected(connection, now),
             Input::Received(connection, bytes) => self.hub.received(connection, &bytes, now),
             Input::Disconnected(connection, reason) => {
@@ -438,6 +453,9 @@ impl Runtime {
     fn add_window(&mut self, window: WindowId, stream: UnixStream) {
         let (sender, mut lines) = unbounded_channel::<String>();
         self.windows.insert(window, sender);
+        if let Some(process) = WindowProcess::of(&stream) {
+            self.processes.insert(window, process);
+        }
         let inputs = self.sender.clone();
         let (reader, mut writer) = stream.into_split();
         tokio::spawn(async move {
@@ -463,6 +481,21 @@ impl Runtime {
                 }
             }
             let _ = inputs.send(Input::WindowClosed(window));
+        });
+    }
+
+    /// Finds out whether a window crashed. Its connection has just ended.
+    fn follow_to_end(&self, process: WindowProcess) {
+        let (inputs, reports, age) = (self.sender.clone(), self.reports.clone(), process.age());
+        tokio::spawn(async move {
+            let crash = process.crash().await;
+            if let Some(crash) = &crash {
+                tracing::warn!(signal = crash.signal, "the window crashed");
+                if let Err(error) = reports.add_signal(Part::Window, crash.process, crash.signal) {
+                    tracing::warn!(%error, "the crash of the window has no report");
+                }
+            }
+            let _ = inputs.send(Input::WindowEnded(age, crash.is_some()));
         });
     }
 

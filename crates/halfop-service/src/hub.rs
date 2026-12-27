@@ -25,6 +25,7 @@ mod list;
 mod networks;
 mod room;
 mod speech;
+mod windows;
 
 pub use chats::{memory_report, repair_report};
 
@@ -196,6 +197,8 @@ pub struct Hub {
     /// The servers that take only encrypted connections.
     rules: HashMap<String, EncryptionRule>,
     windows: Vec<WindowId>,
+    /// The windows that crashed in a row.
+    crashes: u32,
     watches: Vec<Watch>,
     wishes: Vec<Wish>,
     next_members: Option<Instant>,
@@ -223,6 +226,7 @@ impl Hub {
             networks: Vec::new(),
             rules: HashMap::new(),
             windows: Vec::new(),
+            crashes: 0,
             notifications: Notifications::new(file.preferences().notifications.clone()),
             file,
             watches: Vec::new(),
@@ -275,13 +279,15 @@ impl Hub {
     /// Greets a window. A window with another version gets the greeting only, so it can say what is wrong.
     pub fn greet(&mut self, window: WindowId, version: u32) {
         let (program, is_replaced) = (PROGRAM.to_owned(), self.is_replaced);
-        let hello = Notice::Hello { version: VERSION, program, is_replaced };
+        let crashes_often = self.crashes_often();
+        let hello = Notice::Hello { version: VERSION, program, is_replaced, crashes_often };
         self.answer(window, hello);
         if version != VERSION {
             self.effects.push_back(Effect::CloseWindow { window });
             return;
         }
         self.windows.push(window);
+        self.notifications.remove(&Subject::window());
         // A window without networks opens a form, but not after a mistake in the file.
         if let Some(mistake) = self.file.mistake().cloned() {
             self.answer(window, Notice::SettingsFile { mistake: Some(mistake) });
@@ -306,6 +312,11 @@ impl Hub {
         } else {
             self.tell(report);
         }
+    }
+
+    /// Whether the background part has greeted this window. Another program can send a request without a greeting.
+    pub fn has_window(&self, window: WindowId) -> bool {
+        self.windows.contains(&window)
     }
 
     /// Forgets a window that is gone.
