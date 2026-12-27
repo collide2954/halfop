@@ -11,8 +11,8 @@ use halfop_link::{Cause, NetworkSettings, Notice, Password, State};
 use super::absence::Absence;
 use super::encryption::Way;
 use super::{
-    ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, WindowId, chats,
-    client_settings,
+    ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, UNTIL_CHANGED,
+    WITH_ALL, WindowId, chats, client_settings,
 };
 use crate::notifications::Subject;
 use crate::settings;
@@ -372,7 +372,7 @@ impl Hub {
         self.disconnect(index, now);
         self.fail_waiting(index, "You disconnected the network");
         let network = &mut self.networks[index];
-        network.offline_until = until.unwrap_or(i64::MAX);
+        network.offline_until = until.unwrap_or(UNTIL_CHANGED);
         let stored = self.store.set_offline_until(&network.settings.name, network.offline_until);
         if let Err(error) = stored {
             self.store_failed(&error);
@@ -380,19 +380,37 @@ impl Hub {
         self.show_network(index);
     }
 
-    /// When a network comes back that the user disconnected for a while.
-    pub(super) fn end_of_pause(&self, network: &NetworkState) -> Option<Instant> {
-        if network.state != State::Offline || [0, i64::MAX].contains(&network.offline_until) {
-            return None;
+    /// Leaves all networks, also those that would come back by themselves.
+    pub(super) fn go_offline(&mut self, now: Moment) {
+        for index in 0..self.networks.len() {
+            if self.networks[index].offline_until != UNTIL_CHANGED {
+                self.disconnect_by_hand(index, Some(WITH_ALL), now);
+            }
         }
-        let seconds = network.offline_until - self.now.time.as_second();
+    }
+
+    /// Returns to the networks of the time before. If the user had left each of them, all of them come back.
+    pub(super) fn go_online(&mut self, now: Moment) {
+        let has_left = self.networks.iter().any(|network| network.offline_until == WITH_ALL);
+        for index in 0..self.networks.len() {
+            let network = &mut self.networks[index];
+            if network.state == State::Offline && (!has_left || network.offline_until == WITH_ALL) {
+                network.attempts = 0;
+                self.connect(index, now);
+            }
+        }
+    }
+
+    /// When a network comes back that the user disconnected for a while.
+    pub(super) fn next_return(&self, network: &NetworkState) -> Option<Instant> {
+        let seconds = network.end_of_pause()? - self.now.time.as_second();
         Some(self.now.at + Duration::from_secs(u64::try_from(seconds).unwrap_or_default()))
     }
 
     /// Connects the networks whose pause is over.
     pub(super) fn end_pauses(&mut self, now: Moment) {
         for index in 0..self.networks.len() {
-            if self.end_of_pause(&self.networks[index]).is_some_and(|end| end <= now.at) {
+            if self.next_return(&self.networks[index]).is_some_and(|end| end <= now.at) {
                 self.connect(index, now);
             }
         }

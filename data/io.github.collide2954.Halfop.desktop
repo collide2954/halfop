@@ -9,3 +9,12 @@ Terminal=false
 Categories=GTK;GNOME;Network;IRCClient;Chat;
 Keywords=irc;chat;channel;
 StartupNotify=true
+Actions=go-offline;quit;
+
+[Desktop Action go-offline]
+Name=Go Offline
+Exec=halfop --offline
+
+[Desktop Action quit]
+Name=Quit and Disconnect
+Exec=halfop --quit

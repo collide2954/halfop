@@ -38,6 +38,9 @@ const FIRST_PAUSE: Duration = Duration::from_secs(5);
 const LONGEST_PAUSE: Duration = Duration::from_secs(300);
 /// A connection that lasted this long was good, so the pauses start again.
 const GOOD: Duration = Duration::from_secs(60);
+/// A network with one of these ends of its pause waits for the user, who disconnected this one or all of them.
+const UNTIL_CHANGED: i64 = i64::MAX;
+const WITH_ALL: i64 = i64::MAX - 1;
 /// A list of members goes to the windows at most this often.
 const MEMBERS_PAUSE: Duration = Duration::from_millis(200);
 /// The time that a service has to answer a command.
@@ -159,8 +162,8 @@ struct NetworkState {
     noted: Option<Instant>,
     /// When the next attempt starts.
     next_attempt: Option<Instant>,
-    /// The user disconnected the network until this time, in seconds since 1970. [`i64::MAX`] stands for
-    /// the next decision of the user.
+    /// The user disconnected the network until this time, in seconds since 1970. [`UNTIL_CHANGED`] and
+    /// [`WITH_ALL`] stand for a decision of the user.
     offline_until: i64,
 }
 
@@ -344,6 +347,8 @@ impl Hub {
                 self.effects.push_back(Effect::Search { window, number, query, before, limit });
             }
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
+            Request::GoOffline => self.go_offline(now),
+            Request::GoOnline => self.go_online(now),
             Request::Quit => self.quit(now),
             Request::Connect { ref network }
             | Request::JoinAnyway { ref network }
@@ -528,7 +533,7 @@ impl Hub {
         let networks = self.networks.iter().flat_map(|network| {
             let client = network.connection.and_then(|_| network.client.next_tick());
             let message = network.outgoing.iter().filter_map(Outgoing::end).min();
-            [network.next_attempt, client, message, self.end_of_pause(network)]
+            [network.next_attempt, client, message, self.next_return(network)]
         });
         let others = [
             self.next_members,
@@ -663,15 +668,19 @@ impl Hub {
 }
 
 impl NetworkState {
+    /// When the network returns by itself, in seconds since 1970.
+    fn end_of_pause(&self) -> Option<i64> {
+        let is_paused = self.state == State::Offline && (1..WITH_ALL).contains(&self.offline_until);
+        is_paused.then_some(self.offline_until)
+    }
+
     fn view(&self) -> Network {
-        let is_paused =
-            self.state == State::Offline && ![0, i64::MAX].contains(&self.offline_until);
         Network {
             name: self.settings.name.clone(),
             nick: self.client.nick().to_owned(),
             account: self.settings.account.clone(),
             state: self.state.clone(),
-            offline_until: is_paused.then_some(self.offline_until),
+            offline_until: self.end_of_pause(),
             misses_login: self.client.misses_login(),
             chats: self.chats.iter().map(|chat| chat.chat.clone()).collect(),
         }

@@ -5,7 +5,9 @@ mod world;
 
 use std::fs;
 
-use halfop_link::{Cause, Kind, Line, NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_link::{
+    Cause, Kind, Line, Network, NetworkSettings, Notice, Password, Request, State, VERSION,
+};
 use halfop_service::hub::Effect;
 use world::{WINDOW, World, network};
 
@@ -571,4 +573,44 @@ fn the_channels_that_the_user_read_last_come_first() {
         _ => None,
     });
     assert_eq!(joins.unwrap(), "JOIN #gtk,#rust,#irc\r\n");
+}
+
+/// The first letters of the states of all networks: online, connecting, waiting or offline.
+fn states(world: &mut World) -> String {
+    world.effects.clear();
+    world.request(Request::Hello { version: VERSION });
+    let letter = |network: &Network| match network.state {
+        State::Offline => '-',
+        State::Connecting => 'c',
+        State::Online => 'o',
+        State::Waiting { .. } => 'w',
+        State::Refused { .. } => 'r',
+    };
+    world.networks().iter().map(letter).collect()
+}
+
+#[test]
+fn all_networks_go_offline_and_return_together() {
+    let mut world = World::online();
+    for name in ["Left", "Paused", "Trying"] {
+        let settings = NetworkSettings { name: name.to_owned(), ..network() };
+        world.request(Request::AddNetwork { settings, password: None });
+    }
+    let until = Some(world.now().time.as_second() + 60);
+    world.request(Request::Disconnect { network: "Left".to_owned(), until: None });
+    world.request(Request::Disconnect { network: "Paused".to_owned(), until });
+    assert_eq!(states(&mut world), "o--c");
+    world.request(Request::GoOffline);
+    assert_eq!(states(&mut world), "----");
+    assert!(world.networks().iter().all(|network| network.offline_until.is_none()));
+    world.wait(100);
+    world.restart();
+    assert_eq!(states(&mut world), "----", "the next login changes nothing");
+    world.request(Request::GoOnline);
+    assert_eq!(states(&mut world), "c-cc");
+    for name in ["Test", "Paused", "Trying"] {
+        world.request(Request::Disconnect { network: name.to_owned(), until: None });
+    }
+    world.request(Request::GoOnline);
+    assert_eq!(states(&mut world), "cccc", "nothing else is left to do");
 }

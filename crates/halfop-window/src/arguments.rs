@@ -1,4 +1,4 @@
-//! What another program wants from the window, such as `halfop --open Libera.Chat "#fedora" 42`.
+//! What another program wants from Halfop, such as `halfop --open Libera.Chat "#fedora" 42`.
 
 use std::ffi::OsString;
 
@@ -11,8 +11,26 @@ pub struct Target {
     pub line: Option<i64>,
 }
 
-/// Reads the arguments after the name of the program. Without a target, the window only comes to the front.
-pub fn read(arguments: &[OsString]) -> Option<Target> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// The window comes to the front, with this chat if there is one.
+    Show(Option<Target>),
+    /// Halfop leaves all networks, without a window.
+    GoOffline,
+    /// The window and the background part end.
+    Quit,
+}
+
+/// Reads the arguments after the name of the program.
+pub fn read(arguments: &[OsString]) -> Wish {
+    match arguments.get(1).and_then(|argument| argument.to_str()) {
+        Some("--offline") => Wish::GoOffline,
+        Some("--quit") => Wish::Quit,
+        _ => Wish::Show(target(arguments)),
+    }
+}
+
+fn target(arguments: &[OsString]) -> Option<Target> {
     let mut rest = arguments.iter().skip_while(|argument| *argument != "--open").skip(1);
     let mut text = || rest.next()?.to_str().map(str::to_owned);
     let (network, chat) = (text()?, text()?);
@@ -24,9 +42,14 @@ pub fn read(arguments: &[OsString]) -> Option<Target> {
 mod tests {
     use super::*;
 
-    fn target(arguments: &[&str]) -> Option<Target> {
+    fn wish(arguments: &[&str]) -> Wish {
         let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
         read(&arguments)
+    }
+
+    fn target(arguments: &[&str]) -> Option<Target> {
+        let Wish::Show(target) = wish(arguments) else { panic!("{arguments:?}") };
+        target
     }
 
     fn at(chat: &str, line: Option<i64>) -> Target {
@@ -49,6 +72,16 @@ mod tests {
         assert_eq!(
             target(&["halfop", "--open", "Libera.Chat", "#gtk", "x"]),
             Some(at("#gtk", None))
+        );
+    }
+
+    #[test]
+    fn the_menu_of_the_icon_needs_no_window() {
+        assert_eq!(wish(&["halfop", "--offline"]), Wish::GoOffline);
+        assert_eq!(wish(&["halfop", "--quit"]), Wish::Quit);
+        assert_eq!(
+            target(&["halfop", "--open", "--quit", "--offline"]).unwrap().place.chat,
+            "--offline"
         );
     }
 

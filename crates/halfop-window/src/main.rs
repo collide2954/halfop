@@ -40,7 +40,9 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use halfop_link::Request;
 
+use crate::arguments::Wish;
 use crate::window::Window;
 
 const ID: &str = "io.github.collide2954.Halfop";
@@ -83,9 +85,19 @@ fn main() -> glib::ExitCode {
     };
     let start = window.clone();
     app.connect_activate(move |app| start(app).present());
+    let known = Rc::clone(&current);
     app.connect_command_line(move |app, line| {
+        let target = match arguments::read(&line.arguments()) {
+            Wish::Show(target) => target,
+            Wish::Quit if known.borrow().is_some() => {
+                app.activate_action("quit", None);
+                return glib::ExitCode::SUCCESS;
+            }
+            Wish::Quit => return tell(&Request::Quit),
+            Wish::GoOffline => return tell(&Request::GoOffline),
+        };
         let window = window(app);
-        if let Some(target) = arguments::read(&line.arguments()) {
+        if let Some(target) = target {
             window.open_at(target);
         }
         window.present();
@@ -104,6 +116,12 @@ fn main() -> glib::ExitCode {
         .build();
     app.add_action_entries([quit]);
     app.run()
+}
+
+/// Sends a request to the background part. If it does not run, it has already done all of this.
+fn tell(request: &Request) -> glib::ExitCode {
+    let _ = link::tell(request);
+    glib::ExitCode::SUCCESS
 }
 
 fn load_style() {

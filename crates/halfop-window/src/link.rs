@@ -189,16 +189,17 @@ pub fn restart() {
         let _ = Systemd.forget_crashes();
         // Without an installation there is no unit. The old program then ends, and the link starts the new one.
         if systemd("RestartUnit", &(UNIT, "replace").to_variant()).is_err() {
-            let _ = end();
+            // Each version understands this request, also without a greeting.
+            let _ = tell(&Request::Quit);
         }
     });
 }
 
-/// Asks the background part to end. Each version understands this request, also without a greeting.
-fn end() -> io::Result<()> {
+/// Sends one request without a window. There is nobody to tell if the background part does not run.
+pub fn tell(request: &Request) -> io::Result<()> {
     let path = halfop_link::socket_path().ok_or(ErrorKind::NotFound)?;
     let mut stream = UnixStream::connect(path)?;
-    stream.write_all(halfop_link::encode(&Request::Quit)?.as_bytes())
+    stream.write_all(halfop_link::encode(request)?.as_bytes())
 }
 
 fn systemd(method: &str, arguments: &glib::Variant) -> Result<glib::Variant, glib::Error> {

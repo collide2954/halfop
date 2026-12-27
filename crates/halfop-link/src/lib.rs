@@ -78,6 +78,10 @@ pub enum Request {
         #[serde(default)]
         until: Option<i64>,
     },
+    /// Leaves all networks until [`Request::GoOnline`].
+    GoOffline,
+    /// Returns to the networks that [`Request::GoOffline`] left, or to all of them if there are none.
+    GoOnline,
     Join {
         network: String,
         channel: String,
