@@ -321,7 +321,7 @@ fn left(selector: &str) -> u32 {
 
 #[test]
 fn a_conversation_has_one_left_edge() {
-    for area in [".line", ".rule", ".rule.new", ".field", ".empty"] {
+    for area in [".line", ".rule", ".rule.new", ".above", ".field", ".empty"] {
         assert_eq!(left(area), 24, "{area}");
     }
 }

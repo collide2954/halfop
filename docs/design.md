@@ -144,6 +144,8 @@ Each area has a design for each of its states.
 
 ## Writing
 
+- The line above the field always has its space, so nothing moves when a text appears in it. It has small gray text, and
+  shows a hint such as the keys for a selected message.
 - The list that completes a word is a menu of the library. It stands 6 pixels above the field, with its names above the
   word, and the field keeps the keyboard.
 - It opens by itself after two letters, for at most five people who wrote in the last four hours. `Tab` opens it for

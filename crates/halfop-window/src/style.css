@@ -46,6 +46,7 @@
 .rule.new { margin: 12px 24px 0 24px; color: var(--accent-color); }
 .rule.new > separator { background-color: var(--accent-bg-color); }
 
+.above { margin: 0 24px; font-size: 0.82em; }
 .field { padding: 6px 12px; border-radius: 9px; }
 .field { background: color-mix(in srgb, currentColor var(--raised), transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
 .field { margin: 6px 12px 12px 12px; }

@@ -8,12 +8,14 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gdk, glib};
 
 use crate::completion::{Choice, Reach, Word};
-use crate::lists::after_layout;
+use crate::lists::{after_layout, explain_cut};
 use crate::person;
 use crate::suggestions::Suggestions;
 
 pub struct Field {
     pub area: gtk::Box,
+    /// The text in the line above the field.
+    above: gtk::Label,
     nick: gtk::Label,
     view: gtk::TextView,
     hint: gtk::Label,
@@ -58,11 +60,10 @@ impl Field {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .max_width_chars(16)
             .build();
-        let area = gtk::Box::builder().spacing(12).build();
-        area.add_css_class("field");
-        area.append(&nick);
-        area.append(&text);
-        // The text stands beside the field, because a line above it would move the messages.
+        let row = gtk::Box::builder().spacing(12).css_classes(["field"]).build();
+        row.append(&nick);
+        row.append(&text);
+        // The number stands beside the text, because the line above the field is for hints.
         let count = gtk::Label::builder().css_classes(["quiet"]).build();
         let button = gtk::Button::builder()
             .icon_name("process-stop-symbolic")
@@ -74,7 +75,11 @@ impl Field {
             gtk::Box::builder().spacing(6).valign(gtk::Align::Start).visible(false).build();
         waiting.append(&count);
         waiting.append(&button);
-        area.append(&waiting);
+        row.append(&waiting);
+        let (line, above) = line_above();
+        let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        area.append(&line);
+        area.append(&row);
         let shown = hint.clone();
         view.buffer().connect_changed(move |buffer| shown.set_visible(buffer.char_count() == 0));
         // The view measures a shorter text only in the next layout, which is too late for the height of the field in the
@@ -92,7 +97,7 @@ impl Field {
                 }
             });
         });
-        let suggestions = Suggestions::new(&view, &area);
+        let suggestions = Suggestions::new(&view, &row);
         let list = Rc::clone(&suggestions);
         let text = view.downgrade();
         let keys = gtk::EventControllerKey::new();
@@ -115,7 +120,7 @@ impl Field {
             glib::Propagation::Stop
         });
         view.add_controller(keys);
-        Self { area, nick, view, hint, suggestions, waiting, count }
+        Self { area, above, nick, view, hint, suggestions, waiting, count }
     }
 
     /// Moves the focus to the view that takes the text of the user.
@@ -160,6 +165,12 @@ impl Field {
         self.count.set_text(&text.replace("%d", &messages.to_string()));
     }
 
+    /// Shows a text above the field for as long as it helps, such as the keys for a selected message.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the selected message needs it next"))]
+    pub fn show_hint(&self, hint: Option<&str>) {
+        self.above.set_text(hint.unwrap_or_default());
+    }
+
     pub fn focus(&self) {
         self.view.grab_focus();
     }
@@ -171,6 +182,20 @@ impl Field {
         self.hint.set_text(hint);
         self.view.update_property(&[gtk::accessible::Property::Label(hint)]);
     }
+}
+
+/// The line above the field with its text. It has the same height without a text and with letters of any font, so the
+/// messages never move.
+fn line_above() -> (gtk::Overlay, gtk::Label) {
+    let text = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["quiet"])
+        .build();
+    explain_cut(&text);
+    let line = gtk::Overlay::builder().child(&gtk::Label::new(None)).css_classes(["above"]).build();
+    line.add_overlay(&text);
+    (line, text)
 }
 
 #[cfg(test)]
@@ -189,6 +214,29 @@ impl Field {
 mod tests {
     use super::*;
     use crate::screen;
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_text_above_the_field_moves_nothing() {
+        screen::start();
+        let field = Field::new(|| (), || ());
+        let window = gtk::Window::builder().child(&field.area).default_width(360).build();
+        window.present();
+        screen::frames(&window, 3);
+        let height = || field.area.measure(gtk::Orientation::Vertical, 360);
+        let width = || field.area.measure(gtk::Orientation::Horizontal, -1);
+        let (empty_height, empty_width) = (height(), width());
+        assert!(field.above.height() > 10, "the space is there before the text");
+        let long = "Ctrl+R Reply  Ctrl+C Copy  Ctrl+S Save ".repeat(9);
+        for hint in ["Ctrl+R Reply", "\u{1f389} \u{4f60}\u{597d} \u{e01}\u{e35}\u{e49}", &long] {
+            field.show_hint(Some(hint));
+            screen::frames(&window, 2);
+            assert_eq!(field.above.text(), hint);
+            assert_eq!((height(), width()), (empty_height, empty_width), "{hint}");
+        }
+        field.show_hint(None);
+        assert_eq!(field.above.text(), "");
+    }
 
     #[gtk::test]
     #[ignore = "needs a display"]
