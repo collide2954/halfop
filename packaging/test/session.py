@@ -193,7 +193,7 @@ def stored():
         link.settimeout(LIMIT)
         link.connect(str(RUNTIME / "halfop/socket"))
         request = {"network": "localhost", "chat": "#fedora", "before": None, "limit": 100}
-        for message in ({"hello": {"version": 1}}, {"history": request}):
+        for message in ({"hello": {"version": 2}}, {"history": request}):
             link.sendall(f"{json.dumps(message)}\n".encode())
         for line in link.makefile(encoding="utf-8"):
             notice = json.loads(line)
