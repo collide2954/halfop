@@ -10,21 +10,19 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use halfop_link::{Request, State};
 
-use crate::field::Field;
+use crate::conversation::{Conversation, Handlers};
 use crate::header::Header;
 use crate::jump::{self, Jump};
 use crate::link::{self, Event, Link};
-use crate::lists::{self, List, after_layout};
+use crate::lists;
 use crate::login;
 use crate::memory::{self, Memory};
 use crate::model::{Background, Change, Model, Place};
-use crate::rows::{Clock, rows};
+use crate::rows::{Clock, Row, rows};
 use crate::setup::{self, Setup};
 use crate::sidebar::{self, Sidebar};
 use crate::status::{StatusBanner, StatusPage};
 
-/// The distance to the end, in pixels, at which the user still reads the newest messages.
-const NEAR: f64 = 24.0;
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
 /// A new background part that needs longer than this has a problem.
@@ -46,17 +44,11 @@ pub struct Window {
     /// The page for a problem while there are no chats.
     blank: StatusPage,
     header: Header,
-    messages: List,
-    scroll: gtk::ScrolledWindow,
-    /// Stands in place of the messages while there are none.
-    empty: gtk::Label,
+    conversation: Rc<Conversation>,
     members: lists::Members,
-    field: Field,
     setup: Setup,
     /// The form for a further network, while it is open.
     dialog: RefCell<Option<(adw::Dialog, Setup)>>,
-    /// The list follows new messages.
-    follows: Cell<bool>,
     background: Cell<Background>,
     /// When the user replaced the background part. It is away for a moment.
     restart: Cell<Option<Instant>>,
@@ -94,30 +86,13 @@ impl Window {
 
     fn build(app: &adw::Application, link: Link, weak: &Weak<Self>) -> Self {
         let sidebar = Self::sidebar(weak);
-        let clicked = weak.clone();
         let layout = lists::Layout::default();
-        let messages = lists::messages(&layout, move |first| {
-            if let Some(window) = clicked.upgrade() {
-                window.toggle_people(first);
-            }
-        });
+        let conversation = Self::conversation(&layout, weak);
         let members = Self::members(weak);
         let sender = link.clone();
         let setup = Setup::new(move |request| sender.send(request));
         setup.explain();
 
-        let scroll = conversation(&messages.view);
-        let empty = gtk::Label::builder()
-            .label(gettext("No messages yet"))
-            .css_classes(["empty", "quiet"])
-            .visible(false)
-            .build();
-        let typed = weak.clone();
-        let field = Field::new(move || {
-            if let Some(window) = typed.upgrade() {
-                window.send_text();
-            }
-        });
         let press = |weak: &Weak<Self>| {
             let weak = weak.clone();
             move || {
@@ -133,7 +108,7 @@ impl Window {
             .min_sidebar_width(150.0)
             .max_sidebar_width(200.0)
             .sidebar_width_fraction(0.2)
-            .content(&chat_column(&scroll, &empty, &field.area))
+            .content(&conversation.column)
             .sidebar(&scrolled(&members.view))
             .build();
         let header = Header::new();
@@ -167,14 +142,10 @@ impl Window {
             status,
             blank,
             header,
-            messages,
-            scroll,
-            empty,
+            conversation,
             members,
-            field,
             setup,
             dialog: RefCell::default(),
-            follows: Cell::new(true),
             background: Cell::default(),
             restart: Cell::default(),
             last: RefCell::default(),
@@ -206,6 +177,28 @@ impl Window {
         )
     }
 
+    fn conversation(layout: &lists::Layout, weak: &Weak<Self>) -> Rc<Conversation> {
+        let (clicked, typed, moved) = (weak.clone(), weak.clone(), weak.clone());
+        let handlers = Handlers {
+            open_people: Box::new(move |first| {
+                if let Some(window) = clicked.upgrade() {
+                    window.toggle_people(first);
+                }
+            }),
+            send: Box::new(move || {
+                if let Some(window) = typed.upgrade() {
+                    window.send_text();
+                }
+            }),
+            moved: Box::new(move || {
+                if let Some(window) = moved.upgrade() {
+                    window.moved();
+                }
+            }),
+        };
+        Conversation::new(layout, handlers)
+    }
+
     fn members(weak: &Weak<Self>) -> lists::Members {
         let clicked = weak.clone();
         lists::members(move |role| {
@@ -228,15 +221,9 @@ impl Window {
             }
         });
         let weak = Rc::downgrade(self);
-        self.scroll.vadjustment().connect_value_changed(move |_| {
-            if let Some(window) = weak.upgrade() {
-                window.scrolled();
-            }
-        });
-        let weak = Rc::downgrade(self);
         self.frame.connect_is_active_notify(move |_| {
             if let Some(window) = weak.upgrade() {
-                window.see();
+                window.conversation.report();
             }
         });
         let weak = Rc::downgrade(self);
@@ -293,11 +280,7 @@ impl Window {
             let Some(window) = weak.upgrade() else { return };
             let has_24_hours = settings.string("clock-format") != "12h";
             window.clock.borrow_mut().has_24_hours = has_24_hours;
-            if has_24_hours {
-                window.messages.view.remove_css_class("twelve");
-            } else {
-                window.messages.view.add_css_class("twelve");
-            }
+            window.conversation.set_twelve_hours(!has_24_hours);
             window.show_lines();
         };
         read(&settings);
@@ -341,7 +324,7 @@ impl Window {
             Page::Chats => {
                 self.pages.set_visible_child_name("chats");
                 self.frame.set_default_size(1000, 680);
-                self.field.focus();
+                self.conversation.field.focus();
             }
         }
         if self.is_wanted.get() {
@@ -367,12 +350,16 @@ impl Window {
                         self.show_sidebar();
                     }
                     Some(Change::Sidebar) => self.show_sidebar(),
+                    Some(Change::FirstLines) => {
+                        self.conversation.open(&self.rows());
+                        self.conversation.report();
+                    }
                     Some(Change::Lines) => self.show_lines(),
-                    Some(Change::OlderLines) => self.show_older_lines(),
+                    Some(Change::OlderLines) => self.conversation.show_older(&self.rows()),
                     Some(Change::Members) => self.show_members(),
                     Some(Change::Open(place)) => {
                         // A person who writes stays where they are.
-                        if self.field.text().trim().is_empty() {
+                        if self.conversation.field.text().trim().is_empty() {
                             self.start_chat(place);
                             self.enter_chat();
                             self.show_sidebar();
@@ -498,7 +485,7 @@ impl Window {
     /// Moves from the list to the open chat, which has a page of its own in a narrow window.
     fn enter_chat(&self) {
         self.split.set_show_content(true);
-        self.field.focus();
+        self.conversation.field.focus();
     }
 
     fn start_chat(&self, place: Place) {
@@ -510,8 +497,7 @@ impl Window {
         for request in requests {
             self.link.send(request);
         }
-        self.follows.set(true);
-        self.show_lines();
+        self.conversation.clear();
         self.show_members();
         self.show_chats();
         self.show_header();
@@ -595,7 +581,7 @@ impl Window {
             gettext("Message {chat}").replace("{chat}", name)
         };
         let nick = model.network(&place.network).map_or("", |network| &network.nick);
-        self.field.set_chat(&hint, nick);
+        self.conversation.field.set_chat(&hint, nick);
     }
 
     fn show_status(&self) {
@@ -672,48 +658,22 @@ impl Window {
         }
     }
 
+    fn rows(&self) -> Vec<Row> {
+        let model = self.model.borrow();
+        model.open.as_ref().map_or_else(Vec::new, |open| {
+            rows(&open.items, Some(open.seen), &open.opened, &self.clock.borrow())
+        })
+    }
+
     fn show_lines(&self) {
-        let rows = {
-            let model = self.model.borrow();
-            model.open.as_ref().map_or_else(Vec::new, |open| {
-                rows(&open.items, Some(open.seen), &open.opened, &self.clock.borrow())
-            })
-        };
-        self.messages.show(&rows);
         let is_ready = self.model.borrow().open.as_ref().is_some_and(|open| open.is_ready);
-        self.empty.set_visible(is_ready && rows.is_empty());
-        if self.follows.get() {
-            self.go_to_end();
-        }
-        self.see();
+        self.conversation.show(&self.rows(), is_ready);
+        self.conversation.report();
     }
 
-    /// Adds lines at the top without a jump of the visible ones.
-    fn show_older_lines(self: &Rc<Self>) {
-        let adjustment = self.scroll.vadjustment();
-        let from_end = adjustment.upper() - adjustment.value();
-        self.show_lines();
-        let weak = Rc::downgrade(self);
-        after_layout(&self.messages.view, move || {
-            if let Some(window) = weak.upgrade() {
-                let adjustment = window.scroll.vadjustment();
-                adjustment.set_value(adjustment.upper() - from_end);
-            }
-        });
-    }
-
-    fn go_to_end(&self) {
-        let count = self.messages.len();
-        if count > 0 {
-            self.messages.view.scroll_to(count - 1, gtk::ListScrollFlags::NONE, None);
-        }
-    }
-
-    fn scrolled(&self) {
-        let adjustment = self.scroll.vadjustment();
-        let to_end = adjustment.upper() - adjustment.page_size() - adjustment.value();
-        self.follows.set(to_end <= NEAR);
-        if adjustment.value() < adjustment.page_size() {
+    /// The user sees other messages than before.
+    fn moved(&self) {
+        if self.conversation.is_near_start() {
             let request = self.model.borrow_mut().load_older();
             if let Some(request) = request {
                 self.link.send(request);
@@ -722,13 +682,26 @@ impl Window {
         self.see();
     }
 
-    /// Marks the chat as read when the user can see its end.
+    /// Marks the messages as read that are visible in the active window, and offers those below.
     fn see(&self) {
-        if self.frame.is_active() && self.follows.get() {
-            let request = self.model.borrow_mut().see();
-            if let Some(request) = request {
-                self.link.send(request);
-            }
+        let conversation = &self.conversation;
+        let last = if conversation.follows() { None } else { conversation.last_visible() };
+        let mut model = self.model.borrow_mut();
+        let Some(open) = &mut model.open else { return };
+        if conversation.follows() || last.is_some() {
+            open.reach(last);
+        }
+        let (mut count, mut first, mut is_for_user) = (0, 0, false);
+        for line in open.news() {
+            first = if count == 0 { line.id } else { first };
+            count += 1;
+            is_for_user |= line.is_mention;
+        }
+        conversation.show_news(count, first, is_for_user);
+        if self.frame.is_active()
+            && let Some(request) = model.see()
+        {
+            self.link.send(request);
         }
     }
 
@@ -738,9 +711,7 @@ impl Window {
         {
             open.opened.insert(first);
         }
-        let follows = self.follows.replace(false);
-        self.show_lines();
-        self.follows.set(follows);
+        self.conversation.show_in_place(&self.rows());
     }
 
     fn show_members(&self) {
@@ -769,7 +740,7 @@ impl Window {
     }
 
     fn send_text(&self) {
-        let text = self.field.text();
+        let text = self.conversation.field.text();
         let model = self.model.borrow();
         let Some(open) = &model.open else { return };
         let mut is_sent = false;
@@ -783,9 +754,8 @@ impl Window {
         }
         drop(model);
         if is_sent {
-            self.field.clear();
-            self.follows.set(true);
-            self.go_to_end();
+            self.conversation.field.clear();
+            self.conversation.go_to_end();
         }
     }
 
@@ -832,29 +802,6 @@ fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
         .vexpand(true)
         .child(child)
         .build()
-}
-
-/// The scrolled messages. A short conversation stands directly above the field, as a long one does.
-fn conversation(messages: &gtk::ListView) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .vexpand(true)
-        .valign(gtk::Align::End)
-        .child(messages)
-        .build()
-}
-
-fn chat_column(messages: &gtk::ScrolledWindow, empty: &gtk::Label, field: &gtk::Box) -> gtk::Box {
-    let column = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .css_classes(["conversation"])
-        .build();
-    let middle = gtk::Overlay::builder().vexpand(true).child(messages).build();
-    middle.add_overlay(empty);
-    column.append(&middle);
-    column.append(field);
-    column
 }
 
 fn toolbar_view(bars: &[&gtk::Widget], content: &impl IsA<gtk::Widget>) -> adw::ToolbarView {

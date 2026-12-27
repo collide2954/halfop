@@ -1,5 +1,6 @@
 //! The window of Halfop. It shows what the background part has, and can close at any time.
 
+mod conversation;
 #[cfg(test)]
 mod design;
 mod field;

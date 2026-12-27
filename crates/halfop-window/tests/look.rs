@@ -137,6 +137,26 @@ fn lines() -> Vec<Line> {
     lines.collect()
 }
 
+/// A chat with more new messages than the window has space for.
+fn long_talk(has_mention: bool) -> Vec<Line> {
+    let texts = ["it works here too", "which kernel is that?", "7.3.11, from the stable updates"];
+    let mut lines = lines();
+    for id in 18..=60 {
+        let index = usize::try_from(id).unwrap();
+        let is_mention = has_mention && id == 50;
+        lines.push(Line {
+            id,
+            time: START + (id - 8) * MINUTE,
+            nick: ["adam", "beth", "kevin"][index % 3].to_owned(),
+            kind: Kind::Message,
+            text: if is_mention { "ada: and yours?" } else { texts[index % 3] }.to_owned(),
+            is_own: false,
+            is_mention,
+        });
+    }
+    lines
+}
+
 fn members() -> Vec<Member> {
     let people = [
         ("@", "adam", false),
@@ -283,6 +303,16 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[&["key", "ctrl+k"], &["type", "python"]],
             ..full.clone()
         },
+        // The rest of a long chat waits below, and the button says how much there is.
+        Scene { name: "news", lines: long_talk(false), looks: BOTH, ..full.clone() },
+        Scene { name: "news-mention", lines: long_talk(true), looks: ONE, ..full.clone() },
+        Scene {
+            name: "news-end",
+            lines: long_talk(true),
+            looks: ONE,
+            steps: &[&["key", "End"]],
+            ..full.clone()
+        },
         Scene { name: "twelve-hours", has_24_hours: false, looks: ONE, ..full.clone() },
         Scene { name: "twelve-hours-narrow", has_24_hours: false, ..narrow.clone() },
         narrow,
@@ -375,8 +405,9 @@ fn output(command: &mut Command) -> String {
 
 /// Starts a display without a window manager, and returns its name.
 fn start_display() -> (Running, String) {
+    // Without `-noreset`, the display starts anew after each window, and the next window can come too early.
     let mut display = Command::new("Xvfb")
-        .args(["-displayfd", "1", "-screen", "0", "1300x900x24", "-nolisten", "tcp"])
+        .args(["-displayfd", "1", "-screen", "0", "1300x900x24", "-nolisten", "tcp", "-noreset"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

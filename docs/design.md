@@ -87,6 +87,13 @@ Each area has a design for each of its states.
 - The open chat and each chat with a message for the user stay in the list.
 - The window looks the same after a restart.
 
+## Reading
+
+- A chat opens at its first new message, with the message above it.
+- A message counts as read once it was visible in full in the active window.
+- The place stays while the user reads. A button above the field has the number of new messages below, and goes to the first of them. It has the accent color if one of them is for the user.
+- `End` goes to the newest message while the field is empty.
+
 ## Hints
 
 - A button with only an icon has a tooltip, with the shortcut if there is one.

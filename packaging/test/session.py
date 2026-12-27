@@ -187,24 +187,34 @@ class Window:
         return wait(lambda: self.program.poll() is not None, "the window does not close")
 
 
-def stored():
-    """The texts in the channel, from the background part itself."""
+def ask(answer, *requests):
+    """Asks the background part itself, as a window does."""
     with socket.socket(socket.AF_UNIX) as link:
         link.settimeout(LIMIT)
         link.connect(str(RUNTIME / "halfop/socket"))
-        request = {"network": "localhost", "chat": "#fedora", "before": None, "limit": 100}
-        for message in ({"hello": {"version": 2}}, {"history": request}):
-            link.sendall(f"{json.dumps(message)}\n".encode())
+        for request in ({"hello": {"version": 2}}, *requests):
+            link.sendall(f"{json.dumps(request)}\n".encode())
         for line in link.makefile(encoding="utf-8"):
             notice = json.loads(line)
-            if "history" in notice:
-                return [line["text"] for line in notice["history"]["lines"] if line["text"]]
+            if answer in notice:
+                return notice[answer]
     fail("the background part does not answer")
+
+
+def stored():
+    """The texts in the channel."""
+    request = {"network": "localhost", "chat": "#fedora", "before": None, "limit": 100}
+    return [line["text"] for line in ask("history", {"history": request})["lines"] if line["text"]]
+
+
+def unread():
+    chats = [chat for network in ask("networks")["networks"] for chat in network["chats"]]
+    return next(chat["unread"] for chat in chats if chat["name"] == "#fedora")
 
 
 def test():
     step(f"the system is {run('sh', '-c', '. /etc/os-release; echo $PRETTY_NAME')}")
-    display = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1300x900x24"], stderr=subprocess.DEVNULL)
+    display = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1300x900x24", "-noreset"], stderr=subprocess.DEVNULL)
     keyring = open_keyring()
     server = start_server()
     beth = Person("beth")
@@ -253,6 +263,21 @@ def test():
     beth = Person("beth")
     beth.wait(r"^:ada!\S+ JOIN :?#fedora")
     step("the connection returns after the server was away")
+
+    window.keys("ctrl+w")
+    window.ended()
+    for number in range(60):
+        beth.say(f"line {number} of a long talk")
+    wait(lambda: unread() == 60, "the messages do not count as unread")
+    window = Window()
+    wait(lambda: 0 < unread() < 60, "the window does not open at the first new message")
+    window.picture("6-unread")
+    left = unread()
+    beth.say("one more")
+    wait(lambda: unread() == left + 1, "a message counts as read before it is visible")
+    window.keys("End")
+    wait(lambda: unread() == 0, "the end of the chat does not count as read")
+    step("only visible messages count as read")
 
     memory = int(run("systemctl", "--user", "show", "--value", "--property", "MemoryCurrent", "halfop.service"))
     assert memory < 100_000_000, memory

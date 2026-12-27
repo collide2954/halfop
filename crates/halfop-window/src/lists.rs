@@ -18,7 +18,11 @@ use crate::{person, text};
 pub struct List {
     pub view: gtk::ListView,
     store: gio::ListStore,
+    /// The rows that GTK has made for messages. It uses each of them for many values.
+    items: Items,
 }
+
+type Items = Rc<RefCell<Vec<glib::WeakRef<gtk::ListItem>>>>;
 
 impl List {
     fn new(factory: &gtk::SignalListItemFactory, class: &str, label: &str) -> Self {
@@ -29,11 +33,31 @@ impl List {
         );
         view.add_css_class(class);
         view.update_property(&[gtk::accessible::Property::Label(label)]);
-        Self { view, store }
+        Self { view, store, items: Rc::default() }
     }
 
     pub fn len(&self) -> u32 {
         self.store.n_items()
+    }
+
+    /// The last message whose end is visible in an area around the list.
+    pub fn last_visible(&self, area: &impl IsA<gtk::Widget>) -> Option<i64> {
+        #[expect(clippy::cast_precision_loss, reason = "no screen has so many pixels")]
+        let height = area.height() as f32;
+        let visible = |item: gtk::ListItem| {
+            let row = item.child().filter(WidgetExt::is_mapped)?;
+            let bounds = row.compute_bounds(area)?;
+            let end = bounds.y() + bounds.height();
+            // Half a pixel can be missing on a screen with another scale.
+            let is_visible = end > 0.0 && end <= height + 1.0;
+            let object = item.item().and_downcast::<BoxedAnyObject>().filter(|_| is_visible)?;
+            match &*object.borrow::<Row>() {
+                Row::Message { line, .. } => Some(line.id),
+                _ => None,
+            }
+        };
+        self.items.borrow_mut().retain(|item| item.upgrade().is_some());
+        self.items.borrow().iter().filter_map(glib::WeakRef::upgrade).filter_map(visible).max()
     }
 
     /// Shows the new values, and leaves the rows alone that stay the same.
@@ -115,8 +139,11 @@ pub fn messages(layout: &Layout, open_people: impl Fn(i64) + 'static) -> List {
     let factory = gtk::SignalListItemFactory::new();
     let open_people = Rc::new(open_people);
     let bodies = layout.clone();
+    let items = Items::default();
+    let known = Rc::clone(&items);
     factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        known.borrow_mut().push(item.downgrade());
         item.set_activatable(false);
         let time = label("time");
         time.add_css_class("quiet");
@@ -185,7 +212,7 @@ pub fn messages(layout: &Layout, open_people: impl Fn(i64) + 'static) -> List {
         };
         bind(item, &row, &object.borrow(), &layout);
     });
-    List::new(&factory, "messages", &gettext("Messages"))
+    List { items, ..List::new(&factory, "messages", &gettext("Messages")) }
 }
 
 fn separator() -> gtk::Separator {

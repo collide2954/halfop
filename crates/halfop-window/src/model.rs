@@ -25,6 +25,8 @@ pub struct OpenChat {
     pub items: Vec<Item>,
     /// The last line that the user had seen when the chat opened.
     pub seen: i64,
+    /// The last line that was visible since then.
+    reached: i64,
     /// The rows of people whose names are visible.
     pub opened: HashSet<i64>,
     pub members: Vec<Member>,
@@ -44,6 +46,8 @@ pub enum Change {
     Networks,
     /// Networks or chats came, went or changed.
     Sidebar,
+    /// The first lines of the open chat are there.
+    FirstLines,
     /// The open chat has other lines.
     Lines,
     /// Older lines came above the visible ones.
@@ -105,6 +109,7 @@ impl Model {
         let members = Request::Members { network: place.network.clone(), chat: place.chat.clone() };
         self.open = Some(OpenChat {
             seen: chat.seen,
+            reached: chat.seen,
             place,
             items: Vec::new(),
             opened: HashSet::new(),
@@ -128,10 +133,10 @@ impl Model {
         })
     }
 
-    /// Reports the last line of the open chat as read.
+    /// Reports the visible lines of the open chat as read.
     pub fn see(&mut self) -> Option<Request> {
         let open = self.open.as_ref()?;
-        let last = open.lines().map(|line| line.id).max()?;
+        let last = open.reached;
         let place = open.place.clone();
         let network = self.networks.iter_mut().find(|network| network.name == place.network)?;
         let chat = network.chats.iter_mut().find(|chat| chat.name == place.chat)?;
@@ -202,7 +207,7 @@ impl Model {
                 open.is_loading = false;
                 let is_first = !std::mem::replace(&mut open.is_ready, true);
                 open.items.splice(0..0, lines.into_iter().map(Item::Line));
-                Some(if is_first { Change::Lines } else { Change::OlderLines })
+                Some(if is_first { Change::FirstLines } else { Change::OlderLines })
             }
             Notice::Members { network, chat, members } => {
                 self.opened(&network, &chat)?.members = members;
@@ -235,6 +240,17 @@ impl OpenChat {
             Item::Line(line) => Some(line),
             Item::Problem { .. } => None,
         })
+    }
+
+    /// Takes note of the last visible line. Without one, the user reads the end of the chat.
+    pub fn reach(&mut self, last: Option<i64>) {
+        let last = last.or_else(|| self.lines().map(|line| line.id).max());
+        self.reached = self.reached.max(last.unwrap_or_default());
+    }
+
+    /// The messages of other people that were never visible.
+    pub fn news(&self) -> impl Iterator<Item = &Line> {
+        self.lines().filter(|line| line.id > self.reached && !line.is_own && line.kind.is_text())
     }
 
     fn first(&self) -> Option<Position> {
@@ -350,7 +366,8 @@ mod tests {
     fn a_line_that_comes_before_the_history_is_not_there_twice() {
         let mut model = model();
         assert_eq!(new_line(&mut model, line(12, 2)), None);
-        assert_eq!(history(&mut model, vec![line(11, 1), line(12, 2)], true), Some(Change::Lines));
+        let first = history(&mut model, vec![line(11, 1), line(12, 2)], true);
+        assert_eq!(first, Some(Change::FirstLines));
         assert_eq!(new_line(&mut model, line(13, 3)), Some(Change::Lines));
         assert_eq!(ids(&model), [11, 12, 13]);
     }
@@ -384,7 +401,27 @@ mod tests {
         let mut model = model();
         assert_eq!(model.see(), None);
         history(&mut model, vec![line(9, 1), line(12, 2)], false);
+        assert_eq!(model.see(), None, "nothing was visible yet");
+        model.open.as_mut().unwrap().reach(None);
         assert!(matches!(model.see(), Some(Request::Seen { line: 12, .. })));
+        assert_eq!(model.see(), None);
+    }
+
+    #[test]
+    fn only_visible_lines_are_seen() {
+        let mut model = model();
+        let own = Line { is_own: true, ..line(14, 4) };
+        history(&mut model, vec![line(9, 1), line(12, 2), line(13, 3), own, line(15, 5)], false);
+        let news = |model: &Model| -> Vec<i64> {
+            model.open.as_ref().unwrap().news().map(|line| line.id).collect()
+        };
+        assert_eq!(news(&model), [12, 13, 15]);
+        model.open.as_mut().unwrap().reach(Some(12));
+        assert_eq!(news(&model), [13, 15]);
+        assert!(matches!(model.see(), Some(Request::Seen { line: 12, .. })));
+        // The user scrolls up again.
+        model.open.as_mut().unwrap().reach(Some(9));
+        assert_eq!(news(&model), [13, 15]);
         assert_eq!(model.see(), None);
     }
 
