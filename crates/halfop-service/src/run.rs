@@ -18,7 +18,9 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::connection::{self, Address};
 use crate::desktop;
 use crate::hub::{ConnectionId, Effect, Hub, WindowId};
-use crate::program::Program;
+use crate::notification_server;
+use crate::notifications::{Change, Click, Subject};
+use crate::program::{self, Program};
 use crate::secrets::Secrets;
 use crate::settings::SettingsFile;
 use crate::store::Store;
@@ -39,8 +41,12 @@ pub enum Input {
     Password(ConnectionId, Result<Option<Password>, String>),
     /// Something that the user asked for did not work.
     Problem(String),
-    /// The computer woke up, or its network is back.
+    /// The computer woke up.
     Wake,
+    /// The connection of the computer to the internet came back or went away.
+    Online(bool),
+    /// The user clicked on a notification.
+    Clicked(Subject, Click),
 }
 
 /// The folders of the background part.
@@ -76,8 +82,10 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
     let file = SettingsFile::open(&paths.settings)?;
     let hub = Hub::new(store, file, Moment::now())?;
     let (sender, inputs) = unbounded_channel();
+    let (notifications, changes) = unbounded_channel();
     if uses_desktop {
         tokio::spawn(desktop::watch(sender.clone()));
+        tokio::spawn(notification_server::serve(changes, sender.clone()));
     }
     let (keyring, tasks) = unbounded_channel();
     tokio::spawn(use_keyring(secrets, tasks, sender.clone()));
@@ -85,6 +93,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
         hub,
         program: Program::running(),
         keyring,
+        notifications,
         uses_desktop,
         sender,
         windows: HashMap::new(),
@@ -155,6 +164,7 @@ struct Runtime {
     hub: Hub,
     program: Option<Program>,
     keyring: UnboundedSender<KeyringTask>,
+    notifications: UnboundedSender<Change>,
     uses_desktop: bool,
     sender: UnboundedSender<Input>,
     windows: HashMap<WindowId, UnboundedSender<String>>,
@@ -222,6 +232,8 @@ impl Runtime {
             Input::Password(connection, answer) => self.hub.password(connection, answer, now),
             Input::Problem(text) => self.hub.problem(None, None, None, text),
             Input::Wake => self.hub.wake(now),
+            Input::Online(is_online) => self.hub.set_online(is_online, now),
+            Input::Clicked(subject, click) => self.hub.clicked(subject, click, now),
         }
     }
 
@@ -263,6 +275,17 @@ impl Runtime {
                             }
                         });
                     }
+                }
+                Effect::Notification(change) => {
+                    // Without a desktop, nobody shows it.
+                    let _ = self.notifications.send(change);
+                }
+                Effect::OpenWindow { subject, line, token } => {
+                    let window = self
+                        .program
+                        .as_ref()
+                        .map_or_else(program::installed_window, Program::window);
+                    tokio::spawn(desktop::open_window(window, subject, line, token));
                 }
                 Effect::Exit => self.exits = true,
             }

@@ -1,0 +1,413 @@
+#![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
+
+#[expect(dead_code, reason = "the other tests of the hub use the rest")]
+mod world;
+
+use halfop_link::{NetworkSettings, Notice, Password, Request, State};
+use halfop_service::hub::{ConnectionId, Effect};
+use halfop_service::notifications::{Change, Click, Notification, Subject};
+use world::{WINDOW, World, network};
+
+const MINUTE: u64 = 60_000;
+
+fn subject(chat: &str) -> Subject {
+    Subject { network: "Test".to_owned(), chat: chat.to_owned() }
+}
+
+/// Lets time pass, in steps as the runtime does it.
+fn wait(world: &mut World, milliseconds: u64) {
+    let end = world.milliseconds + milliseconds;
+    while let Some(next) = world.hub.next_tick() {
+        let next = u64::try_from(next.saturating_duration_since(world.now().at).as_millis());
+        let next = world.milliseconds + next.unwrap().max(1);
+        if next > end {
+            break;
+        }
+        world.milliseconds = next;
+        world.act(|hub, _, now| hub.tick(now));
+    }
+    world.milliseconds = end;
+    world.act(|hub, _, now| hub.tick(now));
+}
+
+/// What happened to the notifications since the last look, in one line for each change.
+fn changes(world: &mut World) -> Vec<String> {
+    let effects = std::mem::take(&mut world.effects);
+    let changes = effects.into_iter().filter_map(|effect| match effect {
+        Effect::Notification(Change::Show(_, Notification { title, body, .. })) => {
+            Some(format!("{title}: {body}"))
+        }
+        Effect::Notification(Change::Remove(subject)) => Some(format!("removed {}", subject.chat)),
+        _ => None,
+    });
+    changes.collect()
+}
+
+/// The number of the newest line in a chat.
+fn last_line(world: &mut World, chat: &str) -> i64 {
+    let (network, chat) = ("Test".to_owned(), chat.to_owned());
+    world.request(Request::History { network, chat, before: None, limit: 1 });
+    match world.notices().last() {
+        Some(Notice::History { lines, .. }) => lines[0].id,
+        _ => panic!("{:?}", world.effects),
+    }
+}
+
+fn see(world: &mut World, chat: &str, line: i64) {
+    let (network, chat) = ("Test".to_owned(), chat.to_owned());
+    world.request(Request::Seen { network, chat, line });
+}
+
+fn click(world: &mut World, chat: &str, click: Click) {
+    world.act(|hub, _, now| hub.clicked(subject(chat), click, now));
+}
+
+fn mention(world: &mut World) {
+    world.receive(":ben!b@test PRIVMSG #rust :ada: hello");
+}
+
+#[test]
+fn a_mention_notifies_and_the_next_one_replaces_it() {
+    let mut world = World::online();
+    world.receive(":ben!b@test PRIVMSG #rust :ada: are you there?");
+    wait(&mut world, 900);
+    assert_eq!(changes(&mut world), [""; 0], "a window can still report that the user sees it");
+    wait(&mut world, 200);
+    assert_eq!(changes(&mut world), ["ben in #rust: ada: are you there?"]);
+    world.receive(":cleo!c@test PRIVMSG #Rust :yes, ada is");
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), ["cleo in #rust (2): yes, ada is"]);
+}
+
+#[test]
+fn messages_in_the_same_moment_make_one_notification() {
+    let mut world = World::online();
+    for text in ["one", "two", "three"] {
+        world.receive(&format!(":ben!b@test PRIVMSG ada :{text}"));
+        wait(&mut world, 300);
+    }
+    wait(&mut world, 5000);
+    assert_eq!(changes(&mut world), ["ben (3): three"]);
+}
+
+#[test]
+fn each_chat_has_its_own_notification() {
+    let mut world = World::online();
+    mention(&mut world);
+    world.receive(":ben!b@test PRIVMSG ada :a word");
+    world.receive(":cleo!c@test PRIVMSG ada :\u{1}ACTION waves\u{1}");
+    wait(&mut world, 1000);
+    let expected = ["ben in #rust: ada: hello", "ben: a word", "cleo: cleo waves"];
+    assert_eq!(changes(&mut world), expected);
+}
+
+#[test]
+fn only_a_message_for_the_user_notifies() {
+    let mut world = World::online();
+    for line in [
+        ":ben!b@test PRIVMSG #rust :hello all",
+        ":ada!a@test PRIVMSG #rust :ada is my name",
+        ":cleo!c@test JOIN #rust",
+        ":ben!b@test TOPIC #rust :ask ada",
+        ":irc.test NOTICE ada :ada, welcome",
+        ":NickServ!s@services.test NOTICE ada :ada is registered",
+        ":ChanServ!s@services.test NOTICE #rust :ada has the mode",
+    ] {
+        world.receive(line);
+    }
+    world.say("ben", "hi");
+    wait(&mut world, 5000);
+    assert_eq!(changes(&mut world), [""; 0]);
+}
+
+#[test]
+fn a_chat_that_the_user_reads_never_notifies() {
+    let mut world = World::online();
+    mention(&mut world);
+    wait(&mut world, 100);
+    let line = last_line(&mut world, "#rust");
+    see(&mut world, "#rust", line);
+    wait(&mut world, 5000);
+    assert_eq!(changes(&mut world), [""; 0]);
+}
+
+#[test]
+fn a_notification_disappears_when_the_chat_is_read() {
+    let mut world = World::online();
+    mention(&mut world);
+    wait(&mut world, 1000);
+    world.receive(":ben!b@test PRIVMSG #rust :hello all");
+    let line = last_line(&mut world, "#rust");
+    changes(&mut world);
+    see(&mut world, "#rust", line - 2);
+    assert_eq!(changes(&mut world), [""; 0], "the mention is still unread");
+    see(&mut world, "#rust", line);
+    assert_eq!(changes(&mut world), ["removed #rust"]);
+    mention(&mut world);
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), ["ben in #rust: ada: hello"], "the count starts again");
+}
+
+#[test]
+fn a_message_after_the_seen_one_still_notifies() {
+    let mut world = World::online();
+    world.receive(":ben!b@test PRIVMSG ada :one");
+    let line = last_line(&mut world, "ben");
+    world.receive(":ben!b@test PRIVMSG ada :two");
+    see(&mut world, "ben", line);
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), ["ben: two"]);
+}
+
+#[test]
+fn mark_as_read_works_without_a_window() {
+    let mut world = World::online();
+    mention(&mut world);
+    wait(&mut world, 1000);
+    world.receive(":ben!b@test PRIVMSG #rust :hello all");
+    click(&mut world, "#rust", Click::MarkAsRead);
+    assert_eq!((world.chat("#rust").unread, world.chat("#rust").mentions), (0, 0));
+    changes(&mut world);
+
+    // The user has not seen a message that came at the same moment as the click.
+    mention(&mut world);
+    wait(&mut world, 1000);
+    world.receive(":ben!b@test PRIVMSG #rust :ada, one more");
+    click(&mut world, "#rust", Click::MarkAsRead);
+    assert_eq!(world.chat("#rust").mentions, 1);
+    changes(&mut world);
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), ["ben in #rust: ada, one more"]);
+}
+
+#[test]
+fn a_muted_chat_is_silent_for_an_hour_and_also_after_a_restart() {
+    let mut world = World::online();
+    mention(&mut world);
+    wait(&mut world, 1000);
+    mention(&mut world);
+    changes(&mut world);
+    click(&mut world, "#rust", Click::Mute);
+    assert_eq!(changes(&mut world), ["removed #rust"]);
+    mention(&mut world);
+    world.receive(":ben!b@test PRIVMSG ada :a word");
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), ["ben: a word"], "only the one chat is silent");
+
+    world.restart();
+    world.accept();
+    world.milliseconds += 58 * MINUTE;
+    mention(&mut world);
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), [""; 0]);
+    world.milliseconds += 2 * MINUTE;
+    mention(&mut world);
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), ["ben in #rust (5): ada: hello"]);
+}
+
+#[test]
+fn a_click_opens_the_chat_at_the_message() {
+    let mut world = World::online();
+    mention(&mut world);
+    let line = last_line(&mut world, "#rust");
+    wait(&mut world, 1000);
+    world.receive(":ben!b@test PRIVMSG #rust :hello all");
+    world.effects.clear();
+    let token = Some("token".to_owned());
+    click(&mut world, "#rust", Click::Open { token: token.clone() });
+    let open = Effect::OpenWindow { subject: subject("#rust"), line: Some(line), token };
+    assert_eq!(world.effects, [open]);
+}
+
+#[test]
+fn old_history_never_notifies() {
+    let mut world = World::online();
+    world.milliseconds += 10 * MINUTE;
+    world.lose();
+    wait(&mut world, MINUTE);
+    world.accept();
+    let time = |world: &World, before: i64| {
+        let time = world.now().time.as_millisecond() - before;
+        jiff::Timestamp::from_millisecond(time).unwrap().to_string()
+    };
+    world.receive(":irc.test BATCH +1 chathistory #rust");
+    let new = time(&world, 0);
+    world.receive(&format!("@batch=1;time={new} :ben!b@test PRIVMSG #rust :ada: in a batch"));
+    world.receive(":irc.test BATCH -1");
+    let old = time(&world, 90_000);
+    world.receive(&format!("@time={old} :ben!b@test PRIVMSG ada :from a bouncer"));
+    wait(&mut world, 5000);
+    assert_eq!(changes(&mut world), [""; 0]);
+
+    let late = time(&world, 4000);
+    world.receive(&format!("@time={late} :ben!b@test PRIVMSG ada :a slow server"));
+    wait(&mut world, 1000);
+    assert_eq!(changes(&mut world), ["ben (2): a slow server"]);
+}
+
+#[test]
+fn the_settings_hide_the_text_and_turn_the_sound_on() {
+    let mut world = World::online();
+    let sound = |world: &World| {
+        world.effects.iter().find_map(|effect| match effect {
+            Effect::Notification(Change::Show(_, notification)) => Some(notification.has_sound),
+            _ => None,
+        })
+    };
+    mention(&mut world);
+    wait(&mut world, 1000);
+    assert_eq!(sound(&world), Some(false));
+
+    let path = world.folder.path().join("settings.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\n[notifications]\nshow-text = false\nsound = true\n"))
+        .unwrap();
+    world.restart();
+    world.accept();
+    mention(&mut world);
+    world.receive(":cleo!c@test PRIVMSG ada :a secret");
+    wait(&mut world, 1000);
+    assert_eq!(sound(&world), Some(true));
+    assert_eq!(changes(&mut world), ["ben in #rust (2): ", "cleo: "]);
+}
+
+/// Lets time pass while the server refuses each connection.
+fn fail(world: &mut World, milliseconds: u64) {
+    for _ in 0..milliseconds / 1000 {
+        wait(world, 1000);
+        let opened = world.effects.iter().rev().find_map(|effect| match effect {
+            Effect::Open { connection, .. } => Some(*connection),
+            _ => None,
+        });
+        if let Some(connection) = opened.filter(|opened| *opened != world.connection) {
+            world.connection = connection;
+            world.lose();
+        }
+    }
+}
+
+#[test]
+fn a_network_that_stays_unreachable_notifies_once() {
+    let mut world = World::online();
+    world.lose();
+    fail(&mut world, 4 * MINUTE);
+    assert_eq!(changes(&mut world), [""; 0]);
+    fail(&mut world, 60 * MINUTE);
+    assert_eq!(changes(&mut world), ["Test is unreachable: lost. Halfop keeps trying."]);
+    world.wait_for_connection();
+    world.accept();
+    assert_eq!(changes(&mut world), ["removed "]);
+}
+
+#[test]
+fn a_computer_without_a_network_says_nothing() {
+    let mut world = World::online();
+    world.lose();
+    fail(&mut world, 3 * MINUTE);
+    world.act(|hub, _, now| hub.set_online(false, now));
+    fail(&mut world, 60 * MINUTE);
+    assert_eq!(changes(&mut world), [""; 0]);
+    world.act(|hub, _, now| hub.set_online(true, now));
+    fail(&mut world, 4 * MINUTE);
+    assert_eq!(changes(&mut world), [""; 0], "the network gets its five minutes again");
+    // The computer slept, so the pause was not the fault of the network.
+    world.act(|hub, _, now| hub.wake(now));
+    fail(&mut world, 4 * MINUTE);
+    assert_eq!(changes(&mut world), [""; 0]);
+    fail(&mut world, 2 * MINUTE);
+    assert_eq!(changes(&mut world).len(), 1);
+}
+
+#[test]
+fn a_network_that_the_user_disconnects_is_not_unreachable() {
+    let mut world = World::online();
+    world.lose();
+    fail(&mut world, MINUTE);
+    world.request(Request::Disconnect { network: "Test".to_owned() });
+    wait(&mut world, 10 * MINUTE);
+    assert_eq!(changes(&mut world), [""; 0]);
+}
+
+/// A network with a login that the server refuses.
+fn refused() -> World {
+    let mut world = World::empty();
+    let settings = NetworkSettings { account: Some("ada".to_owned()), ..network() };
+    world.request(Request::AddNetwork { settings, password: None });
+    refuse(&mut world);
+    world
+}
+
+/// The newest connection that needs a password.
+fn login(world: &World) -> ConnectionId {
+    let mut logins = world.effects.iter().filter_map(|effect| match effect {
+        Effect::LoadPassword { connection, .. } => Some(*connection),
+        _ => None,
+    });
+    logins.next_back().unwrap()
+}
+
+fn refuse(world: &mut World) {
+    let load = login(world);
+    let password = Password("wrong".to_owned());
+    world.act(|hub, _, now| hub.password(load, Ok(Some(password)), now));
+    world.connect();
+    world.receive(":irc.test CAP * LS :sasl");
+    world.receive(":irc.test CAP * ACK :sasl");
+    world.receive(":irc.test 904 ada :Invalid password");
+    assert!(matches!(world.state(), State::Refused { .. }));
+    wait(world, 0);
+}
+
+#[test]
+fn a_refused_login_notifies_until_the_user_acts() {
+    let mut world = refused();
+    assert_eq!(changes(&mut world), [""; 0], "the window that asked shows the answer");
+    world.restart();
+    refuse(&mut world);
+    assert_eq!(changes(&mut world), ["Cannot log in to Test: Invalid password"]);
+    wait(&mut world, 60 * MINUTE);
+    assert_eq!(changes(&mut world), [""; 0]);
+    click(&mut world, "", Click::Open { token: None });
+    let open = Effect::OpenWindow { subject: subject(""), line: None, token: None };
+    assert_eq!(world.effects, [open]);
+    world.request(Request::Connect { network: "Test".to_owned() });
+    world.connection = login(&world);
+    assert_eq!(changes(&mut world), ["removed "]);
+
+    // After a lost connection, the user no longer waits for an answer.
+    world.lose();
+    wait(&mut world, 5000);
+    refuse(&mut world);
+    assert_eq!(changes(&mut world), ["Cannot log in to Test: Invalid password"]);
+
+    // The user closed the window before the answer came.
+    world.request(Request::Disconnect { network: "Test".to_owned() });
+    world.request(Request::Connect { network: "Test".to_owned() });
+    world.act(|hub, _, _| hub.window_closed(WINDOW));
+    refuse(&mut world);
+    let expected = ["removed ", "Cannot log in to Test: Invalid password"];
+    assert_eq!(changes(&mut world), expected);
+}
+
+#[test]
+fn a_closed_chat_and_a_removed_network_take_their_notifications_with_them() {
+    let mut world = World::online();
+    for chat in ["#rust", "ben"] {
+        mention(&mut world);
+        world.receive(":ben!b@test PRIVMSG ada :a word");
+        wait(&mut world, 1000);
+        changes(&mut world);
+        world.request(Request::Close { network: "Test".to_owned(), chat: chat.to_owned() });
+        assert_eq!(changes(&mut world), [format!("removed {chat}")]);
+    }
+    world.receive(":cleo!c@test PRIVMSG ada :a word");
+    wait(&mut world, 1000);
+    changes(&mut world);
+    world.receive(":dana!d@test PRIVMSG ada :a word");
+    world.request(Request::RemoveNetwork { network: "Test".to_owned() });
+    let removed = changes(&mut world);
+    assert!(removed.contains(&"removed cleo".to_owned()), "{removed:?}");
+    wait(&mut world, 5000);
+    assert_eq!(changes(&mut world), [""; 0]);
+}

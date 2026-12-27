@@ -14,6 +14,7 @@ use halfop_link::{
 
 use crate::command::{self, Command};
 use crate::mention::mentions;
+use crate::notifications::{Change, Click, MUTE_TIME, Notifications, Subject, notifies};
 use crate::settings::SettingsFile;
 use crate::store::{ChatId, NewLine, Store};
 
@@ -29,6 +30,8 @@ const GOOD: Duration = Duration::from_secs(60);
 const MEMBERS_PAUSE: Duration = Duration::from_millis(200);
 /// The time that a service has to answer a command.
 const ANSWER_TIME: Duration = Duration::from_secs(60);
+/// The seconds that the clock of a server can be behind.
+const CLOCK_ERROR: i64 = 10;
 
 /// A window that is connected to the background part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,6 +81,13 @@ pub enum Effect {
     StartAtLogin {
         is_on: bool,
     },
+    Notification(Change),
+    /// Opens the window at a chat, and there at a line.
+    OpenWindow {
+        subject: Subject,
+        line: Option<i64>,
+        token: Option<String>,
+    },
     /// Ends the background part once the connections are closed.
     Exit,
 }
@@ -88,6 +98,10 @@ struct ChatState {
     /// The form of the name that is equal for all its spellings.
     folded: String,
     chat: Chat,
+    /// The newest line since the start of the background part.
+    last_line: i64,
+    /// Seconds since 1970.
+    muted_until: i64,
 }
 
 /// The last command of the user to a service of the network.
@@ -108,10 +122,12 @@ struct NetworkState {
     connection: Option<ConnectionId>,
     chats: Vec<ChatState>,
     talk: Option<Talk>,
+    /// The window that asked for this attempt. It shows a refusal itself.
+    asker: Option<WindowId>,
     /// The attempts since the last good connection.
     attempts: u32,
     /// When the network came online.
-    online: Option<Instant>,
+    online: Option<Moment>,
     /// When the next attempt starts.
     next_attempt: Option<Instant>,
 }
@@ -142,6 +158,7 @@ pub struct Hub {
     wishes: Vec<Wish>,
     next_members: Option<Instant>,
     last_connection: u64,
+    notifications: Notifications,
     effects: VecDeque<Effect>,
     /// An update replaced the program on the disk.
     pub is_replaced: bool,
@@ -153,6 +170,7 @@ impl Hub {
         let mut hub = Self {
             store,
             networks: Vec::new(),
+            notifications: Notifications::new(file.notifications().clone()),
             file,
             watches: Vec::new(),
             wishes: Vec::new(),
@@ -174,7 +192,7 @@ impl Hub {
     }
 
     pub fn next_effect(&mut self) -> Option<Effect> {
-        self.effects.pop_front()
+        self.effects.pop_front().or_else(|| self.notifications.poll().map(Effect::Notification))
     }
 
     fn new_network(&self, settings: NetworkSettings) -> io::Result<NetworkState> {
@@ -198,6 +216,8 @@ impl Hub {
                     mentions,
                     seen: chat.seen,
                 },
+                last_line: 0,
+                muted_until: chat.muted_until,
             });
         }
         Ok(NetworkState {
@@ -207,6 +227,7 @@ impl Hub {
             connection: None,
             chats,
             talk: None,
+            asker: None,
             attempts: 0,
             online: None,
             next_attempt: None,
@@ -230,6 +251,9 @@ impl Hub {
     pub fn window_closed(&mut self, window: WindowId) {
         self.wishes.retain(|wish| wish.window != window);
         self.watches.retain(|watch| watch.window != window);
+        for network in &mut self.networks {
+            network.asker.take_if(|asker| *asker == window);
+        }
     }
 
     pub fn request(&mut self, window: WindowId, request: Request, now: Moment) {
@@ -244,6 +268,7 @@ impl Hub {
                     && self.networks[index].connection.is_none()
                 {
                     self.networks[index].attempts = 0;
+                    self.networks[index].asker = Some(window);
                     self.connect(index, now);
                 }
             }
@@ -335,7 +360,7 @@ impl Hub {
             Ok(network)
         });
         let network = match saved {
-            Ok(network) => network,
+            Ok(network) => NetworkState { asker: Some(window), ..network },
             Err(error) => {
                 self.problem(Some(window), Some(&settings.name), None, error.to_string());
                 return;
@@ -397,6 +422,7 @@ impl Hub {
             self.disconnect(index, now);
         }
         self.networks[index].attempts = 0;
+        self.networks[index].asker = Some(window);
         self.connect(index, now);
     }
 
@@ -408,6 +434,7 @@ impl Hub {
         }
         self.disconnect(index, now);
         self.networks.remove(index);
+        self.notifications.remove_network(name);
         self.effects.push_back(Effect::DeletePassword { network: name.to_owned() });
         self.tell(Notice::NetworkRemoved { network: name.to_owned() });
         if self.networks.is_empty() {
@@ -421,8 +448,10 @@ impl Hub {
         let network = &mut self.networks[index];
         network.connection = Some(connection);
         network.next_attempt = None;
-        network.state = State::Connecting;
         let name = network.settings.name.clone();
+        if let State::Refused { .. } = std::mem::replace(&mut network.state, State::Connecting) {
+            self.notifications.remove(&Subject::network(&name));
+        }
         if network.settings.account.is_some() {
             self.effects.push_back(Effect::LoadPassword { connection, network: name });
         } else {
@@ -492,8 +521,9 @@ impl Hub {
         let Some(index) = self.find_connection(connection) else { return };
         let network = &mut self.networks[index];
         network.connection = None;
+        network.asker = None;
         network.client.closed();
-        if network.online.take().is_some_and(|online| now.at.duration_since(online) >= GOOD) {
+        if network.online.take().is_some_and(|online| now.at.duration_since(online.at) >= GOOD) {
             network.attempts = 0;
         }
         let pause = FIRST_PAUSE.saturating_mul(1 << network.attempts.min(16)).min(LONGEST_PAUSE);
@@ -504,15 +534,25 @@ impl Hub {
         network.next_attempt = Some(now.at + pause);
         let name = &network.settings.name;
         tracing::warn!("{name}: {reason}. The next attempt is in {} s", pause.as_secs());
+        self.notifications.away(name, &reason, now.at);
         let until = now.time.as_second() + i64::try_from(pause.as_secs()).unwrap_or_default();
         network.state = State::Waiting { until, reason };
         self.take(index, now);
         self.show_network(index);
     }
 
+    /// The connection of the computer to the internet came back or went away.
+    pub fn set_online(&mut self, is_online: bool, now: Moment) {
+        self.notifications.set_online(is_online, now.at);
+        if is_online {
+            self.wake(now);
+        }
+    }
+
     /// The computer woke up, or its network came back. Waiting networks connect at once.
     pub fn wake(&mut self, now: Moment) {
         tracing::info!("The computer or its network is back");
+        self.notifications.wake(now.at);
         for index in 0..self.networks.len() {
             let network = &mut self.networks[index];
             if network.next_attempt.is_some() {
@@ -530,6 +570,7 @@ impl Hub {
         network.next_attempt = None;
         network.online = None;
         network.state = State::Offline;
+        self.notifications.remove(&Subject::network(&network.settings.name));
         if let Some(connection) = network.connection.take() {
             tracing::info!("{}: disconnected", network.settings.name);
             if network.client.is_online() {
@@ -550,8 +591,13 @@ impl Hub {
     /// Stops until the user changes something.
     fn refuse(&mut self, index: usize, reason: String, now: Moment) {
         self.disconnect(index, now);
-        tracing::warn!("{}: waiting for the user", self.networks[index].settings.name);
-        self.networks[index].state = State::Refused { reason };
+        let network = &mut self.networks[index];
+        let name = &network.settings.name;
+        tracing::warn!("{name}: waiting for the user");
+        if network.asker.is_none() {
+            self.notifications.login_refused(name, &reason, now.at);
+        }
+        network.state = State::Refused { reason };
         self.show_network(index);
     }
 
@@ -569,6 +615,7 @@ impl Hub {
             self.next_members = None;
             self.send_members();
         }
+        self.notifications.tick(now.at);
     }
 
     /// When the hub needs the next [`Hub::tick`].
@@ -577,7 +624,7 @@ impl Hub {
             let client = network.connection.and_then(|_| network.client.next_tick());
             [network.next_attempt, client]
         });
-        networks.chain([self.next_members]).flatten().min()
+        networks.chain([self.next_members, self.notifications.next_tick()]).flatten().min()
     }
 
     fn join(&mut self, window: WindowId, index: usize, channel: &str, now: Moment) {
@@ -619,8 +666,9 @@ impl Hub {
         };
         let chat = network.chats.remove(place);
         network.client.leave(&chat.chat.name, now);
-        let notice =
-            Notice::ChatClosed { network: network.settings.name.clone(), chat: chat.chat.name };
+        let (network, chat_name) = (network.settings.name.clone(), chat.chat.name);
+        self.notifications.remove(&Subject { network: network.clone(), chat: chat_name.clone() });
+        let notice = Notice::ChatClosed { network, chat: chat_name };
         if let Err(error) = self.store.close_chat(chat.id) {
             self.store_failed(&error);
         }
@@ -688,12 +736,8 @@ impl Hub {
     }
 
     fn seen(&mut self, name: &str, chat: &str, line: i64) {
-        let Some(index) = self.find(name) else { return };
-        let network = &mut self.networks[index];
-        let folded = network.client.support().fold(chat);
-        let Some(chat) = network.chats.iter_mut().find(|chat| chat.folded == folded) else {
-            return;
-        };
+        let Some((index, place)) = self.find_chat(name, chat) else { return };
+        let chat = &mut self.networks[index].chats[place];
         if line <= chat.chat.seen {
             return;
         }
@@ -704,9 +748,34 @@ impl Hub {
                 chat.chat.unread = unread;
                 chat.chat.mentions = mentions;
                 let chat = chat.chat.clone();
-                self.tell(Notice::Chat { network: name.to_owned(), chat });
+                let subject = Subject { network: name.to_owned(), chat: chat.name.clone() };
+                self.notifications.seen(&subject, line, for_user(&chat));
+                self.tell(Notice::Chat { network: subject.network, chat });
             }
             Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// The user clicked on a notification or on one of its buttons.
+    pub fn clicked(&mut self, subject: Subject, click: Click, now: Moment) {
+        let line = self.notifications.line(&subject);
+        if let Click::Open { token } = click {
+            self.effects.push_back(Effect::OpenWindow { subject, line, token });
+            return;
+        }
+        let Some((index, place)) = self.find_chat(&subject.network, &subject.chat) else { return };
+        let chat = &mut self.networks[index].chats[place];
+        if click == Click::MarkAsRead {
+            // A newer message that is not in the notification yet stays unread.
+            let line = line.filter(|_| self.notifications.is_waiting(&subject));
+            let line = line.unwrap_or(chat.last_line);
+            self.seen(&subject.network, &subject.chat, line);
+        } else {
+            chat.muted_until = now.time.as_second() + MUTE_TIME;
+            self.notifications.remove(&subject);
+            if let Err(error) = self.store.mute(chat.id, chat.muted_until) {
+                self.store_failed(&error);
+            }
         }
     }
 
@@ -735,7 +804,9 @@ impl Hub {
             Event::Online { .. } => {
                 let network = &mut self.networks[index];
                 network.state = State::Online;
-                network.online = Some(now.at);
+                network.online = Some(now);
+                network.asker = None;
+                self.notifications.remove(&Subject::network(&network.settings.name));
                 tracing::info!("{}: online", network.settings.name);
                 self.show_network(index);
             }
@@ -783,7 +854,7 @@ impl Hub {
             Event::Line { chat, line } if line.is_service => {
                 self.service_line(index, &chat, line, now);
             }
-            Event::Line { chat, line } => self.line(index, &chat, &line, kind(&line.kind)),
+            Event::Line { chat, line } => self.line(index, &chat, &line, kind(&line.kind), now),
             Event::Server { text } => {
                 let line = NewLine {
                     time: now.time.as_millisecond(),
@@ -795,7 +866,7 @@ impl Hub {
                     is_mention: false,
                     message: None,
                 };
-                self.add_line(index, "", &line);
+                self.add_line(index, "", &line, false, now);
             }
             // The texts of the server can have a nick, so the journal gets only the number.
             Event::Refused { code, chat, text } => {
@@ -822,7 +893,7 @@ impl Hub {
             // The whole channel sees it.
             let is_notice = line.kind == halfop_irc::Kind::Notice;
             let kind = if is_notice { Kind::Service } else { kind(&line.kind) };
-            self.line(index, chat, &line, kind);
+            self.line(index, chat, &line, kind, now);
             return;
         }
         // A greeting names its channel: "[#rust] Welcome".
@@ -846,10 +917,10 @@ impl Hub {
             // The line says that only the service got it.
             line.text = format!("/msg {chat} {}", command::without_secrets(&line.text));
         }
-        self.line(index, &place, &line, Kind::Service);
+        self.line(index, &place, &line, Kind::Service, now);
     }
 
-    fn line(&mut self, index: usize, chat: &str, line: &halfop_irc::Line, kind: Kind) {
+    fn line(&mut self, index: usize, chat: &str, line: &halfop_irc::Line, kind: Kind, now: Moment) {
         let network = &self.networks[index];
         // Only a text opens a chat. The end of a channel that the user closed does not bring it back.
         if !kind.is_text() && self.chat_id(index, chat).is_none() {
@@ -858,6 +929,11 @@ impl Hub {
         let is_mention = kind.is_text()
             && !line.is_own
             && mentions(network.client.support(), &line.text, network.client.nick());
+        // A bouncer sends what it kept without a word that it is old.
+        let is_old = line.is_old
+            || network.online.is_some_and(|online| {
+                online.time.as_second() - line.time.as_second() > CLOCK_ERROR
+            });
         let line = NewLine {
             time: line.time.as_millisecond(),
             nick: &line.nick,
@@ -868,10 +944,17 @@ impl Hub {
             is_mention,
             message: line.id.as_deref(),
         };
-        self.add_line(index, chat, &line);
+        self.add_line(index, chat, &line, is_old, now);
     }
 
-    fn add_line(&mut self, index: usize, chat: &str, line: &NewLine<'_>) {
+    fn add_line(
+        &mut self,
+        index: usize,
+        chat: &str,
+        line: &NewLine<'_>,
+        is_old: bool,
+        now: Moment,
+    ) {
         let Some(place) = self.open_chat(index, chat) else { return };
         let network = &mut self.networks[index];
         let state = &mut network.chats[place];
@@ -882,6 +965,13 @@ impl Hub {
                 if is_unread {
                     state.chat.unread += 1;
                     state.chat.mentions += u32::from(line.is_mention);
+                }
+                state.last_line = line.id;
+                let is_muted = now.time.as_second() < state.muted_until;
+                if notifies(&line, &state.chat, is_old, is_muted) {
+                    let subject = Subject { network: name.clone(), chat: chat.clone() };
+                    let count = for_user(&state.chat);
+                    self.notifications.message(subject, &state.chat, &line, count, now.at);
                 }
                 let view = is_unread.then(|| state.chat.clone());
                 self.tell(Notice::Line { network: name.clone(), chat, line });
@@ -915,7 +1005,13 @@ impl Hub {
                     mentions,
                     seen: stored.seen,
                 };
-                network.chats.push(ChatState { id: stored.id, folded, chat: chat.clone() });
+                network.chats.push(ChatState {
+                    id: stored.id,
+                    folded,
+                    chat: chat.clone(),
+                    last_line: 0,
+                    muted_until: stored.muted_until,
+                });
                 let place = network.chats.len() - 1;
                 let network = network.settings.name.clone();
                 self.tell(Notice::Chat { network, chat });
@@ -1030,6 +1126,14 @@ impl Hub {
         self.networks.iter().position(|network| network.connection == Some(connection))
     }
 
+    /// The place of a network, and the place of the chat in it.
+    fn find_chat(&self, network: &str, name: &str) -> Option<(usize, usize)> {
+        let index = self.find(network)?;
+        let network = &self.networks[index];
+        let folded = network.client.support().fold(name);
+        Some((index, network.chats.iter().position(|chat| chat.folded == folded)?))
+    }
+
     fn chat_id(&self, index: usize, name: &str) -> Option<ChatId> {
         let network = &self.networks[index];
         let folded = network.client.support().fold(name);
@@ -1047,6 +1151,11 @@ impl NetworkState {
             chats: self.chats.iter().map(|chat| chat.chat.clone()).collect(),
         }
     }
+}
+
+/// The number of unread messages for the user, which the window shows beside the chat.
+const fn for_user(chat: &Chat) -> u32 {
+    if chat.is_channel { chat.mentions } else { chat.unread }
 }
 
 fn members(network: &NetworkState, chat: &str) -> Vec<Member> {

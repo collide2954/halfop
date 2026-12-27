@@ -8,7 +8,7 @@ use halfop_link::{Kind, Line, Position};
 use rusqlite::{Connection, OptionalExtension as _, Result, Row, params};
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -48,6 +48,10 @@ const MIGRATIONS: [&str; 2] = [
         'nickserv', 'operserv', 'saslserv', 'statserv'
     );
 ",
+    "
+    -- The chat has no notifications before this time, in seconds since 1970.
+    ALTER TABLE chat ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The ID of a chat in the database.
@@ -60,6 +64,8 @@ pub struct StoredChat {
     pub name: String,
     pub is_channel: bool,
     pub seen: i64,
+    /// Seconds since 1970.
+    pub muted_until: i64,
 }
 
 /// A line before it has an ID.
@@ -125,7 +131,7 @@ impl Store {
     pub fn open_chats(&self, network: &str) -> Result<Vec<StoredChat>> {
         self.database
             .prepare_cached(
-                "SELECT chat.id, chat.name, is_channel, seen FROM chat
+                "SELECT chat.id, chat.name, is_channel, seen, muted_until FROM chat
                  JOIN network ON network.id = chat.network
                  WHERE network.name = ?1 AND is_open ORDER BY chat.id",
             )?
@@ -149,7 +155,7 @@ impl Store {
                 "INSERT INTO chat (network, folded, name, is_channel, is_open)
                  SELECT id, ?2, ?3, ?4, 1 FROM network WHERE name = ?1
                  ON CONFLICT (network, folded) DO UPDATE SET name = excluded.name, is_open = 1
-                 RETURNING id, name, is_channel, seen",
+                 RETURNING id, name, is_channel, seen, muted_until",
             )?
             .query_row(params![network, folded, name, is_channel], read_chat)
     }
@@ -234,6 +240,14 @@ impl Store {
         Ok(())
     }
 
+    /// Turns the notifications of a chat off until this time.
+    pub fn mute(&self, chat: ChatId, until: i64) -> Result<()> {
+        self.database
+            .prepare_cached("UPDATE chat SET muted_until = ?2 WHERE id = ?1")?
+            .execute([chat.0, until])?;
+        Ok(())
+    }
+
     /// The number of unread messages of other people, and how many of them mention the user.
     pub fn unread(&self, chat: ChatId) -> Result<(u32, u32)> {
         self.database
@@ -252,6 +266,7 @@ fn read_chat(row: &Row<'_>) -> Result<StoredChat> {
         name: row.get(1)?,
         is_channel: row.get(2)?,
         seen: row.get(3)?,
+        muted_until: row.get(4)?,
     })
 }
 
@@ -319,11 +334,12 @@ mod tests {
         let chat = store.open_chat("Test", "#rust", "#Rust", true).unwrap();
         store.add_line(chat.id, &line(1, "hello")).unwrap();
         store.set_seen(chat.id, 1).unwrap();
+        store.mute(chat.id, 9).unwrap();
         drop(store);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let store = Store::open(&path).unwrap();
         let chats = store.open_chats("Test").unwrap();
-        assert_eq!(chats, [StoredChat { seen: 1, ..chat }]);
+        assert_eq!(chats, [StoredChat { seen: 1, muted_until: 9, ..chat }]);
         assert_eq!(texts(&store.lines(chats[0].id, None, 10).unwrap()), ["hello"]);
         assert_eq!(store.open_chats("Other").unwrap(), []);
     }
@@ -336,6 +352,7 @@ mod tests {
         for name in ["#rust", "ChanServ", "ben"] {
             store.open_chat("Test", &name.to_lowercase(), name, name.starts_with('#')).unwrap();
         }
+        store.database.execute_batch("ALTER TABLE chat DROP COLUMN muted_until").unwrap();
         store.database.pragma_update(None, "user_version", 1).unwrap();
         drop(store);
         let chats = Store::open(&path).unwrap().open_chats("Test").unwrap();

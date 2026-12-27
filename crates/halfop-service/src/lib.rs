@@ -6,6 +6,8 @@ pub mod connection;
 pub mod desktop;
 pub mod hub;
 pub mod mention;
+pub mod notification_server;
+pub mod notifications;
 pub mod program;
 pub mod run;
 pub mod secrets;

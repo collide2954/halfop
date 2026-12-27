@@ -1,12 +1,19 @@
 //! The signals from the system, and the requests to it.
 
-use futures_util::StreamExt as _;
-use tokio::sync::mpsc::UnboundedSender;
-use zbus::{Connection, proxy};
+use std::path::PathBuf;
+use std::process::Stdio;
 
+use futures_util::StreamExt as _;
+use tokio::process::Command;
+use tokio::sync::mpsc::UnboundedSender;
+use zbus::{Connection, OwnedObjectPath, Variant, proxy};
+
+use crate::notifications::Subject;
 use crate::run::Input;
 
 const UNIT: &str = "halfop.service";
+/// With this token, the desktop lets a program come to the front.
+const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 /// The state of `NetworkManager` with a connection to the internet.
 const CONNECTED: u32 = 70;
 
@@ -26,6 +33,8 @@ trait Login {
     default_path = "/org/freedesktop/NetworkManager"
 )]
 trait NetworkManager {
+    #[zbus(name = "state")]
+    fn state(&self) -> zbus::Result<u32>;
     #[zbus(signal)]
     fn state_changed(&self, state: u32) -> zbus::Result<()>;
 }
@@ -48,9 +57,16 @@ trait Systemd {
         runtime: bool,
     ) -> zbus::Result<Vec<(String, String, String)>>;
     fn reload(&self) -> zbus::Result<()>;
+    fn start_transient_unit(
+        &self,
+        name: &str,
+        mode: &str,
+        properties: &[(&str, Variant<'_>)],
+        others: &[(&str, &[(&str, Variant<'_>)])],
+    ) -> zbus::Result<OwnedObjectPath>;
 }
 
-/// Reports each time when the computer wakes up or its network returns.
+/// Reports when the computer wakes up, and when its network goes away or returns.
 pub async fn watch(inputs: UnboundedSender<Input>) {
     if let Err(error) = follow(&inputs).await {
         // Without these signals, a dead connection is found by its silence.
@@ -64,13 +80,22 @@ async fn follow(inputs: &UnboundedSender<Input>) -> zbus::Result<()> {
     let network = NetworkManagerProxy::new(&system).await?;
     let mut sleeps = login.receive_prepare_for_sleep().await?;
     let mut states = network.receive_state_changed().await?;
+    // Without NetworkManager, the computer counts as online.
+    if network.state().await.is_ok_and(|state| state != CONNECTED) {
+        let _ = inputs.send(Input::Online(false));
+    }
     loop {
-        let is_awake = tokio::select! {
-            Some(sleep) = sleeps.next() => !sleep.args()?.starts,
-            Some(state) = states.next() => state.args()?.state == CONNECTED,
+        let input = tokio::select! {
+            Some(sleep) = sleeps.next() => {
+                if sleep.args()?.starts {
+                    continue;
+                }
+                Input::Wake
+            }
+            Some(state) = states.next() => Input::Online(state.args()?.state == CONNECTED),
             else => return Ok(()),
         };
-        if is_awake && inputs.send(Input::Wake).is_err() {
+        if inputs.send(input).is_err() {
             return Ok(());
         }
     }
@@ -86,4 +111,49 @@ pub async fn start_at_login(is_on: bool) -> zbus::Result<()> {
         systemd.disable_unit_files(&[UNIT], false).await?;
     }
     systemd.reload().await
+}
+
+/// Opens the window at a chat, and there at a line. A window that already runs takes the request over.
+pub async fn open_window(
+    program: PathBuf,
+    subject: Subject,
+    line: Option<i64>,
+    token: Option<String>,
+) {
+    let mut command = Command::new(program);
+    command.arg("--open").args([&subject.network, &subject.chat]);
+    command.args(line.map(|line| line.to_string()));
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    match token {
+        Some(token) => command.env(TOKEN, token),
+        None => command.env_remove(TOKEN),
+    };
+    let mut window = match command.spawn() {
+        Ok(window) => window,
+        Err(error) => {
+            tracing::warn!(%error, "the window cannot be opened");
+            return;
+        }
+    };
+    if let Some(process) = window.id()
+        && let Err(error) = release(process).await
+    {
+        // This is normal if the program only passed the request on, because it has already ended.
+        tracing::debug!(%error, "the window belongs to the unit of the background part");
+    }
+    let _ = window.wait().await;
+}
+
+/// Moves the window out of the unit of the background part. A restart of the unit would end it otherwise.
+async fn release(process: u32) -> zbus::Result<()> {
+    let own = std::process::id().to_string();
+    if std::env::var("SYSTEMD_EXEC_PID").is_ok_and(|main| main == own) {
+        let session = Connection::session().await?;
+        let systemd = SystemdProxy::new(&session).await?;
+        let name = format!("app-io.github.collide2954.Halfop-{process}.scope");
+        let properties =
+            [("PIDs", Variant::from(vec![process])), ("CollectMode", "inactive-or-failed".into())];
+        systemd.start_transient_unit(&name, "fail", &properties, &[]).await?;
+    }
+    Ok(())
 }

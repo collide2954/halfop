@@ -13,7 +13,7 @@ pub const WINDOW: WindowId = WindowId(1);
 /// A hub whose network, keyring and clock the test plays.
 pub struct World {
     pub hub: Hub,
-    folder: TempDir,
+    pub folder: TempDir,
     start: Instant,
     pub milliseconds: u64,
     pub connection: ConnectionId,

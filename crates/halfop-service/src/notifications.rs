@@ -1,0 +1,321 @@
+//! Decides which notifications are on the screen.
+//!
+//! The hub reports what happened. [`Notifications::poll`] then returns what the desktop shows or removes.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use halfop_link::{Chat, Kind, Line};
+
+use crate::settings::NotificationSettings;
+
+/// The time that a window has to report that the user sees a message there.
+const SEEN_TIME: Duration = Duration::from_secs(1);
+/// The time that a network can be away before the user hears of it.
+const AWAY_TIME: Duration = Duration::from_secs(300);
+/// The time of the button that mutes a chat, in seconds.
+pub const MUTE_TIME: i64 = 3600;
+
+/// Whether a line belongs in a notification. A muted chat stays silent for all its lines.
+pub fn notifies(line: &Line, chat: &Chat, is_old: bool, is_muted: bool) -> bool {
+    let is_for_user = line.is_mention || !chat.is_channel;
+    line.kind.is_text() && !line.is_own && !is_old && !is_muted && is_for_user
+}
+
+/// What a notification is about. An empty chat is the network itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Subject {
+    pub network: String,
+    pub chat: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub title: String,
+    /// The text without styles. It is not markup yet.
+    pub body: String,
+    /// The buttons of a chat are "Mark as Read" and "Mute for an hour".
+    pub has_buttons: bool,
+    pub has_sound: bool,
+}
+
+/// Something that the desktop does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Shows a notification in the place of the last one with the same subject.
+    Show(Subject, Notification),
+    Remove(Subject),
+}
+
+/// What the user selected on a notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// The desktop gives a token, with which the window can come to the front.
+    Open {
+        token: Option<String>,
+    },
+    MarkAsRead,
+    Mute,
+}
+
+#[derive(Debug)]
+enum News {
+    /// The newest message for the user, and how many of them are unread.
+    Message {
+        line: i64,
+        title: String,
+        body: String,
+        count: u32,
+    },
+    Away {
+        reason: String,
+    },
+    LoginRefused {
+        reason: String,
+    },
+}
+
+impl News {
+    const fn line(&self) -> Option<i64> {
+        match self {
+            Self::Message { line, .. } => Some(*line),
+            Self::Away { .. } | Self::LoginRefused { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    subject: Subject,
+    /// The news that the user does not know yet.
+    waiting: Option<News>,
+    /// When these news appear. While the computer is offline, there is no such time for a network.
+    due: Option<Instant>,
+    shown: Option<News>,
+}
+
+#[derive(Debug)]
+pub struct Notifications {
+    settings: NotificationSettings,
+    /// The computer has a connection to the internet.
+    is_online: bool,
+    entries: Vec<Entry>,
+    changes: VecDeque<Change>,
+}
+
+impl Notifications {
+    pub const fn new(settings: NotificationSettings) -> Self {
+        Self { settings, is_online: true, entries: Vec::new(), changes: VecDeque::new() }
+    }
+
+    pub fn poll(&mut self) -> Option<Change> {
+        self.changes.pop_front()
+    }
+
+    /// Adds a message for the user, who then has this number of them in the chat.
+    pub fn message(
+        &mut self,
+        subject: Subject,
+        chat: &Chat,
+        line: &Line,
+        count: u32,
+        now: Instant,
+    ) {
+        let title = if chat.is_channel {
+            format!("{} in {}", line.nick, chat.name)
+        } else {
+            line.nick.clone()
+        };
+        let text = plain(&line.text);
+        let body = match line.kind {
+            _ if !self.settings.show_text => String::new(),
+            Kind::Action => format!("{} {text}", line.nick),
+            _ => text,
+        };
+        let entry = self.entry(subject);
+        entry.waiting = Some(News::Message { line: line.id, title, body, count });
+        entry.due.get_or_insert(now + SEEN_TIME);
+    }
+
+    /// The user has seen a chat up to this line. The number of messages after it is `count`.
+    pub fn seen(&mut self, subject: &Subject, seen: i64, count: u32) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.subject == *subject) else {
+            return;
+        };
+        let is_seen = |news: &mut News| news.line().is_some_and(|line| line <= seen);
+        if entry.waiting.take_if(is_seen).is_some() {
+            entry.due = None;
+        }
+        if let Some(News::Message { count: old, .. }) = &mut entry.waiting {
+            *old = count;
+        }
+        if entry.shown.take_if(is_seen).is_some() {
+            self.changes.push_back(Change::Remove(subject.clone()));
+        }
+        self.forget_empty();
+    }
+
+    /// The network cannot be reached. This comes again after each attempt.
+    pub fn away(&mut self, network: &str, reason: &str, now: Instant) {
+        let is_online = self.is_online;
+        let entry = self.entry(Subject::network(network));
+        if matches!(entry.shown, Some(News::Away { .. })) {
+            return;
+        }
+        entry.waiting = Some(News::Away { reason: reason.to_owned() });
+        if is_online {
+            entry.due.get_or_insert(now + AWAY_TIME);
+        }
+    }
+
+    /// The network waits for another login from the user.
+    pub fn login_refused(&mut self, network: &str, reason: &str, now: Instant) {
+        let entry = self.entry(Subject::network(network));
+        entry.waiting = Some(News::LoginRefused { reason: reason.to_owned() });
+        entry.due = Some(now);
+    }
+
+    /// The connection of the computer to the internet came back or went away.
+    pub fn set_online(&mut self, is_online: bool, now: Instant) {
+        self.is_online = is_online;
+        self.wake(now);
+    }
+
+    /// Counts the absence of each network from here, because the computer itself was away before.
+    pub fn wake(&mut self, now: Instant) {
+        for entry in &mut self.entries {
+            if matches!(entry.waiting, Some(News::Away { .. })) {
+                entry.due = self.is_online.then(|| now + AWAY_TIME);
+            }
+        }
+    }
+
+    pub fn remove(&mut self, subject: &Subject) {
+        self.remove_if(|other| other == subject);
+    }
+
+    /// Removes the notifications of a network and of all its chats.
+    pub fn remove_network(&mut self, network: &str) {
+        self.remove_if(|subject| subject.network == network);
+    }
+
+    fn remove_if(&mut self, is_gone: impl Fn(&Subject) -> bool) {
+        for entry in self.entries.extract_if(.., |entry| is_gone(&entry.subject)) {
+            if entry.shown.is_some() {
+                self.changes.push_back(Change::Remove(entry.subject));
+            }
+        }
+    }
+
+    /// Shows the news whose time has come.
+    pub fn tick(&mut self, now: Instant) {
+        for entry in &mut self.entries {
+            if entry.due.take_if(|due| *due <= now).is_some()
+                && let Some(news) = entry.waiting.take()
+            {
+                let has_sound = self.settings.sound;
+                let notification = notification(&entry.subject.network, &news, has_sound);
+                self.changes.push_back(Change::Show(entry.subject.clone(), notification));
+                entry.shown = Some(news);
+            }
+        }
+    }
+
+    /// When the next news appear.
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.entries.iter().filter_map(|entry| entry.due).min()
+    }
+
+    /// The message that the user sees in the notification of a chat.
+    pub fn line(&self, subject: &Subject) -> Option<i64> {
+        self.entries.iter().find(|entry| entry.subject == *subject)?.shown.as_ref()?.line()
+    }
+
+    /// Whether a chat has a message that is not in its notification yet.
+    pub fn is_waiting(&self, subject: &Subject) -> bool {
+        self.entries.iter().any(|entry| entry.subject == *subject && entry.waiting.is_some())
+    }
+
+    fn entry(&mut self, subject: Subject) -> &mut Entry {
+        let place = self.entries.iter().position(|entry| entry.subject == subject);
+        let place = place.unwrap_or_else(|| {
+            self.entries.push(Entry { subject, waiting: None, due: None, shown: None });
+            self.entries.len() - 1
+        });
+        &mut self.entries[place]
+    }
+
+    fn forget_empty(&mut self) {
+        self.entries.retain(|entry| entry.waiting.is_some() || entry.shown.is_some());
+    }
+}
+
+impl Subject {
+    /// The network itself, without one of its chats.
+    pub fn network(name: &str) -> Self {
+        Self { network: name.to_owned(), chat: String::new() }
+    }
+}
+
+fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
+    let (title, body) = match news {
+        News::Message { title, body, count: 0 | 1, .. } => (title.clone(), body.clone()),
+        News::Message { title, body, count, .. } => (format!("{title} ({count})"), body.clone()),
+        News::Away { reason } => (
+            format!("{network} is unreachable"),
+            format!("{}. Halfop keeps trying.", reason.trim_end_matches('.')),
+        ),
+        News::LoginRefused { reason } => (format!("Cannot log in to {network}"), reason.clone()),
+    };
+    let has_buttons = matches!(news, News::Message { .. });
+    Notification { title, body, has_buttons, has_sound }
+}
+
+/// The text of a message without the codes of IRC for styles and colors.
+fn plain(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(letter) = rest.chars().next() {
+        rest = &rest[letter.len_utf8()..];
+        match letter {
+            '\u{3}' => rest = without_color(rest, 2, |digit| digit.is_ascii_digit()),
+            '\u{4}' => rest = without_color(rest, 6, |digit| digit.is_ascii_hexdigit()),
+            '\t' | '\n' => result.push(' '),
+            _ if letter.is_control() => {}
+            _ => result.push(letter),
+        }
+    }
+    result
+}
+
+/// Skips the number of a color, and that of a background after a comma.
+fn without_color(text: &str, longest: usize, is_digit: impl Fn(char) -> bool) -> &str {
+    let count =
+        |text: &str| text.chars().take(longest).take_while(|&letter| is_digit(letter)).count();
+    let front = count(text);
+    let rest = &text[front..];
+    match rest.strip_prefix(',') {
+        Some(back) if front > 0 && count(back) > 0 => &back[count(back)..],
+        _ => rest,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_loses_its_codes_and_keeps_its_letters() {
+        for (text, expected) in [
+            ("\u{2}bold\u{2} and \u{1d}italic\u{f}", "bold and italic"),
+            ("\u{3}04red\u{3} \u{3}4,12blue\u{3}, end", "red blue, end"),
+            ("\u{3}123", "3"),
+            ("\u{4}ff0000,00ff00hex\u{4}", "hex"),
+            ("\u{3},5 is a text", ",5 is a text"),
+            ("one\ttwo\nthree", "one two three"),
+            ("a < b & c > d", "a < b & c > d"),
+        ] {
+            assert_eq!(plain(text), expected);
+        }
+    }
+}

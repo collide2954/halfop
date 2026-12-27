@@ -13,12 +13,30 @@ pub struct SettingsFile {
     path: PathBuf,
     document: DocumentMut,
     networks: Vec<NetworkSettings>,
+    notifications: NotificationSettings,
 }
 
 #[derive(Default, Deserialize)]
 struct Content {
     #[serde(default)]
     network: Vec<NetworkSettings>,
+    #[serde(default)]
+    notifications: NotificationSettings,
+}
+
+/// The settings for all notifications.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct NotificationSettings {
+    /// Without the text, a notification has only the person and the channel.
+    pub show_text: bool,
+    pub sound: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self { show_text: true, sound: false }
+    }
 }
 
 impl SettingsFile {
@@ -36,7 +54,12 @@ impl SettingsFile {
             text.parse().map_err(|error: toml_edit::TomlError| invalid(error.to_string()))?;
         let content: Content =
             toml_edit::de::from_str(&text).map_err(|error| invalid(error.to_string()))?;
-        Ok(Self { path: path.to_owned(), document, networks: content.network })
+        let Content { network: networks, notifications } = content;
+        Ok(Self { path: path.to_owned(), document, networks, notifications })
+    }
+
+    pub const fn notifications(&self) -> &NotificationSettings {
+        &self.notifications
     }
 
     pub fn networks(&self) -> &[NetworkSettings] {
@@ -157,10 +180,30 @@ mod tests {
     }
 
     #[test]
+    fn notifications_have_defaults_and_stay_after_a_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        let file = SettingsFile::open(&path).unwrap();
+        assert_eq!(*file.notifications(), NotificationSettings { show_text: true, sound: false });
+        fs::write(&path, "[notifications]\nshow-text = false # at work\n").unwrap();
+        SettingsFile::open(&path).unwrap().set_network(network("Test")).unwrap();
+        let file = SettingsFile::open(&path).unwrap();
+        assert_eq!(*file.notifications(), NotificationSettings { show_text: false, sound: false });
+        assert_eq!(file.networks(), [network("Test")]);
+        assert!(fs::read_to_string(&path).unwrap().contains("# at work"));
+    }
+
+    #[test]
     fn a_wrong_file_is_never_overwritten() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.toml");
-        for text in ["[[network]\n", "[[network]]\nname = \"Test\"\n", "network = 3\n"] {
+        for text in [
+            "[[network]\n",
+            "[[network]]\nname = \"Test\"\n",
+            "network = 3\n",
+            // Without an error, the user would believe that the text is hidden.
+            "[notifications]\nshow-txt = false\n",
+        ] {
             fs::write(&path, text).unwrap();
             let error = SettingsFile::open(&path).unwrap_err().to_string();
             assert!(error.contains("settings.toml"), "{error}");

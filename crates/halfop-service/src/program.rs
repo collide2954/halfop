@@ -1,4 +1,4 @@
-//! The file of the running program.
+//! The files of the two programs.
 
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
@@ -22,15 +22,26 @@ impl Program {
         Ok(Self { path, file: (file.dev(), file.ino()) })
     }
 
+    /// The program of the window, which is beside this one or where an installation puts it.
+    pub fn window(&self) -> PathBuf {
+        let beside = self.path.with_file_name("halfop");
+        if beside.is_file() { beside } else { installed_window() }
+    }
+
     /// Whether another file has the place of the program. After a removal, there is nothing to start instead.
     pub fn is_replaced(&self) -> bool {
         std::fs::metadata(&self.path).is_ok_and(|file| (file.dev(), file.ino()) != self.file)
     }
 }
 
+pub fn installed_window() -> PathBuf {
+    PathBuf::from("/usr/bin/halfop")
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use super::*;
 
@@ -46,5 +57,17 @@ mod tests {
         assert!(program.is_replaced());
         fs::remove_file(&path).unwrap();
         assert!(!program.is_replaced());
+    }
+
+    #[test]
+    fn the_window_is_beside_the_program_or_installed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("halfop-service");
+        fs::write(&path, "").unwrap();
+        let program = Program::new(path).unwrap();
+        assert_eq!(program.window(), Path::new("/usr/bin/halfop"));
+        let beside = folder.path().join("halfop");
+        fs::write(&beside, "").unwrap();
+        assert_eq!(program.window(), beside);
     }
 }
