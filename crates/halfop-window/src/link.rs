@@ -31,6 +31,8 @@ pub enum Event {
     Lost(String),
     /// The background part crashed several times. It stays off until the user starts it.
     Stopped,
+    /// The background part has deleted all data and ended. Nothing starts it again.
+    Deleted,
 }
 
 /// Why there is no connection.
@@ -225,7 +227,7 @@ fn call(
     )
 }
 
-/// Passes messages in both directions until the connection ends. `Ok` means that the window is gone.
+/// Passes messages in both directions until the connection ends. After `Ok`, the window needs no other one.
 fn talk(
     stream: &UnixStream,
     requests: &Receiver<Request>,
@@ -237,7 +239,7 @@ fn talk(
     };
     send(&mut writer, &Request::Hello { version: VERSION })?;
     let reader = BufReader::new(stream.try_clone()?);
-    let events = events.clone();
+    let (events, events_after) = (events.clone(), events);
     let reading = thread::spawn(move || {
         for line in reader.lines() {
             let Ok(line) = line else { return };
@@ -252,9 +254,18 @@ fn talk(
         }
     });
     let ended = || io::Error::new(ErrorKind::ConnectionReset, "The background part has ended");
+    let mut is_last = false;
     loop {
         match requests.recv_timeout(RETRY) {
-            Ok(request) => send(&mut writer, &request)?,
+            Ok(_) if is_last => {}
+            Ok(request) => {
+                send(&mut writer, &request)?;
+                is_last = request == Request::DeleteEverything;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if reading.is_finished() && is_last => {
+                let _ = events_after.send_blocking(Event::Deleted);
+                return Ok(());
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) if reading.is_finished() => {
                 return Err(ended());
             }

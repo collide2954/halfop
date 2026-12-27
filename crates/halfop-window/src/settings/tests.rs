@@ -21,6 +21,7 @@ impl Stage {
         let settings = Settings::new(Handlers {
             send: Box::new(move |request| sent.borrow_mut().push(request)),
             add_network: Box::new(|| {}),
+            delete_all: Box::new(|| {}),
             edit: Box::new(|_| {}),
         });
         let frame = adw::Window::builder().default_width(700).default_height(700).build();

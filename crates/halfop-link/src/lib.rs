@@ -232,6 +232,9 @@ pub enum Request {
         chat: String,
         before: Option<String>,
     },
+    /// Deletes the messages, networks, passwords and settings, and then ends the background part. If something stays, a
+    /// [`Notice::Problem`] says so.
+    DeleteEverything,
     /// Ends the connections and the background part.
     Quit,
 }

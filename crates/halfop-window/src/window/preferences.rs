@@ -11,6 +11,7 @@ use crate::settings::{Handlers, Settings};
 impl Window {
     pub(super) fn settings(window: &Weak<Self>) -> Settings {
         let (sender, adder, editor) = (window.clone(), window.clone(), window.clone());
+        let deleter = window.clone();
         Settings::new(Handlers {
             send: Box::new(move |request| {
                 if let Some(window) = sender.upgrade() {
@@ -20,6 +21,11 @@ impl Window {
             add_network: Box::new(move || {
                 if let Some(window) = adder.upgrade() {
                     window.add_network();
+                }
+            }),
+            delete_all: Box::new(move || {
+                if let Some(window) = deleter.upgrade() {
+                    window.ask_about_deletion();
                 }
             }),
             edit: Box::new(move |network| {

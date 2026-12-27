@@ -10,6 +10,7 @@ use super::*;
 use crate::rows::Row;
 use crate::screen::{self, frames};
 
+mod deletion;
 mod list;
 mod messages;
 mod opening;
@@ -30,7 +31,8 @@ struct Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         // The library crashes later if the window goes away while a page of a narrow window still moves.
-        if self.window.split.is_collapsed() && !std::thread::panicking() {
+        let is_shown = self.window.frame.is_mapped();
+        if is_shown && self.window.split.is_collapsed() && !std::thread::panicking() {
             frames(&self.window.frame, 60);
         }
         self.window.frame.destroy();

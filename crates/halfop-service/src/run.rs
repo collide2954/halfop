@@ -16,10 +16,12 @@ use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
 use crate::connection::{self, Address};
+use crate::data;
 use crate::desktop::{self, SleepLock};
 use crate::hub::{ConnectionId, Effect, Hub, WindowId, memory_report, repair_report};
 use crate::notification_server;
@@ -36,6 +38,10 @@ const LINE_LIMIT: u64 = 1024 * 1024;
 const FILE_PAUSE: Duration = Duration::from_secs(2);
 /// The time for the goodbye to all servers.
 const GOODBYE_LIMIT: Duration = Duration::from_secs(2);
+/// The time to delete the passwords. A locked keyring asks the user first.
+const KEYRING_LIMIT: Duration = Duration::from_secs(60);
+/// The windows read the last notice in this time.
+const LAST_WORDS: Duration = Duration::from_millis(200);
 /// The same before a sleep. The system itself waits for five seconds.
 const SLEEP_LIMIT: Duration = Duration::from_secs(4);
 
@@ -93,6 +99,13 @@ impl Paths {
     }
 }
 
+impl Paths {
+    /// The folder with the reports of crashes.
+    pub fn reports(&self) -> PathBuf {
+        self.good_settings.with_file_name("crashes")
+    }
+}
+
 /// Runs until the user quits or the session ends.
 pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Result<()> {
     let listener = listen(&paths.socket).await?;
@@ -120,7 +133,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
     tokio::spawn(use_keyring(secrets, tasks, sender.clone()));
     let runtime = Runtime {
         hub,
-        history: paths.history.clone(),
+        paths: paths.clone(),
         program: Program::running(),
         keyring,
         notifications,
@@ -128,11 +141,12 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
         sender,
         windows: HashMap::new(),
         processes: HashMap::new(),
-        reports: Reports::in_folder(paths.good_settings.with_file_name("crashes")),
+        reports: Reports::in_folder(paths.reports()),
         connections: HashMap::new(),
         open: HashSet::new(),
         sleep: None,
         searches: HashMap::new(),
+        deletes: false,
         exits: false,
     };
     let result = runtime.run(listener, inputs).await;
@@ -162,7 +176,12 @@ enum KeyringTask {
     Load(ConnectionId, String),
     Store(String, Password),
     Delete(String),
-    Move { from: String, to: String },
+    /// Answers with the problem, if there is one.
+    DeleteAll(oneshot::Sender<Result<(), String>>),
+    Move {
+        from: String,
+        to: String,
+    },
 }
 
 async fn use_keyring(
@@ -180,6 +199,11 @@ async fn use_keyring(
                     Input::Problem(text.to_owned())
                 }
             },
+            KeyringTask::DeleteAll(answer) => {
+                // Nobody waits any more if this takes too long.
+                let _ = answer.send(secrets.delete_all().await);
+                continue;
+            }
             KeyringTask::Load(connection, network) => {
                 Input::Password(connection, secrets.load(&network).await)
             }
@@ -217,7 +241,7 @@ async fn move_password(secrets: &Secrets, from: &str, to: &str) -> Result<(), St
 
 struct Runtime {
     hub: Hub,
-    history: PathBuf,
+    paths: Paths,
     program: Option<Program>,
     keyring: UnboundedSender<KeyringTask>,
     notifications: UnboundedSender<Change>,
@@ -234,6 +258,8 @@ struct Runtime {
     sleep: Option<(SleepLock, Instant)>,
     /// The last search of each window.
     searches: HashMap<WindowId, InterruptHandle>,
+    /// The user wants that nothing stays on the disk.
+    deletes: bool,
     exits: bool,
 }
 
@@ -382,10 +408,11 @@ impl Runtime {
                     tokio::spawn(desktop::open_window(window, subject, line, token));
                 }
                 Effect::MeasureRoom => {
-                    if let Some(free) = self.history.parent().and_then(free_space) {
+                    if let Some(free) = self.paths.history.parent().and_then(free_space) {
                         self.hub.room(free, Moment::now());
                     }
                 }
+                Effect::DeleteEverything => self.deletes = true,
                 Effect::Exit => self.exits = true,
             }
         }
@@ -501,7 +528,7 @@ impl Runtime {
 
     /// Waits until each server has the goodbye, or for a short time.
     async fn say_goodbye(mut self, mut inputs: UnboundedReceiver<Input>) {
-        drop(self.connections);
+        self.connections.clear();
         let _ = timeout(GOODBYE_LIMIT, async {
             while !self.open.is_empty() {
                 match inputs.recv().await {
@@ -514,6 +541,44 @@ impl Runtime {
             }
         })
         .await;
+        if self.deletes {
+            self.delete_everything().await;
+        }
+    }
+
+    /// Deletes all data. The windows are still there, and learn what stays.
+    async fn delete_everything(self) {
+        let Self { hub, paths, keyring, windows, uses_desktop, .. } = self;
+        // This closes the history.
+        drop(hub);
+        let (answer, deleted) = oneshot::channel();
+        let _ = keyring.send(KeyringTask::DeleteAll(answer));
+        let mut problems = Vec::new();
+        match timeout(KEYRING_LIMIT, deleted).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => {
+                problems.push(format!("The passwords are still in the keyring: {error}"));
+            }
+            _ => problems
+                .push("The passwords are still in the keyring, which does not answer".to_owned()),
+        }
+        if uses_desktop && let Err(error) = desktop::start_at_login(false).await {
+            tracing::warn!(%error, "the start at login cannot be changed");
+        }
+        problems.extend(data::delete(&paths));
+        let mut has_problem = false;
+        for text in problems {
+            tracing::error!(text, "some data stays");
+            let notice = Notice::Problem { network: None, chat: None, text };
+            let Ok(line) = halfop_link::encode(&notice) else { continue };
+            for window in windows.values() {
+                let _ = window.send(line.clone());
+            }
+            has_problem = true;
+        }
+        if has_problem {
+            tokio::time::sleep(LAST_WORDS).await;
+        }
     }
 }
 

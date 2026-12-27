@@ -23,6 +23,8 @@ pub struct Handlers {
     /// Passes a request to the background part.
     pub send: Box<dyn Fn(Request)>,
     pub add_network: Box<dyn Fn()>,
+    /// Asks whether to delete all data.
+    pub delete_all: Box<dyn Fn()>,
     /// Opens the form of a network.
     pub edit: Box<dyn Fn(&str)>,
 }
@@ -109,6 +111,14 @@ impl Settings {
         if let Some(open) = &*self.open.borrow() {
             open.networks.show(networks);
             open.keywords.set_networks(networks);
+        }
+    }
+
+    pub fn close(&self) {
+        // The dialog takes itself out of its place while it closes.
+        let dialog = self.open.borrow().as_ref().map(|open| open.dialog.clone());
+        if let Some(dialog) = dialog {
+            dialog.force_close();
         }
     }
 
@@ -317,6 +327,14 @@ fn privacy(rows: &Rc<Rows>) -> adw::PreferencesPage {
         &mut preferences.privacy.quit_text
     });
     add_advanced(rows, &page, &[quit.upcast_ref()]);
+    let delete = adw::ButtonRow::builder()
+        .title(gettext("_Delete All Data…"))
+        .use_underline(true)
+        .build();
+    delete.add_css_class("destructive-action");
+    let handlers = Rc::clone(&rows.handlers);
+    delete.connect_activated(move |_| (handlers.delete_all)());
+    page.add(&group("", &[delete.upcast_ref()]));
     page
 }
 

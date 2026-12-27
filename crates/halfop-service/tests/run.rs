@@ -304,6 +304,30 @@ async fn broken_files_do_not_keep_the_user_from_chatting() {
 }
 
 #[tokio::test]
+async fn a_deletion_leaves_nothing_and_ends_the_background_part() {
+    let folder = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let secrets = Secrets::in_memory();
+    secrets.store("Old", Password("secret".to_owned())).await.unwrap();
+    let background = start(&folder, secrets.clone());
+    let mut window = Window::open(&folder).await;
+    let settings = settings(listener.local_addr().unwrap().port());
+    window.send(&Request::AddNetwork { settings, password: None }).await;
+    let mut server = Server::accept(&listener).await;
+    server.welcome().await;
+    let paths = paths(folder.path());
+    assert!(paths.history.exists() && paths.settings.exists());
+
+    window.send(&Request::DeleteEverything).await;
+    server.expect("QUIT").await;
+    timeout(LIMIT, background).await.unwrap().unwrap().unwrap();
+    for path in [&paths.history, &paths.settings, &paths.good_settings] {
+        assert!(!path.parent().unwrap().exists(), "{}", path.display());
+    }
+    assert_eq!(secrets.load("Old").await, Ok(None));
+}
+
+#[tokio::test]
 async fn a_line_that_is_too_long_does_not_close_the_window() {
     let folder = tempfile::tempdir().unwrap();
     let _background = start(&folder, Secrets::in_memory());

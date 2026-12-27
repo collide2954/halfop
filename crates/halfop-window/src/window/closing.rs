@@ -139,7 +139,7 @@ impl Window {
     }
 
     /// Ends only the window. It goes away at once, and the program a moment later.
-    fn leave(&self) {
+    pub(super) fn leave(&self) {
         self.frame.set_visible(false);
         let app = self.frame.application();
         glib::timeout_add_local_once(FAREWELL, move || {

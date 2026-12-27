@@ -127,6 +127,8 @@ pub enum Effect {
         line: Option<i64>,
         token: Option<String>,
     },
+    /// Deletes all data of the user at the end, for which [`Effect::Exit`] follows.
+    DeleteEverything,
     /// Ends the background part once the connections are closed.
     Exit,
 }
@@ -394,6 +396,10 @@ impl Hub {
             }
             Request::GoOffline => self.go_offline(now),
             Request::GoOnline => self.go_online(now),
+            Request::DeleteEverything => {
+                self.effects.push_back(Effect::DeleteEverything);
+                self.quit(now);
+            }
             Request::Quit => self.quit(now),
             Request::Connect { ref network }
             | Request::JoinAnyway { ref network }

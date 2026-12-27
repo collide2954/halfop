@@ -16,14 +16,30 @@ use crate::lists::after_layout;
 /// In a narrow window, `libadwaita` puts the buttons below each other after it has set the focus. The focus then goes to
 /// the second button, which can be the one that destroys something.
 pub fn ask(question: &adw::AlertDialog, parent: &impl IsA<gtk::Widget>) {
+    show(question, None, parent);
+}
+
+/// Shows a question that the user answers in a field, which gets the focus.
+pub fn ask_for(
+    question: &adw::AlertDialog,
+    field: &impl IsA<gtk::Widget>,
+    parent: &impl IsA<gtk::Widget>,
+) {
+    show(question, Some(field.upcast_ref()), parent);
+}
+
+fn show(question: &adw::AlertDialog, field: Option<&gtk::Widget>, parent: &impl IsA<gtk::Widget>) {
     if question.default_response().is_none() {
         question.set_default_response(Some(&question.close_response()));
     }
-    question.connect_map(|question| {
-        let weak = question.downgrade();
+    let field = field.map(ObjectExt::downgrade);
+    question.connect_map(move |question| {
+        let (weak, field) = (question.downgrade(), field.clone());
         after_layout(question, move || {
-            if let Some(button) = weak.upgrade().and_then(|question| question.default_widget()) {
-                button.grab_focus();
+            let field = field.and_then(|field| field.upgrade());
+            let button = || weak.upgrade().and_then(|question| question.default_widget());
+            if let Some(widget) = field.or_else(button) {
+                widget.grab_focus();
             }
         });
     });

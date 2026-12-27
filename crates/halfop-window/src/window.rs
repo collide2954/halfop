@@ -107,6 +107,8 @@ pub struct Window {
     is_wanted: Cell<bool>,
     /// What another program asks for, until the chats are known.
     target: RefCell<Option<Target>>,
+    /// What stays on the disk, while the background part deletes all data.
+    leftovers: RefCell<Option<Vec<String>>>,
     /// A line that the search found in a closed chat.
     found: RefCell<Option<Target>>,
     /// The line in the open chat that the window goes to as soon as it is loaded.
@@ -277,6 +279,7 @@ impl Window {
             this: weak.clone(),
             is_wanted: Cell::new(false),
             target: RefCell::default(),
+            leftovers: RefCell::default(),
             found: RefCell::default(),
             wanted_line: Cell::default(),
             wanted_person: RefCell::default(),
@@ -624,6 +627,12 @@ impl Window {
     /// The form has a small window, and the chats have a large one.
     fn turn_to(&self, page: Page) {
         self.page.set(Some(page));
+        if page == Page::Chats {
+            self.show_header();
+        } else {
+            // The title has the name of a chat only while the chat is visible.
+            self.frame.set_title(Some("Halfop"));
+        }
         match page {
             Page::Blank => {
                 self.pages.set_visible_child_name("blank");
@@ -651,6 +660,9 @@ impl Window {
     }
 
     fn handle(self: &Rc<Self>, event: Event) {
+        if self.follow_deletion(&event) {
+            return;
+        }
         match event {
             Event::Notice(notice) => {
                 // Older lines keep the place of the visible ones, so these have to be there first.
@@ -740,6 +752,8 @@ impl Window {
                 let text = gettext("Halfop does not run in the background: {reason}");
                 self.explain(&Problem::warning(text.replace("{reason}", &reason), None));
             }
+            // Only a deletion ends like this.
+            Event::Deleted => {}
             Event::Stopped if self.is_restarting() => {}
             Event::Stopped => {
                 let text = gettext("Halfop stopped because it crashed several times");
@@ -1625,6 +1639,7 @@ fn add_breakpoints(
 mod actions;
 mod closing;
 mod deeds;
+mod deletion;
 mod list;
 mod opening;
 mod peek;

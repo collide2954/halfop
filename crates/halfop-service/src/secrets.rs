@@ -13,11 +13,11 @@ pub enum Secrets {
     Memory(Arc<Mutex<HashMap<String, Password>>>),
 }
 
+/// All passwords of Halfop have this.
+const APPLICATION: (&str, &str) = ("application", "io.github.collide2954.Halfop");
+
 fn attributes(network: &str) -> HashMap<&'static str, String> {
-    HashMap::from([
-        ("application", "io.github.collide2954.Halfop".to_owned()),
-        ("network", network.to_owned()),
-    ])
+    HashMap::from([(APPLICATION.0, APPLICATION.1.to_owned()), ("network", network.to_owned())])
 }
 
 impl Secrets {
@@ -56,6 +56,17 @@ impl Secrets {
             Self::Keyring => delete(network).await.map_err(|error| error.to_string()),
         }
     }
+
+    /// Deletes the passwords of all networks, also of those that the settings no longer have.
+    pub async fn delete_all(&self) -> Result<(), String> {
+        match self {
+            Self::Memory(map) => {
+                map.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                Ok(())
+            }
+            Self::Keyring => delete_all().await.map_err(|error| error.to_string()),
+        }
+    }
 }
 
 async fn load(network: &str) -> oo7::Result<Option<Password>> {
@@ -76,6 +87,17 @@ async fn store(network: &str, password: Password) -> oo7::Result<()> {
     keyring.unlock().await?;
     let label = format!("Halfop: {network}");
     keyring.create_item(&label, &attributes(network), password.0, true).await
+}
+
+async fn delete_all() -> oo7::Result<()> {
+    let keyring = oo7::Keyring::new().await?;
+    let all = HashMap::from([APPLICATION]);
+    if keyring.search_items(&all).await?.is_empty() {
+        return Ok(());
+    }
+    // The user just asked for this, so a question for the keyring is no surprise.
+    keyring.unlock().await?;
+    keyring.delete(&all).await
 }
 
 async fn delete(network: &str) -> oo7::Result<()> {

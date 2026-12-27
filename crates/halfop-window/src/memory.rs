@@ -68,8 +68,16 @@ impl Memory {
         is_new
     }
 
+    /// Leaves the disk alone from now on.
+    pub fn stop_saving(&mut self) {
+        self.path = PathBuf::new();
+    }
+
     /// Replaces the file as a whole, so that it is never half written. The drafts in it are private.
     pub fn save(&self) -> io::Result<()> {
+        if self.path.as_os_str().is_empty() {
+            return Ok(());
+        }
         fs::create_dir_all(self.path.parent().unwrap_or_else(|| Path::new("/")))?;
         let new = self.path.with_extension("new");
         // A file that is left over can have other rights.

@@ -25,6 +25,8 @@ A message with one of your **keywords** counts as a mention. It has a number in 
 
 Halfop does not tell others that you are typing until you allow it. "Message when I leave a network" is the text that others see when you disconnect. It is empty at first.
 
+"Delete All Data" deletes the messages, networks, settings, drafts and passwords of Halfop from this computer, after you type a word. Then Halfop closes. If a password stays because the keyring does not open, Halfop tells you. Your own files in its folders stay.
+
 ## Networks
 
 A click on a network opens its settings. Below the networks, you decide what happens when the window closes, and whether Halfop starts when you log in.

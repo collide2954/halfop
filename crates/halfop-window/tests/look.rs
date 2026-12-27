@@ -721,7 +721,8 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
         Keyword { is_pattern: true, network: libera.clone(), ..keyword("bz#[0-9]+") },
         Keyword { network: libera, channel: Some("#fedora".to_owned()), ..keyword("mesa") },
     ];
-    let settings = Scene { preferences, ..full.clone() };
+    // The keys leave a frame around the name of the page for a moment.
+    let settings = Scene { preferences, rest: FOCUS_TIME, ..full.clone() };
     let mut other = Preferences::default();
     other.messages.monospace = true;
     other.messages.few_colors = true;
@@ -743,6 +744,27 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
             name: "settings-privacy",
             looks: BOTH,
             steps: &[OPEN, &["key", "alt+p"], &AWAY],
+            ..settings.clone()
+        },
+        Scene {
+            name: "delete",
+            looks: BOTH,
+            steps: &[OPEN, &["key", "alt+p"], &["key", "alt+d"], &["type", "Delete"], &AWAY],
+            ..settings.clone()
+        },
+        Scene {
+            name: "deleting",
+            looks: ONE,
+            steps: &[
+                OPEN,
+                &["key", "alt+p"],
+                &["key", "alt+d"],
+                // The button works only with the word.
+                &["key", "alt+d"],
+                &["type", "delete"],
+                &["key", "alt+d"],
+            ],
+            asks: vec![Request::DeleteEverything],
             ..settings.clone()
         },
         Scene {
@@ -769,7 +791,6 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
                 &["key", "Tab", "space"],
                 &AWAY,
             ],
-            rest: FOCUS_TIME,
             ..settings.clone()
         },
         Scene { name: "code-font", looks: &LOOKS, preferences: other, ..full.clone() },
