@@ -18,6 +18,7 @@ from pathlib import Path
 from gi.repository import Gio, GLib
 
 HOME = Path.home()
+SETTINGS = HOME / ".config/halfop/settings.toml"
 RUNTIME = Path(os.environ["XDG_RUNTIME_DIR"])
 OUT = Path(sys.argv[1])
 DISPLAY = ":9"
@@ -348,7 +349,7 @@ def test_contacts():
     step("Halfop contacts only the IRC server of the user")
 
     # The same check fails when Halfop contacts somebody else, by name or by address.
-    with (HOME / ".config/halfop/settings.toml").open("a") as settings:
+    with SETTINGS.open("a") as settings:
         for host in FORBIDDEN:
             settings.write(f'\n[[network]]\nname = "{host}"\nhost = "{host}"\nnick = "ada"\n')
     window = Window()
@@ -394,8 +395,12 @@ def test():
     beth.wait(r"^:ada!\S+ PRIVMSG #fedora :yes, it does")
     window.picture("3-chat")
     window.keys("ctrl+w")
+    window.picture("3-question")
+    window.keys("Return")
     window.ended()
     assert unit("is-active") == "active"
+    assert 'when-closed = "stay-connected"' in SETTINGS.read_text(), SETTINGS.read_text()
+    step("the first closing asks, and Halfop stays connected")
     beth.say("are you still there, ada?")
     wait(lambda: "are you still there, ada?" in stored(), "a message is lost while the window is closed")
     step("the connection stays open while the window is closed")
@@ -446,7 +451,15 @@ def test():
     beth.wait(r"^:ada!\S+ JOIN :?#fedora")
     step("a login starts the background part without a window")
 
+    # The menu of the icon in the dock starts these.
+    run("halfop", "--offline", env=os.environ | SCREEN)
+    beth.wait(r"^:ada!\S+ QUIT")
+    assert unit("is-active") == "active"
     window = Window()
+    window.keys("F10", "o")
+    beth.wait(r"^:ada!\S+ JOIN :?#fedora")
+    step("all networks go offline and come back")
+
     window.keys("F10", "q")
     window.ended()
     beth.wait(r"^:ada!\S+ QUIT")
@@ -455,8 +468,14 @@ def test():
     step("Quit and Disconnect ends both parts")
 
     window = test_crashes(beth, desktop)
+    SETTINGS.write_text(SETTINGS.read_text().replace("stay-connected", "quit"))
+    # The background part looks at the file every two seconds.
+    time.sleep(4)
     window.keys("ctrl+q")
     window.ended()
+    beth.wait(r"^:ada!\S+ QUIT")
+    wait(lambda: unit("is-active") == "inactive", "the background part does not end")
+    step("with the other answer, a closed window ends both parts")
 
     journal = run("journalctl", "--user", "--unit", "halfop*", "--output", "cat")
     assert "localhost: online" in journal, journal
