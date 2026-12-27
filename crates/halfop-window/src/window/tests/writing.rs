@@ -425,3 +425,32 @@ fn the_list_of_all_emoji_opens_with_a_key() {
     press(&["ctrl+period"]);
     stage.wait("the list of emoji", |_| is_open());
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_field_is_as_high_as_its_text() {
+    let stage = Stage::for_writing();
+    let field = &stage.window.conversation.field;
+    let rest = || frames(&stage.window.frame, 8);
+    for before in [0, 1, 3] {
+        for lines in [2, 4, 12] {
+            field.write(&"some words ".repeat(before * 10));
+            rest();
+            // On a busy computer, many letters arrive directly before the layout that the last letter asked for.
+            let window = Rc::clone(&stage.window);
+            stage.window.frame.add_tick_callback(move |_, _| {
+                window.conversation.field.measure_again();
+                window.conversation.field.write(&"some words ".repeat(lines * 10));
+                glib::ControlFlow::Break
+            });
+            rest();
+            let height = field.height();
+            field.measure_again();
+            rest();
+            assert_eq!(height, field.height(), "{lines} more lines after {before}");
+            assert!(field.shows_cursor(), "{lines} more lines after {before}");
+            field.clear();
+            rest();
+        }
+    }
+}

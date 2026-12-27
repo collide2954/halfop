@@ -242,17 +242,16 @@ fn follow_text(view: &gtk::TextView) {
     view.buffer().connect_changed(move |buffer| {
         let is_shorter = buffer.char_count() < letters.replace(buffer.char_count());
         let Some(view) = changed.upgrade() else { return };
-        // The view measures a shorter text only in the next layout, which is too late for the height of the field in the
-        // same layout. Without a second one, the field could stay as high as the sent text.
+        // The view notices a shorter text only in the next layout.
         if is_shorter {
             view.queue_resize();
         }
         let changed = view.downgrade();
         after_layout(&view, move || {
             let Some(view) = changed.upgrade() else { return };
-            if is_shorter {
-                view.queue_resize();
-            }
+            // The view can measure a new text only while it gets its place, and GTK forgets a height that a view asks for
+            // at that moment. Without this, the field could stay as high as the sent text, or as a part of a long one.
+            view.queue_resize();
             // GTK shows the cursor only after a change by the user, and not always when the field also grows.
             view.scroll_mark_onscreen(&view.buffer().get_insert());
         });
@@ -303,6 +302,19 @@ impl Field {
 
     pub fn text_above(&self) -> glib::GString {
         self.above.text()
+    }
+
+    /// Writes at the cursor, as the user does.
+    pub fn write(&self, text: &str) {
+        self.view.buffer().insert_interactive_at_cursor(text, true);
+    }
+
+    pub fn height(&self) -> i32 {
+        self.area.height()
+    }
+
+    pub fn measure_again(&self) {
+        self.view.queue_resize();
     }
 
     /// Whether the user can see the cursor in the text.
