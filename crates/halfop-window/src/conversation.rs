@@ -199,6 +199,7 @@ impl Conversation {
                 && conversation.to_end() > 0.0
             {
                 adjustment.set_value(adjustment.upper());
+                conversation.tell_list();
             }
         });
         // A narrow window shows the chat only after a click, so the messages can come before.
@@ -224,6 +225,18 @@ impl Conversation {
             glib::Propagation::Stop
         });
         self.column.add_controller(keys);
+    }
+
+    /// Tells the list its place again. During its layout, it does not listen, and the next layout would bring back the
+    /// old one.
+    fn tell_list(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+            if let Some(conversation) = weak.upgrade() {
+                conversation.scroll.vadjustment().emit_by_name::<()>("value-changed", &[]);
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// Takes note of whether the last row is the newest message. Without it, the list does not follow new rows.
@@ -721,6 +734,9 @@ mod tests {
             talk.assert_end(3, "while the size changes");
             talk.wait_for_width(width);
             talk.assert_end(3, &format!("{width} × {height}"));
+            // A click on a message is enough for this.
+            talk.conversation.messages.view.queue_allocate();
+            talk.assert_end(3, &format!("{width} × {height}, the next layout"));
         }
     }
 
@@ -914,6 +930,8 @@ mod tests {
                     talk.conversation.column.set_visible(true);
                     talk.wait_for_width(360);
                     frames(&talk.window, 16);
+                    talk.conversation.messages.view.queue_allocate();
+                    frames(&talk.window, 2);
                     let talk = &talk.conversation;
                     let is_at_end = talk.to_end() < 1.0;
                     let place = format!(
