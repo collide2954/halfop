@@ -55,6 +55,8 @@ A conversation has the full width of its area. A short one stands at the bottom,
   contrast would change with its background.
 - Text has a contrast of at least 4.5:1 on its own background, which can be the tint of a mention. With the high
   contrast of the desktop, it has 7:1.
+- The colors that a sender chose appear in the message. Each of them moves toward black or white until it has this
+  contrast. A link keeps the color of links.
 - Color never carries a fact alone. An unread chat is also bold, and an error says what is wrong.
 
 ## Areas
@@ -115,6 +117,7 @@ Each area has a design for each of its states.
 - An empty place says what is missing, and offers the next step if there is one.
 - The first form explains the words of IRC. Later screens use them without an explanation.
 - No hint repeats a text that is already visible, and no hint covers the content until the user points at something.
+- A link opens at once. If its address looks like that of another site, a question names the true site first.
 
 ## Motion
 

@@ -450,3 +450,17 @@ fn a_forwarded_channel_opens_in_place_of_the_wanted_one() {
     assert_eq!(opened(&world), [(WINDOW, "##c++")]);
     assert_eq!(world.problems(), ["#c++ leads to ##c++ on this network"]);
 }
+
+#[test]
+fn a_message_without_anything_to_see_is_no_message() {
+    let mut world = World::online();
+    world.effects.clear();
+    for text in ["", "   ", "\u{2}\u{2}", "\u{3}04 \u{3}", "\u{200b}", "\u{1}ACTION \u{1}"] {
+        world.receive(&format!(":ben!b@test PRIVMSG #rust :{text}"));
+        world.receive(&format!(":ben!b@test PRIVMSG ada :{text}"));
+    }
+    assert!(world.notices().is_empty(), "{:?}", world.notices());
+    let is_dot = |notice: &&Notice| matches!(notice, Notice::Line { line, .. } if line.text == ".");
+    world.receive(":ben!b@test PRIVMSG #rust :.");
+    assert_eq!(world.notices().into_iter().filter(is_dot).count(), 1);
+}

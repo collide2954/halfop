@@ -3,6 +3,7 @@
 //! The hub reports what happened. [`Notifications::poll`] then returns what the desktop shows or removes.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use halfop_link::{Cause, Chat, Kind, Line};
@@ -284,14 +285,14 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
 }
 
 /// The text of a message without the codes of IRC for styles and colors.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(letter) = rest.chars().next() {
         rest = &rest[letter.len_utf8()..];
         match letter {
-            '\u{3}' => rest = without_color(rest, 2, |digit| digit.is_ascii_digit()),
-            '\u{4}' => rest = without_color(rest, 6, |digit| digit.is_ascii_hexdigit()),
+            '\u{3}' => rest = without_color(rest, 1..=2, |digit| digit.is_ascii_digit()),
+            '\u{4}' => rest = without_color(rest, 6..=6, |digit| digit.is_ascii_hexdigit()),
             '\t' | '\n' => result.push(' '),
             _ if letter.is_control() => {}
             _ => result.push(letter),
@@ -301,9 +302,15 @@ fn plain(text: &str) -> String {
 }
 
 /// Skips the number of a color, and that of a background after a comma.
-fn without_color(text: &str, longest: usize, is_digit: impl Fn(char) -> bool) -> &str {
-    let count =
-        |text: &str| text.chars().take(longest).take_while(|&letter| is_digit(letter)).count();
+fn without_color(
+    text: &str,
+    length: RangeInclusive<usize>,
+    is_digit: impl Fn(char) -> bool,
+) -> &str {
+    let count = |text: &str| {
+        let count = text.chars().take(*length.end()).take_while(|&letter| is_digit(letter)).count();
+        if length.contains(&count) { count } else { 0 }
+    };
     let front = count(text);
     let rest = &text[front..];
     match rest.strip_prefix(',') {
@@ -323,6 +330,7 @@ mod tests {
             ("\u{3}04red\u{3} \u{3}4,12blue\u{3}, end", "red blue, end"),
             ("\u{3}123", "3"),
             ("\u{4}ff0000,00ff00hex\u{4}", "hex"),
+            ("\u{4}7f0000bad\u{4}bad", "badbad"),
             ("\u{3},5 is a text", ",5 is a text"),
             ("one\ttwo\nthree", "one two three"),
             ("a < b & c > d", "a < b & c > d"),

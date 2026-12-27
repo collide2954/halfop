@@ -10,8 +10,9 @@ use gtk::glib::BoxedAnyObject;
 use gtk::{gio, glib};
 use halfop_link::{Delivery, Kind, Member};
 
+use crate::color::{self, Theme};
 use crate::rows::{self, Row};
-use crate::{person, text};
+use crate::{address, person, text};
 
 /// A list whose rows are values. Only the changed rows are drawn again.
 #[derive(Clone, Debug)]
@@ -171,6 +172,7 @@ pub fn messages(
         content.set_hexpand(true);
         content.set_wrap(true);
         content.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        address::guard(&content);
         let weak = item.downgrade();
         content.connect_copy_clipboard(move |label| {
             let object = weak.upgrade().and_then(|item| item.item());
@@ -216,8 +218,7 @@ pub fn messages(
     });
     let layout = layout.clone();
     let settle: Rc<dyn Fn(Settle, Vec<i64>)> = Rc::new(settle);
-    factory.connect_bind(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+    let show = Rc::new(move |item: &gtk::ListItem| {
         let (Some(object), Some(row)) =
             (item.item().and_downcast::<BoxedAnyObject>(), item.child().and_downcast::<gtk::Box>())
         else {
@@ -227,6 +228,20 @@ pub fn messages(
         bind(item, &row, &value, &layout);
         if let Row::Unsent { text, lines } = &*value {
             add_buttons(&row, text, lines, &settle);
+        }
+    });
+    let bound = Rc::clone(&show);
+    factory.connect_bind(move |_, item| {
+        if let Some(item) = item.downcast_ref() {
+            bound(item);
+        }
+    });
+    // The colors in a text depend on the background.
+    let shown = Rc::downgrade(&items);
+    color::connect_changed(move || {
+        let Some(items) = shown.upgrade() else { return };
+        for item in items.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+            show(&item);
         }
     });
     List { items, ..List::new(&factory, "messages", &gettext("Messages")) }
@@ -328,7 +343,7 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
             if !shown_nick.is_empty() {
                 line.add_css_class("start");
             }
-            let markup = text::markup(&message.text);
+            let markup = text::markup(&message.text, Theme::current());
             match message.kind {
                 Kind::Action => content.set_markup(&format!("<i>{markup}</i>")),
                 _ => content.set_markup(&markup),
@@ -364,7 +379,7 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
                 line.add_css_class("start");
             }
             content.add_css_class(if *is_problem { "error" } else { "quiet" });
-            content.set_markup(&text::markup(note));
+            content.set_markup(&text::markup(note, Theme::current()));
             content.text().to_string()
         }
         Row::Unsent { text, .. } => {

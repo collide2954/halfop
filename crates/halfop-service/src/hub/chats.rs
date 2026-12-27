@@ -10,7 +10,7 @@ use rusqlite::ErrorCode;
 use super::{ANSWER_TIME, CLOCK_ERROR, Hub, MEMBERS_PAUSE, NetworkState, WindowId, Wish};
 use crate::command;
 use crate::mention::mentions;
-use crate::notifications::{Click, MUTE_TIME, Subject, notifies};
+use crate::notifications::{Click, MUTE_TIME, Subject, notifies, plain};
 use crate::store::{ChatId, NewLine, Repair, Store, StoredChat, is_damage};
 
 /// A time that is this far ahead is wrong, in milliseconds.
@@ -343,6 +343,9 @@ impl Hub {
         kind: Kind,
         now: Moment,
     ) {
+        if matches!(kind, Kind::Message | Kind::Action) && is_blank(&line.text) {
+            return;
+        }
         let error = if self.late.is_empty() {
             match self.add_line(index, chat, &line, &kind, now) {
                 Ok(()) => return,
@@ -642,6 +645,15 @@ pub fn memory_report(reason: &str) -> Notice {
 /// The number of unread messages for the user, which the window shows beside the chat.
 const fn for_user(chat: &Chat) -> u32 {
     if chat.is_channel { chat.mentions } else { chat.unread }
+}
+
+/// Whether nobody would see anything of this text.
+fn is_blank(text: &str) -> bool {
+    let is_invisible = |letter: char| {
+        letter.is_whitespace()
+            || matches!(letter, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{2800}' | '\u{3164}' | '\u{feff}')
+    };
+    plain(text).chars().all(is_invisible)
 }
 
 fn members(network: &NetworkState, chat: &str) -> Vec<Member> {

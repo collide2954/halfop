@@ -1,13 +1,42 @@
 //! Turns the text of a message into markup for a label.
 
+use std::ops::RangeInclusive;
+
 use gtk::glib;
+
+use crate::color::{self, Color, Theme};
 
 /// The codes for styles with their tags. Each code turns its style on or off.
 const STYLES: [(char, &str); 5] =
     [('\u{2}', "b"), ('\u{1d}', "i"), ('\u{1f}', "u"), ('\u{1e}', "s"), ('\u{11}', "tt")];
 
-/// Whether each of the styles is on.
-type Style = [bool; STYLES.len()];
+/// The number of signs above and below one letter. More of them would reach into other lines.
+const MOST_MARKS: usize = 2;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Style {
+    /// Whether each of the styles is on.
+    is_on: [bool; STYLES.len()],
+    text: Option<Color>,
+    background: Option<Color>,
+    /// The two colors change their places.
+    is_reversed: bool,
+}
+
+impl Style {
+    /// The colors of a text, if the sender chose any.
+    fn colors(self, theme: Theme) -> (Option<Color>, Option<Color>) {
+        let (text, background) = if self.is_reversed {
+            let text = self.text.unwrap_or_else(|| theme.text());
+            (Some(self.background.unwrap_or_else(|| theme.background())), Some(text))
+        } else {
+            (self.text, self.background)
+        };
+        // A background needs a text that is made for it.
+        let text = text.or_else(|| background.map(|_| theme.text()));
+        (text.map(|text| theme.readable(text, background)), background)
+    }
+}
 
 /// A part of a message in one style.
 struct Piece {
@@ -18,12 +47,20 @@ struct Piece {
     link: Option<String>,
 }
 
-/// Reads the codes of IRC for styles and finds the links.
-pub fn markup(text: &str) -> String {
+/// Reads the codes of IRC for styles and colors, and finds the links.
+pub fn markup(text: &str, theme: Theme) -> String {
     let mut result = String::with_capacity(text.len() + 16);
     for piece in pieces(text) {
-        let tags = STYLES.iter().zip(piece.style).filter(|(_, is_on)| *is_on);
+        let tags = STYLES.iter().zip(piece.style.is_on).filter(|(_, is_on)| *is_on);
         let tags = tags.map(|((_, tag), _)| tag);
+        // A link has the color of a link, so everyone can see what it is.
+        let (front, back) =
+            if piece.link.is_some() { (None, None) } else { piece.style.colors(theme) };
+        for (name, color) in [("foreground", front), ("background", back)] {
+            if let Some(color) = color {
+                result.extend(["<span ", name, "=\"", &color::to_hex(color), "\">"]);
+            }
+        }
         for tag in tags.clone() {
             result.extend(["<", tag, ">"]);
         }
@@ -39,6 +76,9 @@ pub fn markup(text: &str) -> String {
         }
         for tag in tags.rev() {
             result.extend(["</", tag, ">"]);
+        }
+        for _ in [front, back].iter().flatten() {
+            result.push_str("</span>");
         }
     }
     result
@@ -64,25 +104,36 @@ pub fn copy(text: &str, start: usize, end: usize) -> String {
 }
 
 /// Splits a message where its style changes, and around its links.
-///
-/// The codes for colors are left out until the window can keep them readable.
 fn pieces(text: &str) -> Vec<Piece> {
     let mut result = Vec::new();
     let mut style = Style::default();
     let mut run = String::new();
+    let mut marks = 0;
     let mut rest = text;
     while let Some(letter) = rest.chars().next() {
         rest = &rest[letter.len_utf8()..];
         let mut next = style;
         match letter {
             '\u{f}' => next = Style::default(),
-            '\u{3}' => rest = skip_color(rest, 2, |digit| digit.is_ascii_digit()),
-            '\u{4}' => rest = skip_color(rest, 6, |digit| digit.is_ascii_hexdigit()),
+            '\u{3}' => {
+                let is_digit = |digit: char| digit.is_ascii_digit();
+                rest = read_colors(rest, 1..=2, is_digit, color::from_code, &mut next);
+            }
+            '\u{4}' => {
+                let is_digit = |digit: char| digit.is_ascii_hexdigit();
+                rest = read_colors(rest, 6..=6, is_digit, color::from_hex, &mut next);
+            }
+            '\u{16}' => next.is_reversed = !style.is_reversed,
             '\t' => run.push(' '),
             _ => match STYLES.iter().position(|&(code, _)| code == letter) {
-                Some(place) => next[place] = !style[place],
+                Some(place) => next.is_on[place] = !style.is_on[place],
                 None if letter.is_control() => {}
-                None => run.push(letter),
+                None => {
+                    marks = if is_mark(letter) { marks + 1 } else { 0 };
+                    if marks <= MOST_MARKS {
+                        run.push(letter);
+                    }
+                }
             },
         }
         if next != style {
@@ -95,16 +146,40 @@ fn pieces(text: &str) -> Vec<Piece> {
     result
 }
 
-/// Skips the numbers of a color, and those of a background after a comma.
-fn skip_color(text: &str, longest: usize, is_digit: impl Fn(char) -> bool) -> &str {
-    let count =
-        |text: &str| text.chars().take(longest).take_while(|&letter| is_digit(letter)).count();
-    let front = count(text);
-    let rest = &text[front..];
-    match rest.strip_prefix(',') {
-        Some(back) if front > 0 && count(back) > 0 => &back[count(back)..],
+/// Reads the number of a color, and that of a background after a comma. Without a number, both colors end.
+fn read_colors<'a>(
+    text: &'a str,
+    length: RangeInclusive<usize>,
+    is_digit: impl Fn(char) -> bool,
+    read: impl Fn(&str) -> Option<Color>,
+    style: &mut Style,
+) -> &'a str {
+    let split = |text: &'a str| {
+        let count = text.chars().take(*length.end()).take_while(|&letter| is_digit(letter)).count();
+        text.split_at(if length.contains(&count) { count } else { 0 })
+    };
+    let (front, rest) = split(text);
+    if front.is_empty() {
+        (style.text, style.background) = (None, None);
+        return rest;
+    }
+    style.text = read(front);
+    match rest.strip_prefix(',').map(split) {
+        Some((back, rest)) if !back.is_empty() => {
+            style.background = read(back);
+            rest
+        }
         _ => rest,
     }
+}
+
+/// Whether a letter stands above or below the one before it.
+pub fn is_mark(letter: char) -> bool {
+    matches!(letter,
+        '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}' | '\u{610}'..='\u{61a}'
+        | '\u{64b}'..='\u{65f}' | '\u{e31}' | '\u{e34}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}'
+        | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}'
+        | '\u{fe20}'..='\u{fe2f}')
 }
 
 fn add_pieces(result: &mut Vec<Piece>, text: &str, style: Style) {
@@ -115,10 +190,13 @@ fn add_pieces(result: &mut Vec<Piece>, text: &str, style: Style) {
     };
     let mut rest = text;
     while let Some(start) = find_link(rest) {
-        let link = &rest[start..start + link_length(&rest[start..])];
+        let length = link_length(&rest[start..]);
+        // Not each program knows a scheme in capital letters.
+        let (scheme, address) = rest[start..start + length].split_once(':').unwrap_or_default();
+        let link = format!("{}:{address}", scheme.to_ascii_lowercase());
         add(&rest[..start], None);
-        add(&short(link), Some(link));
-        rest = &rest[start + link.len()..];
+        add(&short(&link), Some(&link));
+        rest = &rest[start + length..];
     }
     add(rest, None);
 }
@@ -147,13 +225,14 @@ fn short(link: &str) -> String {
 
 /// The start of the next link, which has something after its scheme.
 fn find_link(text: &str) -> Option<usize> {
-    let starts = ["https://", "http://"].into_iter().flat_map(|scheme| {
-        text.match_indices(scheme).filter_map(|(start, scheme)| {
-            let host = text[start + scheme.len()..].chars().next()?;
-            host.is_alphanumeric().then_some(start)
-        })
-    });
-    starts.min()
+    text.match_indices("://").find_map(|(end, mark)| {
+        let is_link = |scheme: &str| {
+            let start = end.checked_sub(scheme.len())?;
+            text.get(start..end)?.eq_ignore_ascii_case(scheme).then_some(start)
+        };
+        let start = ["https", "http"].into_iter().find_map(is_link)?;
+        text[end + mark.len()..].starts_with(char::is_alphanumeric).then_some(start)
+    })
 }
 
 /// The length of a link without the end of the sentence around it.
@@ -182,6 +261,58 @@ fn link_length(text: &str) -> usize {
 mod tests {
     use super::*;
 
+    const THEME: Theme = Theme { is_dark: false, has_high_contrast: false };
+
+    fn markup(text: &str) -> String {
+        super::markup(text, THEME)
+    }
+
+    /// The parts of a text with their colors, such as "text #ff0000 on #00007f".
+    fn colors(text: &str) -> Vec<String> {
+        let show = |color: Option<Color>| color.map_or("-".to_owned(), color::to_hex);
+        let pieces = pieces(text).into_iter().map(|piece| {
+            let (front, back) = piece.style.colors(THEME);
+            format!("{} {} on {}", piece.text, show(front), show(back))
+        });
+        pieces.collect()
+    }
+
+    #[test]
+    fn a_text_has_the_colors_of_its_sender() {
+        assert_eq!(colors("\u{3}5a\u{3} b"), ["a #7f0000 on -", " b - on -"]);
+        assert_eq!(
+            colors("\u{3}0,2a\u{3}8b\u{f}c"),
+            ["a #ffffff on #00007f", "b #ffff00 on #00007f", "c - on -"]
+        );
+        assert_eq!(colors("\u{3}5,99a\u{3}99b"), ["a #7f0000 on -", "b - on -"]);
+        assert_eq!(colors("\u{4}7f0000,ffffffa\u{4}b"), ["a #7f0000 on #ffffff", "b - on -"]);
+        assert_eq!(colors("\u{3}8a"), ["a #666600 on -"], "yellow gets darker on white");
+    }
+
+    #[test]
+    fn reversed_colors_change_their_places() {
+        assert_eq!(colors("\u{16}a\u{16}b"), ["a #ffffff on #333338", "b - on -"]);
+        assert_eq!(colors("\u{3}0,2\u{16}a"), ["a #00007f on #ffffff"]);
+        let markup = markup("\u{16}a\u{16}");
+        assert_eq!(
+            markup,
+            "<span foreground=\"#ffffff\"><span background=\"#333338\">a</span></span>"
+        );
+    }
+
+    #[test]
+    fn a_link_keeps_the_color_of_links() {
+        let markup = markup("\u{3}4,2https://a.test\u{3}");
+        assert_eq!(markup, "<a href=\"https://a.test\" title=\"https://a.test\">a.test</a>");
+    }
+
+    #[test]
+    fn stacked_accents_stay_in_their_line() {
+        let tower = format!("a{}b\u{301}\u{323}", "\u{301}".repeat(40));
+        assert_eq!(markup(&tower), "a\u{301}\u{301}b\u{301}\u{323}");
+        assert_eq!(markup("ที่นี่"), "ที่นี่");
+    }
+
     #[test]
     fn a_text_cannot_bring_its_own_markup() {
         assert_eq!(markup("<b>a & b</b>"), "&lt;b&gt;a &amp; b&lt;/b&gt;");
@@ -201,12 +332,17 @@ mod tests {
 
     #[test]
     fn colors_leave_no_numbers_behind() {
-        assert_eq!(markup("\u{3}4red\u{3} 5"), "red 5");
-        assert_eq!(markup("\u{3}04,12text"), "text");
-        assert_eq!(markup("\u{3}4, 5"), ", 5");
-        assert_eq!(markup("\u{3}123"), "3");
-        assert_eq!(markup("\u{4}ff0000red"), "red");
-        assert_eq!(markup("\u{3},5"), ",5");
+        for (text, wanted) in [
+            ("\u{3}4red\u{3} 5", "red 5"),
+            ("\u{3}04,12text", "text"),
+            ("\u{3}4, 5", ", 5"),
+            ("\u{3}123", "3"),
+            ("\u{4}ff0000red", "red"),
+            ("\u{4}7f0000bad\u{4}bad", "badbad"),
+            ("\u{3},5", ",5"),
+        ] {
+            assert_eq!(copy(text, 0, 100), wanted);
+        }
     }
 
     #[test]
@@ -222,6 +358,8 @@ mod tests {
             ("https://a.test/b_(c)", "https://a.test/b_(c)"),
             ("<https://a.test>", "https://a.test"),
             ("http://a.test?!", "http://a.test"),
+            ("HTTPS://A.test/B", "https://A.test/B"),
+            ("xhttps://a.test", "https://a.test"),
         ] {
             assert_eq!(link(text).as_deref(), Some(wanted), "{text}");
         }

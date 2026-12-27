@@ -10,6 +10,7 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use halfop_link::{Notice, Request, State};
 
+use crate::color;
 use crate::conversation::{Conversation, Handlers};
 use crate::drafts;
 use crate::header::Header;
@@ -229,6 +230,13 @@ impl Window {
 
     fn connect(self: &Rc<Self>) {
         self.follow_clock();
+        let weak = Rc::downgrade(self);
+        // The topic can have colors, which depend on the background.
+        color::connect_changed(move || {
+            if let Some(window) = weak.upgrade() {
+                window.show_header();
+            }
+        });
         // The form shows more fields for some choices, and the window grows with it.
         let weak = Rc::downgrade(self);
         self.setup.connect_resized(move || {

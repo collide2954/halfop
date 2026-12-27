@@ -189,6 +189,32 @@ fn unsent() -> Vec<Line> {
     lines
 }
 
+/// Messages with colors and styles, and others that try to look like something else.
+fn styled() -> Vec<Line> {
+    let colors: Vec<_> = (0..16).map(|code| format!("\u{3}{code:02}{code:02}\u{3}")).collect();
+    let texts = [
+        ("infobot", format!("text in color: {}", colors.join(" "))),
+        ("infobot", "on a color: \u{3}00,04 failed \u{3} \u{3}01,09 passed \u{3} \u{3}08,02 waits \u{3} \u{3}04,04 same \u{3}".to_owned()),
+        ("infobot", "\u{16} reversed \u{16} and \u{3}04,08\u{16} both \u{f} and \u{4}ff8800orange\u{4}".to_owned()),
+        ("beth", "\u{2}bold\u{2} \u{1d}italic\u{1d} \u{1f}underline\u{1f} \u{1e}strike\u{1e} \u{11}monospace\u{11}".to_owned()),
+        ("kevin", format!("H{0}e{0}l{0}p stays in its line", "\u{30d}\u{321}\u{340}\u{316}".repeat(9))),
+        ("kevin", "HTTPS://Example.org/Path and https://example.org are links".to_owned()),
+        ("kevin", "https://ex\u{430}mple.org/login".to_owned()),
+    ];
+    let mut lines = lines();
+    lines.extend((18..).zip(texts).map(|(id, (nick, text))| Line {
+        id,
+        time: START + 10 * MINUTE,
+        nick: nick.to_owned(),
+        kind: Kind::Message,
+        text,
+        is_own: false,
+        is_mention: false,
+        delivery: Delivery::Sent,
+    }));
+    lines
+}
+
 fn members() -> Vec<Member> {
     let people = [
         ("@", "adam", false),
@@ -414,6 +440,20 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
             lines: unsent(),
             looks: NARROW,
             steps: &[OPEN_CHAT[0], &TO_END],
+            ..full.clone()
+        },
+        Scene {
+            name: "colors",
+            lines: styled(),
+            looks: LOOKS.first_chunk::<4>().unwrap(),
+            steps: &[&TO_END, &AWAY],
+            ..full.clone()
+        },
+        Scene {
+            name: "disguised-link",
+            lines: styled(),
+            looks: BOTH,
+            steps: &[&TO_END, &["mousemove", "470", "607", "click", "1"], &AWAY],
             ..full.clone()
         },
         Scene { name: "question", steps: &LONG_TEXT, looks: BOTH, ..full.clone() },

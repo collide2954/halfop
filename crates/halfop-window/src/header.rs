@@ -3,7 +3,8 @@
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 
-use crate::text;
+use crate::color::Theme;
+use crate::{address, text};
 
 #[derive(Clone, Debug)]
 pub struct Header {
@@ -33,6 +34,7 @@ impl Header {
             .max_width_chars(60)
             .css_classes(["full-topic"])
             .build();
+        address::guard(&full_topic);
         let topic = gtk::MenuButton::builder()
             .child(&topic_line)
             .css_classes(["flat", "topic"])
@@ -68,7 +70,7 @@ impl Header {
 
     pub fn show(&self, name: &str, topic: &str) {
         self.name.set_text(name);
-        self.full_topic.set_markup(&text::markup(topic));
+        self.full_topic.set_markup(&text::markup(topic, Theme::current()));
         self.topic_line.set_text(&self.full_topic.text());
         self.topic.set_visible(!topic.is_empty());
     }
