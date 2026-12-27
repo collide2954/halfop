@@ -10,6 +10,7 @@ use super::*;
 use crate::rows::Row;
 use crate::screen::{self, frames};
 
+mod arrival;
 mod browsing;
 mod deletion;
 mod list;

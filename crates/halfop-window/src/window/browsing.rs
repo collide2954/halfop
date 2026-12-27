@@ -122,6 +122,9 @@ impl Window {
                 self.show_list(&network, time, is_loading, problem.as_deref());
             }
             Notice::ShowChannels { network, search } => self.browse(&network, &search),
+            Notice::Joined { network, count, refusals } => {
+                self.show_arrival(&network, count, &refusals);
+            }
             Notice::AskPassword { network, channel, is_wrong } => {
                 self.ask_for_password(Place { network, chat: channel }, is_wrong);
             }

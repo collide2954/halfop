@@ -294,6 +294,22 @@ impl Client {
         }
     }
 
+    /// Joins many channels as fast as the server allows, after everything else that waits.
+    pub fn join_all(&mut self, channels: Vec<String>, now: Moment) {
+        for channel in &channels {
+            if !self.wants(channel) {
+                self.wanted.push(channel.clone());
+                self.new.push(channel.clone());
+            }
+            self.has_left(channel);
+            let support = &self.support;
+            self.refused.retain(|other| !support.is_same(other, channel));
+        }
+        if self.is_online() {
+            self.join_later(channels, now);
+        }
+    }
+
     /// Sets the password for a channel, or removes it.
     pub fn set_key(&mut self, channel: &str, key: Option<Key>) {
         let support = &self.support;

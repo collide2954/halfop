@@ -66,6 +66,22 @@ impl Hub {
                 let place = if is_service(to) { chat } else { to };
                 self.speak(window, index, place, to, text, Form::Notice, now)
             }
+            Command::Join { channel, password } if channel.contains(',') => {
+                let channels = channel.split(',').filter(|channel| !channel.is_empty());
+                let channels: Vec<_> = channels.map(str::to_owned).collect();
+                // The first password belongs to the first channel, and so on.
+                for (channel, password) in
+                    channels.iter().zip(password.iter().flat_map(|all| all.split(',')))
+                {
+                    if !password.is_empty()
+                        && self.networks[index].client.channel(channel).is_none()
+                    {
+                        self.use_key(index, channel, Password(password.to_owned()));
+                    }
+                }
+                self.join_all(window, index, channels, now);
+                Ok(())
+            }
             Command::Join { channel, password } => {
                 let password = password.map(|password| Password(password.to_owned()));
                 self.join(window, index, channel, password, now)

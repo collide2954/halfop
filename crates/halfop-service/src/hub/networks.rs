@@ -54,6 +54,7 @@ impl Hub {
             question: None,
             presence: Presence::default(),
             listing: None,
+            arrival: None,
             typed_keys: Vec::new(),
             people,
             writers: Vec::new(),

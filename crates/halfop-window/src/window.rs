@@ -20,7 +20,7 @@ use crate::drafts;
 use crate::form::{self, Form};
 use crate::header::Header;
 use crate::irc_address::Address;
-use crate::jump::{self, Jump};
+use crate::jump::{self, Found, Jump};
 use crate::link::{self, Event, Link};
 use crate::lists::{self, Settle};
 use crate::login;
@@ -1164,20 +1164,29 @@ impl Window {
             let model = window.model.borrow();
             let places = jump::find(&model, text, &window.last.borrow());
             let new = jump::to_join(&model, text, places.is_empty());
-            let row = |place| Some((jump::row(&model, &place)?, place));
-            let known = places.into_iter().filter_map(row);
-            let new = new.into_iter().map(|place| (jump::row_to_join(&place), place));
-            known.chain(new).map(|(row, place)| (place, row)).collect()
+            let known = places.into_iter().filter_map(|place| {
+                let row = jump::row(&model, &place)?;
+                Some((Found::Open(place), row))
+            });
+            let new = new.into_iter().map(|way| {
+                let row = jump::row_to_join(&way);
+                (Found::Join(way), row)
+            });
+            known.chain(new).collect()
         };
         let peek = Rc::downgrade(self);
-        let open = move |place| {
-            if let Some(window) = other.upgrade() {
-                window.open_or_join(place);
+        let run = move |choice| {
+            let Some(window) = other.upgrade() else { return };
+            match choice {
+                Found::Open(place) => window.open_or_join(place),
+                Found::Join(way) => window.join(way),
             }
         };
-        let jump = Jump::new(search, open, move |place| {
-            if let Some(window) = peek.upgrade() {
-                window.peek(place);
+        let jump = Jump::new(search, run, move |choice| {
+            let Some(window) = peek.upgrade() else { return };
+            match choice {
+                Found::Open(place) => window.peek(place),
+                Found::Join(way) => window.join(way),
             }
         });
         jump.dialog.present(Some(&self.frame));
@@ -1676,6 +1685,7 @@ fn add_breakpoints(
 }
 
 mod actions;
+mod arrival;
 mod browsing;
 mod closing;
 mod deeds;

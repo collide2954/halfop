@@ -47,6 +47,10 @@ Each network has a row such as "4 detached" that shows its hidden channels. `Ctr
 
 A channel stays in the list when someone removes you from it, or when it does not let you in. A line above the messages then says why, and its button tries again.
 
+## Join several channels at once
+
+Paste a list such as `#gtk #rust, #python` into the field that `Ctrl+K` opens. Each name needs its sign, and spaces, commas or lines can separate them. Halfop joins the channels as fast as the network allows and shows at the end which of them refused you, each with its reason. The command `/join #gtk,#rust` does the same.
+
 ## Join a channel with a password
 
 Halfop asks for the password when a channel wants one, and keeps it in your keyring once the channel has taken it. The next time, it joins without a question. The command `/join #channel password` does the same. The settings file never contains the password.

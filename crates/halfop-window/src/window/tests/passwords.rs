@@ -6,7 +6,7 @@ use super::*;
 
 impl Stage {
     fn password_entry(&self) -> Option<adw::PasswordEntryRow> {
-        find::<adw::PasswordEntryRow>(self.window.frame.upcast_ref())
+        find(self.window.frame.visible_dialog()?.upcast_ref())
     }
 
     fn joins(&self) -> Vec<Request> {
@@ -26,14 +26,14 @@ fn enter_joins_with_the_typed_password() {
     stage.wait("the focus", |window| {
         GtkWindowExt::focus(&window.frame).is_some_and(|focus| focus.is_ancestor(&entry))
     });
-    let press = || entry.delegate().and_downcast::<gtk::Text>().unwrap().emit_activate();
+    let question = stage.window.frame.visible_dialog().and_downcast::<adw::AlertDialog>().unwrap();
     entry.set_text("two words");
-    press();
-    assert_eq!(stage.joins(), [], "a server would cut it");
+    assert!(!question.is_response_enabled("join"), "a server would cut it");
     entry.set_text("right");
-    press();
+    entry.delegate().and_downcast::<gtk::Text>().unwrap().emit_activate();
+    // The button looks pressed for a moment before it answers.
+    stage.wait("the end of the question", |window| window.frame.visible_dialog().is_none());
     let (network, channel) = ("Test".to_owned(), "#secret".to_owned());
     let password = Some(Password("right".to_owned()));
     assert_eq!(stage.joins(), [Request::Join { network, channel, password }]);
-    stage.wait("the end of the question", |window| window.frame.visible_dialog().is_none());
 }

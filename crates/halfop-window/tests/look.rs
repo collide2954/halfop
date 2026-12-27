@@ -25,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::systemd::Systemd;
 use halfop_link::{
     Cause, Chat, Delivery, Hit, Keyword, Kind, Line, ListedChannel, Member, Mistake, Mute, Network,
-    NetworkSettings, Notice, Outside, Password, Preferences, Request, Section, State, VERSION,
-    decode, encode,
+    NetworkSettings, Notice, Outside, Password, Preferences, Refusal, Request, Section, State,
+    VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -637,6 +637,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(link_scenes(&full));
     scenes.extend(channel_scenes(&full));
     scenes.extend(outside_scenes(&full));
+    scenes.extend(arrival_scenes(&full));
     scenes.push(full);
     scenes
 }
@@ -1888,6 +1889,39 @@ fn channel_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// A list of channels in the field that goes to a chat, and what the window says at its end.
+fn arrival_scenes(full: &Scene) -> Vec<Scene> {
+    const JUMP: &[&str] = &["key", "ctrl+k"];
+    const LIST: &[&str] = &["type", "#python #qt #secret #fedora-ops"];
+    let channels = ["#python", "#qt", "#secret", "#fedora-ops"].map(str::to_owned).to_vec();
+    let arrival = Scene {
+        name: "arrival",
+        looks: BOTH,
+        steps: const { &[JUMP, LIST, &["key", "Return"], &AWAY] },
+        asks: vec![Request::JoinAll { network: "Libera.Chat".to_owned(), channels }],
+        rest: FOCUS_TIME,
+        ..full.clone()
+    };
+    vec![
+        Scene { name: "jump-list", looks: ONE, steps: const { &[JUMP, LIST] }, ..full.clone() },
+        Scene { name: "arrival-narrow", looks: NARROW, ..arrival.clone() },
+        arrival,
+    ]
+}
+
+/// Two channels of a list refuse the user.
+fn arrive(network: String) -> Notice {
+    let refusals = [
+        ("#secret", "It needs a password"),
+        ("#fedora-ops", "Cannot join channel (+i) - you must be invited"),
+    ];
+    let refusals = refusals.map(|(channel, reason)| Refusal {
+        channel: channel.to_owned(),
+        reason: reason.to_owned(),
+    });
+    Notice::Joined { network, count: 2, refusals: refusals.to_vec() }
+}
+
 /// What a channel shows while the user is not in it.
 fn outside_scenes(full: &Scene) -> Vec<Scene> {
     const ENTER: &[&str] = &["mousemove", "935", "71", "click", "1"];
@@ -2087,6 +2121,7 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 vec![Notice::ShowChannels { network, search: String::new() }]
             }
             Request::Channels { network, .. } => list(&network, scene.listing),
+            Request::JoinAll { network, .. } => vec![arrive(network)],
             Request::Say { network, chat, text, .. } => {
                 let line = scene.own_line(&chat, text);
                 vec![Notice::Line { network, chat, line }]

@@ -423,7 +423,8 @@ impl Model {
             Notice::Channels { .. }
             | Notice::ListState { .. }
             | Notice::ShowChannels { .. }
-            | Notice::AskPassword { .. } => Some(Change::Channels(notice)),
+            | Notice::AskPassword { .. }
+            | Notice::Joined { .. } => Some(Change::Channels(notice)),
             Notice::History { .. }
             | Notice::Around { .. }
             | Notice::Newer { .. }

@@ -82,6 +82,7 @@ impl Hub {
     /// Asks in the windows that wait for the channel. Otherwise, the chat has a button for it.
     fn ask_for_key(&mut self, index: usize, channel: &str, is_wrong: bool, now: Moment) {
         self.fail_channel(index, channel, "The channel needs a password");
+        self.has_answer(index, channel, Some("It needs a password"));
         self.keep_chat(index, channel);
         self.change_chat(index, channel, |chat| chat.outside = Some(Outside::Password));
         let network = self.networks[index].settings.name.clone();

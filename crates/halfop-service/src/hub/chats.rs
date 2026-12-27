@@ -219,6 +219,8 @@ impl Hub {
             return Err(format!("{name} is not open"));
         }
         network.client.leave(name, now);
+        self.leave_arrival(index, name);
+        let network = &mut self.networks[index];
         if let Some(place) = place {
             let chat = network.chats.remove(place);
             let (network, chat_name) = (network.settings.name.clone(), chat.chat.name);
@@ -258,6 +260,7 @@ impl Hub {
             Err(error) => self.store_failed(&error),
         }
         self.keep_key(index, channel);
+        self.has_answer(index, channel, None);
         self.save_channels(index);
         self.send_waiting(index, now);
     }
@@ -275,6 +278,7 @@ impl Hub {
     }
 
     pub(super) fn forwarded(&mut self, index: usize, from: &str, to: &str) {
+        self.leads_to(index, from, to);
         let network = self.networks[index].settings.name.clone();
         for window in self.take_wishes(index, from) {
             let text = format!("{from} leads to {to} on this network");
@@ -306,6 +310,11 @@ impl Hub {
         if refuses_join(code) && self.networks[index].client.channel(chat).is_none() {
             let outside = Some(Outside::Refused { reason: text.clone() });
             self.change_chat(index, chat, |chat| chat.outside = outside);
+        }
+        if self.has_answer(index, chat, Some(&text)) {
+            // The window hears about all of them at the end.
+            self.save_channels(index);
+            return;
         }
         if let Some(place) = self.place_of_refusal(index, chat) {
             self.problem(None, Some(&name), Some(&place), format!("{chat}: {text}"));

@@ -20,6 +20,7 @@ use crate::settings::SettingsFile;
 use crate::store::{EncryptionRule, Store, is_damage};
 
 mod absence;
+mod arrival;
 mod chats;
 mod commands;
 mod encryption;
@@ -36,6 +37,7 @@ mod windows;
 
 pub use chats::{memory_report, repair_report};
 
+use arrival::Arrival;
 use chats::{ChatState, Late};
 use commands::Question;
 use encryption::Way;
@@ -187,6 +189,8 @@ struct NetworkState {
     question: Option<Question>,
     presence: Presence,
     listing: Option<Listing>,
+    /// The list of channels that the user joins now.
+    arrival: Option<Arrival>,
     /// The passwords of channels that the user typed, until the server takes them.
     typed_keys: Vec<(String, Password)>,
     people: People,
@@ -438,6 +442,7 @@ impl Hub {
             | Request::JoinAnyway { ref network }
             | Request::Disconnect { ref network, .. }
             | Request::Join { ref network, .. }
+            | Request::JoinAll { ref network, .. }
             | Request::Close { ref network, .. }
             | Request::Channels { ref network, .. }
             | Request::Person { ref network, .. }
@@ -479,6 +484,10 @@ impl Hub {
             }
             Request::Join { channel, password, .. } => {
                 self.join(window, index, &channel, password, now)
+            }
+            Request::JoinAll { channels, .. } => {
+                self.join_all(window, index, channels, now);
+                Ok(())
             }
             Request::Close { chat, .. } => self.close_chat(index, &chat, now),
             Request::Say { chat, text, is_plain, .. } => {

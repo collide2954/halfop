@@ -97,6 +97,11 @@ pub enum Request {
         /// The one that the user typed for this channel. Halfop knows an earlier one by itself.
         password: Option<Password>,
     },
+    /// Joins a list of channels, for which [`Notice::Joined`] follows.
+    JoinAll {
+        network: String,
+        channels: Vec<String>,
+    },
     /// Leaves a channel or closes a conversation. The history stays.
     Close {
         network: String,
@@ -381,6 +386,13 @@ pub enum Notice {
         /// The channels before this part belong to another list.
         is_first: bool,
         channels: Vec<ListedChannel>,
+    },
+    /// The end of [`Request::JoinAll`].
+    Joined {
+        network: String,
+        /// The number of channels that let the user in.
+        count: u32,
+        refusals: Vec<Refusal>,
     },
     /// The window asks its user for the password of a channel, and then sends [`Request::Join`] with it.
     AskPassword {
@@ -804,6 +816,14 @@ pub struct Mute {
     pub until: Option<i64>,
     /// The mentions are quiet too.
     pub has_mentions: bool,
+}
+
+/// A channel of a list that did not let the user in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Refusal {
+    pub channel: String,
+    pub reason: String,
 }
 
 /// Why the user is not in a channel.

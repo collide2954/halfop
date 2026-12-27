@@ -104,10 +104,8 @@ impl Problem {
     pub fn of_channel(chat: &Chat) -> Option<Self> {
         let (text, action) = match chat.outside.as_ref()? {
             Outside::Left => (gettext("You are not in this channel"), Action::Join),
-            Outside::Refused { reason } => {
-                let text = gettext("The channel does not let you in: {reason}");
-                (text.replace("{reason}", reason), Action::Join)
-            }
+            // The server explains it, for example with "Cannot join channel (+i) - you must be invited".
+            Outside::Refused { reason } => (reason.clone(), Action::Join),
             Outside::Password => (gettext("This channel has a password"), Action::EnterPassword),
         };
         Some(Self::new(text, Some(action)))
@@ -256,11 +254,7 @@ mod tests {
         let reason = "Cannot join channel (+i)".to_owned();
         for (outside, text, action) in [
             (Outside::Left, "You are not in this channel", Action::Join),
-            (
-                Outside::Refused { reason },
-                "The channel does not let you in: Cannot join channel (+i)",
-                Action::Join,
-            ),
+            (Outside::Refused { reason }, "Cannot join channel (+i)", Action::Join),
             (Outside::Password, "This channel has a password", Action::EnterPassword),
         ] {
             assert_eq!(problem(Some(outside)), Some(Problem::new(text.to_owned(), Some(action))));
