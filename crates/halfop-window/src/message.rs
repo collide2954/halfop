@@ -17,12 +17,15 @@ pub enum Deed {
     Unsee,
     /// Removes the message from the own history.
     Delete,
+    /// Opens the card of the person.
+    Person,
     /// Opens the private chat with the person.
     Talk,
 }
 
 impl Deed {
-    pub const ALL: [Self; 5] = [Self::Copy, Self::CopyLink, Self::Unsee, Self::Delete, Self::Talk];
+    pub const ALL: [Self; 6] =
+        [Self::Copy, Self::CopyLink, Self::Unsee, Self::Delete, Self::Person, Self::Talk];
 
     /// The name of its action.
     pub const fn name(self) -> &'static str {
@@ -31,6 +34,7 @@ impl Deed {
             Self::CopyLink => "copy-link",
             Self::Unsee => "unsee",
             Self::Delete => "delete",
+            Self::Person => "person",
             Self::Talk => "talk",
         }
     }
@@ -41,6 +45,8 @@ impl Deed {
             Self::CopyLink => gettext("Copy _Link"),
             Self::Unsee => gettext("Mark as _Unread from Here"),
             Self::Delete => gettext("_Delete…"),
+            // Translators: Opens the card of the person who wrote a message.
+            Self::Person => gettext("_About This Person"),
             Self::Talk => gettext("_Private Chat"),
         }
     }
@@ -49,6 +55,7 @@ impl Deed {
     const fn keys(self) -> Option<&'static str> {
         match self {
             Self::Copy => Some("<Control>c"),
+            Self::Person => Some("Return"),
             _ => None,
         }
     }
@@ -58,7 +65,7 @@ impl Deed {
         match self {
             Self::Copy | Self::CopyLink => 0,
             Self::Unsee | Self::Delete => 1,
-            Self::Talk => 2,
+            Self::Person | Self::Talk => 2,
         }
     }
 }
@@ -83,8 +90,11 @@ pub fn deeds(lines: &[Line], chat: &Chat, has_link: bool) -> Vec<Deed> {
     if line.delivery == Delivery::Sent {
         deeds.push(Deed::Delete);
     }
-    if chat.is_channel && is_from_person(line) && !line.is_own {
-        deeds.push(Deed::Talk);
+    if is_from_person(line) && !line.is_own {
+        deeds.push(Deed::Person);
+        if chat.is_channel {
+            deeds.push(Deed::Talk);
+        }
     }
     deeds
 }
@@ -184,10 +194,11 @@ mod tests {
     fn the_menu_has_only_what_is_possible() {
         let of = |line: Line, name: &str| deeds(&[line], &chat(name), false);
         let ben = line("ben", Kind::Message, "hello");
-        assert_eq!(of(ben.clone(), "#rust"), [Deed::Copy, Deed::Delete, Deed::Talk]);
-        assert_eq!(of(ben.clone(), "ben"), [Deed::Copy, Deed::Delete], "the chat is private");
+        let person = [Deed::Copy, Deed::Delete, Deed::Person];
+        assert_eq!(of(ben.clone(), "#rust"), [&person[..], &[Deed::Talk]].concat());
+        assert_eq!(of(ben.clone(), "ben"), person, "the chat is private");
         let link = deeds(std::slice::from_ref(&ben), &chat("ben"), true);
-        assert_eq!(link, [Deed::Copy, Deed::CopyLink, Deed::Delete]);
+        assert_eq!(link, [Deed::Copy, Deed::CopyLink, Deed::Delete, Deed::Person]);
         let of_ben = ben.clone();
         assert_eq!(deeds(&[ben.clone(), ben], &chat("#rust"), false), [Deed::Copy]);
         let own = line("ada", Kind::Message, "hello");
@@ -196,7 +207,8 @@ mod tests {
             assert_eq!(of(Line { delivery, ..own.clone() }, "#rust"), [Deed::Copy]);
         }
         let read = Chat { seen: 1, ..chat("ben") };
-        assert_eq!(deeds(&[of_ben], &read, false), [Deed::Copy, Deed::Unsee, Deed::Delete]);
+        let unread = [Deed::Copy, Deed::Unsee, Deed::Delete, Deed::Person];
+        assert_eq!(deeds(&[of_ben], &read, false), unread);
         for never_new in [own, line("ChanServ", Kind::Service, "Welcome")] {
             assert_eq!(deeds(&[never_new], &read, false), [Deed::Copy, Deed::Delete]);
         }

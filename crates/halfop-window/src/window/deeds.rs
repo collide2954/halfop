@@ -29,6 +29,7 @@ impl Window {
             Deed::CopyLink => {}
             Deed::Unsee => self.unsee(pane, &place, line.id),
             Deed::Delete => self.delete(pane, place, line),
+            Deed::Person => self.ask_person(pane, &line.nick),
             Deed::Talk => self.talk_to(place.network, &line.nick),
         }
     }

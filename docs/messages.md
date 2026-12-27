@@ -9,6 +9,7 @@ long press on a touchscreen.
 | Copy Link | Copies the address of the link |
 | Mark as Unread from Here | Makes this message and those after it new again. The open chat stays unread until you scroll, write or leave it. |
 | Delete… | Removes the message from your history, after a question. All others keep theirs. |
+| About This Person | Opens the card of the person who wrote the message, and so does a click on the nick |
 | Private Chat | Opens a chat with the person who wrote the message |
 
 The menu has only what is possible with this message.
@@ -22,10 +23,11 @@ The menu has only what is possible with this message.
 | `Up` and `Down` | Go to the next message in this direction |
 | `Shift+Up` and `Shift+Down` | Select more messages |
 | `Ctrl+C` | Copies the selected messages |
+| `Enter` | Opens the card of the person who wrote the message |
 | `Shift+F10` or the menu key | Opens the menu |
 | `Escape` | Goes back to the field, and so does `Down` below the newest message |
 
-The next letter that you type goes to the field too. `Enter` only goes back, so it never sends a text that waits there.
+The next letter that you type goes to the field too. `Enter` never sends a text that waits there.
 
 ## Copy several messages
 

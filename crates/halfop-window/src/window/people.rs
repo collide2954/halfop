@@ -5,6 +5,7 @@ use std::rc::Weak;
 use halfop_link::{Person, State};
 
 use super::Window;
+use crate::model::Pane;
 use crate::people::{Handlers, People};
 
 impl Window {
@@ -27,11 +28,10 @@ impl Window {
         )
     }
 
-    /// Asks for the card of a person in the open chat.
-    pub(super) fn ask_person(&self, nick: &str) {
-        let network = self.model.borrow().open.as_ref().map(|open| open.place.network.clone());
-        if let Some(network) = network {
-            self.people.ask(network, nick.to_owned());
+    /// Asks for the card of a person in a visible chat.
+    pub(super) fn ask_person(&self, pane: Pane, nick: &str) {
+        if let Some(place) = self.place_in(pane) {
+            self.people.ask(place.network, nick.to_owned());
         }
     }
 

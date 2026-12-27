@@ -287,7 +287,7 @@ impl Conversation {
         let text = match deed {
             Deed::Copy => target.text,
             Deed::CopyLink => target.link,
-            Deed::Unsee | Deed::Delete | Deed::Talk => None,
+            Deed::Unsee | Deed::Delete | Deed::Person | Deed::Talk => None,
         };
         match text {
             Some(text) => self.column.clipboard().set_text(&text),

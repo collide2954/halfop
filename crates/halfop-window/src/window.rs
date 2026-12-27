@@ -342,7 +342,7 @@ impl Window {
     fn conversation(layout: &lists::Layout, weak: &Weak<Self>, pane: Pane) -> Rc<Conversation> {
         let (clicked, typed, moved) = (weak.clone(), weak.clone(), weak.clone());
         let (settled, stopped, go_on) = (weak.clone(), weak.clone(), weak.clone());
-        let (asked, chosen) = (weak.clone(), weak.clone());
+        let (asked, chosen, met) = (weak.clone(), weak.clone(), weak.clone());
         let handlers = Handlers {
             open_people: Box::new(move |first| {
                 if let Some(window) = clicked.upgrade() {
@@ -382,8 +382,11 @@ impl Window {
                     window.act(pane, deed, &lines);
                 }
             }),
-            // The card of a person comes next.
-            person: Box::new(|_| ()),
+            person: Box::new(move |nick| {
+                if let Some(window) = met.upgrade() {
+                    window.ask_person(pane, &nick);
+                }
+            }),
         };
         Conversation::new(layout, handlers)
     }
@@ -430,7 +433,7 @@ impl Window {
         };
         let open = move |nick: &str| {
             if let Some(window) = clicked.upgrade() {
-                window.ask_person(nick);
+                window.ask_person(Pane::Chat, nick);
             }
         };
         lists::members(fold, open)

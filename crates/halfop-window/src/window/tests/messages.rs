@@ -117,6 +117,17 @@ fn a_private_chat_opens_from_a_message_also_beside_a_draft() {
 
 #[gtk::test]
 #[ignore = "needs a display"]
+fn a_message_opens_the_card_of_its_person() {
+    let stage = Stage::with_messages();
+    stage.act(Deed::Person, [SEEN]);
+    let nick = line(SEEN, Kind::Message).nick;
+    assert_eq!(stage.sent(), [Request::Person { network: "Test".to_owned(), nick }]);
+    stage.window.ask_person(Pane::Peek, "ben");
+    assert_eq!(stage.sent(), [], "no card is open");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
 fn a_copy_of_several_messages_has_a_line_for_each() {
     let stage = Stage::with_messages();
     stage.act(Deed::Copy, [SEEN]);

@@ -572,6 +572,7 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
     // The list uses a row again for another value, so everything starts anew.
     nick.set_css_classes(&["nick"]);
     nick.set_text("");
+    nick.set_cursor(None);
     content.set_css_classes(&["content"]);
     content.set_visible(!matches!(value, Row::Unsent { .. }));
     if let Some(buttons) = body.last_child().and_downcast::<adw::WrapBox>() {
@@ -591,6 +592,8 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
             show_time(time, exact_time);
             nick.set_text(shown_nick);
             nick.add_css_class(&person::style(&message.nick, message.is_own));
+            let is_person = !shown_nick.is_empty() && message::is_from_person(message);
+            nick.set_cursor_from_name(is_person.then_some("pointer"));
             if !shown_nick.is_empty() {
                 line.add_css_class("start");
             }
