@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib::BoxedAnyObject;
 use gtk::{gio, glib};
-use halfop_link::{Kind, Member};
+use halfop_link::{Delivery, Kind, Member};
 
 use crate::rows::{self, Row};
 use crate::{person, text};
@@ -134,8 +134,20 @@ pub fn explain_cut(label: &gtk::Label) {
     });
 }
 
-/// The list of messages. `open_people` gets the row of people that the user clicks.
-pub fn messages(layout: &Layout, open_people: impl Fn(i64) + 'static) -> List {
+/// What the user wants to do with messages that did not arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    SendAgain,
+    Discard,
+}
+
+/// The list of messages. `open_people` gets the row of people that the user clicks, and `settle` the messages whose
+/// button the user presses.
+pub fn messages(
+    layout: &Layout,
+    open_people: impl Fn(i64) + 'static,
+    settle: impl Fn(Settle, Vec<i64>) + 'static,
+) -> List {
     let factory = gtk::SignalListItemFactory::new();
     let open_people = Rc::new(open_people);
     let bodies = layout.clone();
@@ -203,6 +215,7 @@ pub fn messages(layout: &Layout, open_people: impl Fn(i64) + 'static) -> List {
         item.set_child(Some(&row));
     });
     let layout = layout.clone();
+    let settle: Rc<dyn Fn(Settle, Vec<i64>)> = Rc::new(settle);
     factory.connect_bind(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
         let (Some(object), Some(row)) =
@@ -210,9 +223,40 @@ pub fn messages(layout: &Layout, open_people: impl Fn(i64) + 'static) -> List {
         else {
             return;
         };
-        bind(item, &row, &object.borrow(), &layout);
+        let value = object.borrow::<Row>();
+        bind(item, &row, &value, &layout);
+        if let Row::Unsent { text, lines } = &*value {
+            add_buttons(&row, text, lines, &settle);
+        }
     });
     List { items, ..List::new(&factory, "messages", &gettext("Messages")) }
+}
+
+/// Few messages have a problem, so only their rows get these widgets.
+fn add_buttons(row: &gtk::Box, text: &str, lines: &[i64], settle: &Rc<dyn Fn(Settle, Vec<i64>)>) {
+    let Some(body) = row.first_child().and_then(|line| line.last_child()) else { return };
+    let Some(body) = body.downcast_ref::<gtk::Box>() else { return };
+    let text = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes(["error"])
+        .build();
+    let button = |label: &str, choice: Settle| {
+        let button = gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
+        let (lines, settle) = (lines.to_vec(), Rc::clone(settle));
+        button.connect_clicked(move |_| settle(choice, lines.clone()));
+        button
+    };
+    let buttons = gtk::Box::builder().spacing(6).build();
+    buttons.append(&button(&gettext("Send Again"), Settle::SendAgain));
+    buttons.append(&button(&gettext("Discard"), Settle::Discard));
+    // A long reason has the buttons below it.
+    let parts = adw::WrapBox::builder().child_spacing(12).line_spacing(2).hexpand(true).build();
+    parts.append(&text);
+    parts.append(&buttons);
+    body.append(&parts);
 }
 
 fn separator() -> gtk::Separator {
@@ -263,6 +307,10 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
     nick.set_css_classes(&["nick"]);
     nick.set_text("");
     content.set_css_classes(&["content"]);
+    content.set_visible(!matches!(value, Row::Unsent { .. }));
+    if let Some(buttons) = body.last_child().and_downcast::<adw::WrapBox>() {
+        buttons.unparent();
+    }
     line.set_css_classes(&["line"]);
     let is_message = matches!(value, Row::Message { .. });
     content.set_selectable(is_message);
@@ -285,13 +333,21 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
                 Kind::Action => content.set_markup(&format!("<i>{markup}</i>")),
                 _ => content.set_markup(&markup),
             }
-            if matches!(message.kind, Kind::Notice | Kind::Service) {
+            // An own message is gray until the server has it.
+            let is_sent = message.delivery == Delivery::Sent;
+            if matches!(message.kind, Kind::Notice | Kind::Service) || !is_sent {
                 content.add_css_class("quiet");
             }
             if message.is_mention {
                 line.add_css_class("mention");
             }
-            format!("{} {}, {}", message.nick, content.text(), exact_time)
+            let text = format!("{} {}, {}", message.nick, content.text(), exact_time);
+            if message.delivery == Delivery::Waiting {
+                // Translators: A screen reader says this after a message that waits for the server.
+                format!("{text}, {}", gettext("not sent yet"))
+            } else {
+                text
+            }
         }
         Row::People { time, exact_time, text, is_start, .. } => {
             show_time(time, exact_time);
@@ -310,6 +366,11 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
             content.add_css_class(if *is_problem { "error" } else { "quiet" });
             content.set_markup(&text::markup(note));
             content.text().to_string()
+        }
+        Row::Unsent { text, .. } => {
+            show_time("", "");
+            line.set_tooltip_text(None);
+            text.clone()
         }
         Row::Day(_) | Row::Unread => String::new(),
     }

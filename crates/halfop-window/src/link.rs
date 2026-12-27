@@ -3,6 +3,8 @@
 use std::io::{self, BufRead as _, BufReader, ErrorKind, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,14 +30,22 @@ pub enum Event {
 #[derive(Clone, Debug)]
 pub struct Link {
     requests: Sender<Request>,
+    is_open: Arc<AtomicBool>,
 }
 
 impl Link {
     /// Connects in threads of its own and starts the background part when it does not run.
     pub fn open(events: EventSender<Event>) -> Self {
         let (requests, receiver) = channel();
-        thread::spawn(move || run(&receiver, &events));
-        Self { requests }
+        let is_open = Arc::<AtomicBool>::default();
+        let state = Arc::clone(&is_open);
+        thread::spawn(move || run(&receiver, &events, &state));
+        Self { requests, is_open }
+    }
+
+    /// Whether the background part gets the next request.
+    pub fn is_open(&self) -> bool {
+        self.is_open.load(Ordering::Relaxed)
     }
 
     pub fn send(&self, request: Request) {
@@ -44,9 +54,13 @@ impl Link {
     }
 }
 
-fn run(requests: &Receiver<Request>, events: &EventSender<Event>) {
+fn run(requests: &Receiver<Request>, events: &EventSender<Event>, is_open: &AtomicBool) {
     loop {
-        let result = connect().and_then(|stream| talk(&stream, requests, events));
+        let result = connect().and_then(|stream| {
+            is_open.store(true, Ordering::Relaxed);
+            talk(&stream, requests, events)
+        });
+        is_open.store(false, Ordering::Relaxed);
         let reason = match result {
             Ok(()) => return,
             Err(error) => error.to_string(),

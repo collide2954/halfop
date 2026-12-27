@@ -16,6 +16,7 @@ mod person;
 mod rows;
 #[cfg(test)]
 mod screen;
+mod sending;
 mod setup;
 mod sidebar;
 mod status;

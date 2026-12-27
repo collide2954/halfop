@@ -68,6 +68,12 @@ A conversation has the full width of its area. A short one stands at the bottom,
 
 ## States
 
+A message of the user is gray until the server has it. One that did not arrive stays gray, and the line below it has the
+reason and two buttons, "Send Again" and "Discard". Messages with the same reason share this line. From three waiting
+messages on, the right end of the message field has their number and a button that stops them.
+
+A text of more than three messages asks before it is sent. The text stays in the field until the user agrees.
+
 Each area has a design for each of its states.
 
 | Area | Empty | Loading | Offline or wrong |

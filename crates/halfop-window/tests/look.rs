@@ -162,6 +162,33 @@ fn long_talk(has_mention: bool) -> Vec<Line> {
     lines
 }
 
+/// Own messages: one is on its way, some wait for it, and others did not arrive.
+fn unsent() -> Vec<Line> {
+    let failed = |reason: &str| Delivery::Failed { reason: reason.to_owned() };
+    let texts = [
+        ("is it safe to update now?", failed("You are not allowed to speak here")),
+        ("I have a backup", failed("The network was not connected")),
+        ("and a second computer", failed("The network was not connected")),
+        ("then I will try it", Delivery::Sent),
+        ("  sudo rpm-ostree upgrade", Delivery::Waiting),
+        ("  systemctl reboot", Delivery::Waiting),
+        ("  rpm-ostree status", Delivery::Waiting),
+        ("  podman system prune", Delivery::Waiting),
+    ];
+    let mut lines = lines();
+    lines.extend((18..).zip(texts).map(|(id, (text, delivery))| Line {
+        id,
+        time: START + 10 * MINUTE,
+        nick: "ada".to_owned(),
+        kind: Kind::Message,
+        text: text.to_owned(),
+        is_own: true,
+        is_mention: false,
+        delivery,
+    }));
+    lines
+}
+
 fn members() -> Vec<Member> {
     let people = [
         ("@", "adam", false),
@@ -221,8 +248,23 @@ const FILL_FORM: [&[&str]; 10] = [
 const OPEN_CHAT: [&[&str]; 1] =
     [&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]];
 
+/// Turns the wheel of the mouse until the last message is visible.
+const TO_END: [&str; 7] = ["mousemove", "350", "400", "click", "--repeat", "20", "5"];
+
 /// The mouse pointer far away from everything that it could change.
 const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
+/// Four lines in the message field, the third of which looks like a command, and then Enter.
+const LONG_TEXT: [&[&str]; 8] = [
+    &["type", "One thing at a time:"],
+    &["key", "shift+Return"],
+    &["type", "first the update,"],
+    &["key", "shift+Return"],
+    &["type", "/then a reboot,"],
+    &["key", "shift+Return"],
+    &["type", "and then a look at the journal."],
+    &["key", "Return"],
+];
+
 const NARROW: &[Look] = LOOKS.last_chunk::<1>().unwrap();
 const BOTH: &[Look] = LOOKS.first_chunk::<2>().unwrap();
 const ONE: &[Look] = LOOKS.first_chunk::<1>().unwrap();
@@ -366,6 +408,15 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
             looks: BOTH,
             ..full.clone()
         },
+        Scene { name: "unsent", lines: unsent(), looks: BOTH, steps: &[&TO_END], ..full.clone() },
+        Scene {
+            name: "narrow-unsent",
+            lines: unsent(),
+            looks: NARROW,
+            steps: &[OPEN_CHAT[0], &TO_END],
+            ..full.clone()
+        },
+        Scene { name: "question", steps: &LONG_TEXT, looks: BOTH, ..full.clone() },
         Scene { name: "refused", networks: networks(refused), looks: ONE, ..offline.clone() },
         Scene { name: "waiting", networks: networks(waiting), ..offline },
     ]

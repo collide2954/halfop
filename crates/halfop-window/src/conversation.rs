@@ -8,7 +8,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gdk, glib};
 
 use crate::field::Field;
-use crate::lists::{self, Layout, List, after_layout};
+use crate::lists::{self, Layout, List, Settle, after_layout};
 use crate::rows::Row;
 
 /// The distance to the end, in pixels, at which the user still reads the newest messages.
@@ -20,6 +20,10 @@ pub struct Handlers {
     pub open_people: Box<dyn Fn(i64)>,
     /// The user pressed Enter in the field.
     pub send: Box<dyn Fn()>,
+    /// The user decided about messages that did not arrive.
+    pub settle: Box<dyn Fn(Settle, Vec<i64>)>,
+    /// The user does not want to send the rest.
+    pub stop: Box<dyn Fn()>,
     /// Other messages are visible now.
     pub moved: Box<dyn Fn()>,
 }
@@ -50,9 +54,9 @@ pub struct Conversation {
 
 impl Conversation {
     pub fn new(layout: &Layout, handlers: Handlers) -> Rc<Self> {
-        let Handlers { open_people, send, moved } = handlers;
+        let Handlers { open_people, send, settle, stop, moved } = handlers;
         let conversation = Rc::new_cyclic(|weak: &Weak<Self>| {
-            let messages = lists::messages(layout, open_people);
+            let messages = lists::messages(layout, open_people, settle);
             // A short conversation stands directly above the field, as a long one does.
             let scroll = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
@@ -84,7 +88,7 @@ impl Conversation {
             let middle = gtk::Overlay::builder().vexpand(true).child(&scroll).build();
             middle.add_overlay(&empty);
             middle.add_overlay(&news);
-            let field = Field::new(send);
+            let field = Field::new(send, stop);
             let column = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .css_classes(["conversation"])
@@ -353,6 +357,8 @@ mod tests {
             let handlers = Handlers {
                 open_people: Box::new(|_| ()),
                 send: Box::new(|| ()),
+                settle: Box::new(|_, _| ()),
+                stop: Box::new(|| ()),
                 moved: Box::new(|| ()),
             };
             let conversation = Conversation::new(&layout, handlers);

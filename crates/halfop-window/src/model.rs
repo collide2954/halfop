@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use halfop_link::{
-    Chat, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
+    Chat, Delivery, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
 };
 
 use crate::rows::Item;
@@ -290,6 +290,11 @@ impl OpenChat {
         self.reached = self.reached.max(last.unwrap_or_default());
     }
 
+    /// The number of messages that the server does not have yet.
+    pub fn waiting(&self) -> usize {
+        self.lines().filter(|line| line.delivery == Delivery::Waiting).count()
+    }
+
     /// The messages of other people that were never visible.
     pub fn news(&self) -> impl Iterator<Item = &Line> {
         self.lines().filter(|line| line.id > self.reached && !line.is_own && line.kind.is_text())
@@ -381,6 +386,24 @@ mod tests {
 
     fn ids(model: &Model) -> Vec<i64> {
         model.open.as_ref().unwrap().lines().map(|line| line.id).collect()
+    }
+
+    #[test]
+    fn waiting_messages_are_counted_until_the_server_has_them() {
+        let mut model = model();
+        let own = |id, delivery| Line { is_own: true, delivery, ..line(id, 0) };
+        let failed = Delivery::Failed { reason: "Muted".to_owned() };
+        let lines = vec![own(1, failed), own(2, Delivery::Waiting), own(3, Delivery::Waiting)];
+        history(&mut model, lines, false);
+        let waiting = |model: &Model| model.open.as_ref().unwrap().waiting();
+        assert_eq!(waiting(&model), 2);
+        let Place { network, chat } = rust();
+        let line = own(2, Delivery::Sent);
+        assert_eq!(
+            model.apply(Notice::LineChanged { network, chat, line }, 0),
+            Some(Change::Lines)
+        );
+        assert_eq!(waiting(&model), 1);
     }
 
     #[test]

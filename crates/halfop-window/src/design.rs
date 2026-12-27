@@ -386,6 +386,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "open-menu-symbolic",
         "pan-down-symbolic",
         "pan-end-symbolic",
+        "process-stop-symbolic",
         "software-update-available-symbolic",
         "system-users-symbolic",
     ]);

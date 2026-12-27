@@ -1,8 +1,12 @@
 //! The field for a new message.
 
+use std::cell::Cell;
+
 use adw::prelude::*;
+use gettextrs::{gettext, ngettext};
 use gtk::{gdk, glib};
 
+use crate::lists::after_layout;
 use crate::person;
 
 #[derive(Clone, Debug)]
@@ -11,11 +15,17 @@ pub struct Field {
     nick: gtk::Label,
     view: gtk::TextView,
     hint: gtk::Label,
+    /// The number of messages that wait, with a button that stops them.
+    waiting: gtk::Box,
+    count: gtk::Label,
 }
 
+/// One or two messages wait only for a moment, and their gray text says so already.
+const MANY: usize = 3;
+
 impl Field {
-    /// `send` runs when the user presses Enter.
-    pub fn new(send: impl Fn() + 'static) -> Self {
+    /// `send` runs when the user presses Enter, and `stop` when the user presses the button beside the text.
+    pub fn new(send: impl Fn() + 'static, stop: impl Fn() + 'static) -> Self {
         let view = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
@@ -23,6 +33,7 @@ impl Field {
             .build();
         let hint = gtk::Label::builder()
             .xalign(0.0)
+            .valign(gtk::Align::Start)
             .can_target(false)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["quiet"])
@@ -47,8 +58,36 @@ impl Field {
         area.add_css_class("field");
         area.append(&nick);
         area.append(&text);
+        // The text stands beside the field, because a line above it would move the messages.
+        let count = gtk::Label::builder().css_classes(["quiet"]).build();
+        let button = gtk::Button::builder()
+            .icon_name("process-stop-symbolic")
+            .tooltip_text(gettext("Do Not Send the Rest"))
+            .css_classes(["flat", "circular"])
+            .build();
+        button.connect_clicked(move |_| stop());
+        let waiting =
+            gtk::Box::builder().spacing(6).valign(gtk::Align::Start).visible(false).build();
+        waiting.append(&count);
+        waiting.append(&button);
+        area.append(&waiting);
         let shown = hint.clone();
         view.buffer().connect_changed(move |buffer| shown.set_visible(buffer.char_count() == 0));
+        // The view measures a shorter text only in the next layout, which is too late for the height of the field in the
+        // same layout. Without a second one, the field could stay as high as the sent text.
+        let resized = view.downgrade();
+        let length = Cell::new(0);
+        view.buffer().connect_changed(move |buffer| {
+            let is_shorter = buffer.char_count() < length.replace(buffer.char_count());
+            let Some(view) = resized.upgrade().filter(|_| is_shorter) else { return };
+            view.queue_resize();
+            let again = view.downgrade();
+            after_layout(&view, move || {
+                if let Some(view) = again.upgrade() {
+                    view.queue_resize();
+                }
+            });
+        });
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, state| {
             // Shift and Enter start a new line.
@@ -60,7 +99,7 @@ impl Field {
             glib::Propagation::Stop
         });
         view.add_controller(keys);
-        Self { area, nick, view, hint }
+        Self { area, nick, view, hint, waiting, count }
     }
 
     pub fn text(&self) -> String {
@@ -82,6 +121,14 @@ impl Field {
 
     pub fn connect_changed(&self, run: impl Fn() + 'static) {
         self.view.buffer().connect_changed(move |_| run());
+    }
+
+    /// Says how many messages of the user wait.
+    pub fn show_waiting(&self, messages: usize) {
+        self.waiting.set_visible(messages >= MANY);
+        let number = u32::try_from(messages).unwrap_or(u32::MAX);
+        let text = ngettext("%d message waits", "%d messages wait", number);
+        self.count.set_text(&text.replace("%d", &messages.to_string()));
     }
 
     pub fn focus(&self) {
@@ -106,7 +153,7 @@ mod tests {
     #[ignore = "needs a display"]
     fn undo_stays_in_its_chat() {
         screen::start();
-        let field = Field::new(|| ());
+        let field = Field::new(|| (), || ());
         let buffer = field.view.buffer();
         buffer.insert_at_cursor("a private word");
         assert!(buffer.can_undo());

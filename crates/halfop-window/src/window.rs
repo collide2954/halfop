@@ -15,11 +15,12 @@ use crate::drafts;
 use crate::header::Header;
 use crate::jump::{self, Jump};
 use crate::link::{self, Event, Link};
-use crate::lists;
+use crate::lists::{self, Settle};
 use crate::login;
 use crate::memory::{self, Memory};
-use crate::model::{Background, Change, Model, Place};
+use crate::model::{Background, Change, Model, OpenChat, Place};
 use crate::rows::{Clock, Row, rows};
+use crate::sending::{self, Plan};
 use crate::setup::{self, Setup};
 use crate::sidebar::{self, Sidebar};
 use crate::status::{StatusBanner, StatusPage};
@@ -185,6 +186,7 @@ impl Window {
 
     fn conversation(layout: &lists::Layout, weak: &Weak<Self>) -> Rc<Conversation> {
         let (clicked, typed, moved) = (weak.clone(), weak.clone(), weak.clone());
+        let (settled, stopped) = (weak.clone(), weak.clone());
         let handlers = Handlers {
             open_people: Box::new(move |first| {
                 if let Some(window) = clicked.upgrade() {
@@ -194,6 +196,16 @@ impl Window {
             send: Box::new(move || {
                 if let Some(window) = typed.upgrade() {
                     window.send_text();
+                }
+            }),
+            settle: Box::new(move |choice, lines| {
+                if let Some(window) = settled.upgrade() {
+                    window.settle(choice, &lines);
+                }
+            }),
+            stop: Box::new(move || {
+                if let Some(window) = stopped.upgrade() {
+                    window.stop_sending();
                 }
             }),
             moved: Box::new(move || {
@@ -371,6 +383,7 @@ impl Window {
                     }
                     Some(Change::Sidebar) => self.show_sidebar(),
                     Some(Change::FirstLines) => {
+                        self.show_waiting();
                         self.conversation.open(&self.rows());
                         self.conversation.report();
                     }
@@ -386,7 +399,10 @@ impl Window {
                         }
                     }
                     Some(Change::Problem(text)) => self.show_problem(&text),
-                    Some(Change::Returned { reason, .. }) => self.show_problem(&reason),
+                    Some(Change::Returned { place, text, reason }) => {
+                        self.return_text(&place, &text);
+                        self.show_problem(&reason);
+                    }
                     Some(Change::Report { title, text }) => {
                         self.show_problem(&format!("{title}. {text}"));
                     }
@@ -574,7 +590,6 @@ impl Window {
     }
 
     /// Gives a text back that was not sent. It stands above what the user wrote since then.
-    #[expect(dead_code, reason = "the answer to a returned text needs it")]
     fn return_text(&self, place: &Place, text: &str) {
         self.keep_draft();
         let text = drafts::join(text, self.memory.borrow().drafts.of(place));
@@ -755,9 +770,15 @@ impl Window {
         })
     }
 
+    fn show_waiting(&self) {
+        let waiting = self.model.borrow().open.as_ref().map_or(0, OpenChat::waiting);
+        self.conversation.field.show_waiting(waiting);
+    }
+
     fn show_lines(&self) {
         let is_ready = self.model.borrow().open.as_ref().is_some_and(|open| open.is_ready);
         self.conversation.show(&self.rows(), is_ready);
+        self.show_waiting();
         self.conversation.report();
     }
 
@@ -829,25 +850,63 @@ impl Window {
         }
     }
 
-    fn send_text(&self) {
-        let text = self.conversation.field.text();
-        let model = self.model.borrow();
-        let Some(open) = &model.open else { return };
-        let mut is_sent = false;
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            self.link.send(Request::Say {
-                network: open.place.network.clone(),
-                chat: open.place.chat.clone(),
-                text: line.to_owned(),
-                is_plain: false,
+    /// Sends the text in the field. A long one needs an answer first.
+    fn send_text(self: &Rc<Self>) {
+        let Some(place) = self.model.borrow().open.as_ref().map(|open| open.place.clone()) else {
+            return;
+        };
+        match sending::plan(&self.conversation.field.text()) {
+            Plan::Nothing => {}
+            Plan::Send(text) => self.send(&place, text),
+            Plan::Ask(text) => {
+                let weak = Rc::downgrade(self);
+                let question = sending::question(&text.clone(), move || {
+                    if let Some(window) = weak.upgrade() {
+                        window.send(&place, text);
+                    }
+                });
+                question.present(Some(&self.frame));
+            }
+            Plan::TooLong(messages) => {
+                sending::refusal(messages).present(Some(&self.frame));
+            }
+        }
+    }
+
+    fn send(&self, place: &Place, text: sending::Text) {
+        if !self.link.is_open() {
+            // The line above the messages says why.
+            self.show_problem(&gettext("Not sent, because Halfop does not run in the background"));
+            return;
+        }
+        let sending::Text { content, is_plain, .. } = text;
+        let Place { network, chat } = place.clone();
+        self.link.send(Request::Say { network, chat, text: content, is_plain });
+        self.conversation.field.clear();
+        self.conversation.go_to_end();
+    }
+
+    /// Sends messages again that did not arrive, or forgets them.
+    fn settle(&self, choice: Settle, lines: &[i64]) {
+        let Some(place) = self.model.borrow().open.as_ref().map(|open| open.place.clone()) else {
+            return;
+        };
+        for &line in lines {
+            let Place { network, chat } = place.clone();
+            self.link.send(match choice {
+                Settle::SendAgain => Request::SendAgain { network, chat, line },
+                Settle::Discard => Request::Discard { network, chat, line },
             });
-            is_sent = true;
         }
-        drop(model);
-        if is_sent {
-            self.conversation.field.clear();
-            self.conversation.go_to_end();
+        self.conversation.field.focus();
+    }
+
+    fn stop_sending(&self) {
+        if let Some(open) = &self.model.borrow().open {
+            let Place { network, chat } = open.place.clone();
+            self.link.send(Request::StopSending { network, chat });
         }
+        self.conversation.field.focus();
     }
 
     fn add_network(self: &Rc<Self>) {

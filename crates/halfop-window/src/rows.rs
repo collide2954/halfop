@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use gettextrs::{gettext, ngettext};
 use gtk::glib;
-use halfop_link::{Kind, Line};
+use halfop_link::{Delivery, Kind, Line};
 
 /// A nick returns after this time, although the same person still writes.
 const NICK_PAUSE: i64 = 5 * 60 * 1000;
@@ -60,6 +60,8 @@ pub enum Row {
         /// No other event is directly above, so a space divides the row from the messages.
         is_start: bool,
     },
+    /// The messages above did not arrive, and the user decides about them.
+    Unsent { text: String, lines: Vec<i64> },
 }
 
 /// Writes times as the user reads them.
@@ -101,6 +103,7 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
     // The person and the time of the last nick that is visible.
     let mut writer: Option<(&str, i64)> = None;
     let mut needs_mark = seen.is_some();
+    let mut unsent = Vec::new();
     let mut rest = items;
     while let Some(item) = rest.first() {
         let people = rest.iter().map_while(as_people).collect::<Vec<_>>();
@@ -155,6 +158,14 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
                     line.nick.clone()
                 };
                 rows.push(Row::Message { time: shown_time, exact_time, nick, line: line.clone() });
+                let Some(reason) = failure(item) else { continue };
+                unsent.push(line.id);
+                // Messages with the same reason share one row.
+                if rest.first().and_then(failure) != Some(reason) {
+                    writer = None;
+                    let lines = std::mem::take(&mut unsent);
+                    rows.push(Row::Unsent { text: not_sent(lines.len(), reason), lines });
+                }
             }
             Item::Line(line) => {
                 writer = None;
@@ -181,6 +192,21 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
         }
     }
     rows
+}
+
+/// Why a message did not arrive.
+const fn failure(item: &Item) -> Option<&String> {
+    match item {
+        Item::Line(Line { delivery: Delivery::Failed { reason }, .. }) => Some(reason),
+        _ => None,
+    }
+}
+
+fn not_sent(count: usize, reason: &str) -> String {
+    let number = u32::try_from(count).unwrap_or(u32::MAX);
+    // Translators: {reason} is a sentence, such as "You are muted".
+    let text = ngettext("Not sent: {reason}", "%d messages were not sent: {reason}", number);
+    text.replace("%d", &count.to_string()).replace("{reason}", reason)
 }
 
 const fn as_people(item: &Item) -> Option<&Line> {
@@ -317,9 +343,30 @@ mod tests {
                 Row::People { time, text, .. } | Row::Note { time, text, .. } => {
                     format!("{time}||{text}")
                 }
+                Row::Unsent { text, lines } => format!("{text} {lines:?}"),
             })
             .skip(1)
             .collect()
+    }
+
+    #[test]
+    fn messages_with_the_same_reason_share_one_row() {
+        let failed = |id, reason: &str| {
+            let Item::Line(line) = message(id, 0, "ada") else { unreachable!() };
+            let delivery = Delivery::Failed { reason: reason.to_owned() };
+            Item::Line(Line { is_own: true, delivery, ..line })
+        };
+        let items =
+            [failed(1, "Muted"), failed(2, "Muted"), failed(3, "Away"), message(4, 0, "ada")];
+        let expected = [
+            "20:14|ada|text",
+            "||text",
+            "2 messages were not sent: Muted [1, 2]",
+            "|ada|text",
+            "Not sent: Away [3]",
+            "|ada|text",
+        ];
+        assert_eq!(show(&items, None, &[]), expected);
     }
 
     #[test]
