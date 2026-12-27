@@ -161,6 +161,8 @@ struct NetworkState {
     question: Option<Question>,
     people: People,
     writers: Vec<Writer>,
+    /// The windows know this number of bytes for a message.
+    room: usize,
     /// The window that asked for this attempt. It shows a refusal itself.
     asker: Option<WindowId>,
     /// The attempts since the last good connection.
@@ -302,6 +304,13 @@ impl Hub {
         self.answer(window, Notice::Preferences { preferences });
         let networks = self.networks.iter().map(NetworkState::view).collect();
         self.answer(window, Notice::Networks { networks });
+        for network in &self.networks {
+            let (network, bytes) = (network.settings.name.clone(), network.client.room());
+            self.effects.push_back(Effect::Notice {
+                to: Some(window),
+                notice: Notice::Room { network, bytes },
+            });
+        }
         for writers in self.all_writers() {
             self.answer(window, writers);
         }
@@ -643,6 +652,7 @@ impl Hub {
                 Output::Event(event) => self.event(index, event, now),
             }
         }
+        self.show_room(index);
     }
 
     fn event(&mut self, index: usize, event: Event, now: Moment) {
@@ -722,6 +732,19 @@ impl Hub {
     fn show_network(&mut self, index: usize) {
         let network = self.networks[index].view();
         self.tell(Notice::Network { network });
+        // The network can have another name now.
+        self.networks[index].room = 0;
+        self.show_room(index);
+    }
+
+    /// Tells the windows how long a message can be, if that is new.
+    fn show_room(&mut self, index: usize) {
+        let network = &mut self.networks[index];
+        let bytes = network.client.room();
+        if std::mem::replace(&mut network.room, bytes) != bytes {
+            let network = network.settings.name.clone();
+            self.tell(Notice::Room { network, bytes });
+        }
     }
 
     fn tell(&mut self, notice: Notice) {

@@ -110,8 +110,12 @@ fn nothing_is_missed_while_no_window_is_open() {
     world.receive(":ben!b@test PRIVMSG ada :two");
     world.effects.clear();
     world.request(Request::Hello { version: VERSION });
-    let [Notice::Hello { .. }, Notice::Preferences { .. }, Notice::Networks { networks }] =
-        world.notices()[..]
+    let [
+        Notice::Hello { .. },
+        Notice::Preferences { .. },
+        Notice::Networks { networks },
+        Notice::Room { .. },
+    ] = world.notices()[..]
     else {
         panic!("{:?}", world.effects)
     };

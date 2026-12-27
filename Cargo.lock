@@ -848,6 +848,7 @@ dependencies = [
 name = "halfop-link"
 version = "2026.12.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
 ]

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::delivery::{Deliveries, Form};
+use crate::delivery::Deliveries;
 use crate::nickserv::ServiceLogin;
 use crate::outbox::Outbox;
 use crate::person::Questions;
@@ -310,17 +310,12 @@ impl Client {
         self.send_now(&Message::new("QUIT", reason));
     }
 
-    /// Splits a text into messages that the server does not cut.
-    pub fn split(&self, chat: &str, text: &str, form: Form) -> Vec<String> {
-        let extra = if form == Form::Action { "\u{1}ACTION \u{1}".len() } else { 0 };
+    /// The bytes that the server does not cut from a message, for its text and the name of its chat together.
+    pub fn room(&self) -> usize {
         // Without its own address, the client assumes the longest one.
         let address = self.address.as_ref().map_or(10 + 1 + 63, String::len);
-        let frame = ":! PRIVMSG  :\r\n".len() + self.nick.len() + address + chat.len() + extra;
-        let limit = self.support.line_length.saturating_sub(frame).max(64);
-        text.split(['\r', '\n'])
-            .filter(|line| !line.trim().is_empty())
-            .flat_map(|line| split(line, limit))
-            .collect()
+        let frame = ":! PRIVMSG  :\r\n".len() + self.nick.len() + address;
+        self.support.line_length.saturating_sub(frame)
     }
 
     pub fn wants(&self, channel: &str) -> bool {
@@ -397,37 +392,6 @@ impl Client {
             if let Some(ticket) = entry.ticket {
                 self.mark_sent(ticket, now);
             }
-        }
-    }
-}
-
-/// Splits at a space where possible, and never inside a character.
-fn split(line: &str, limit: usize) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut rest = line;
-    while rest.len() > limit {
-        let end = rest.floor_char_boundary(limit);
-        let cut = rest[..end].rfind(' ').filter(|space| *space > limit / 2).unwrap_or(end);
-        parts.push(rest[..cut].to_owned());
-        rest = rest[cut..].trim_start_matches(' ');
-    }
-    if !rest.is_empty() {
-        parts.push(rest.to_owned());
-    }
-    parts
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use proptest::prelude::*;
-
-    proptest! {
-        #[test]
-        fn a_split_text_keeps_its_words(line in "[a-zé🎉]{1,30}( [a-zé🎉]{1,30}){0,20}", limit in 64_usize..200) {
-            let parts = split(&line, limit);
-            prop_assert!(parts.iter().all(|part| part.len() <= limit));
-            prop_assert_eq!(parts.concat().replace(' ', ""), line.replace(' ', ""));
         }
     }
 }

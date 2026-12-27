@@ -55,7 +55,7 @@ pub fn type_text(text: &str) {
     xdotool(&["type", text]);
 }
 
-fn xdotool(arguments: &[&str]) {
+pub fn xdotool(arguments: &[&str]) {
     // Without a language, the tool types only ASCII.
     let status = Command::new("xdotool").env("LANG", "C.UTF-8").args(arguments).status();
     assert!(status.unwrap().success(), "{arguments:?}");

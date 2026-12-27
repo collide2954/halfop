@@ -53,7 +53,7 @@ impl Deliveries {
 
 impl Client {
     /// Sends one message to a channel or a person. The ticket comes back in [`Event::Sent`] or
-    /// [`Event::NotSent`]. [`Client::split`] cuts a text that is too long for one message.
+    /// [`Event::NotSent`]. The caller cuts a text that is longer than [`Client::room`].
     pub fn say(&mut self, ticket: i64, chat: &str, text: &str, form: Form, now: Moment) {
         self.deliveries.0.push_back(Own {
             ticket,

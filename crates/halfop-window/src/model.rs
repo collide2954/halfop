@@ -100,6 +100,8 @@ pub enum Change {
     Members,
     /// Other people write in a chat, or no longer.
     Writers,
+    /// Messages can have another length than before.
+    Room,
     /// The user asked for this chat, and it is there now.
     Open(Place),
     /// An error without a chat of its own.
@@ -156,6 +158,8 @@ pub struct Model {
     pub answered: Option<Place>,
     /// Who writes in each chat at this moment.
     pub writers: HashMap<Place, Vec<String>>,
+    /// The bytes for the text of a message and the name of its chat, for each network.
+    pub rooms: HashMap<String, usize>,
     /// The chats that count as read as soon as their newest lines are known.
     pub marking: Vec<Place>,
     /// What the background part gets after a notice.
@@ -181,6 +185,12 @@ impl Model {
 
     pub fn chat(&self, place: &Place) -> Option<&Chat> {
         self.network(&place.network)?.chats.iter().find(|chat| chat.name == place.chat)
+    }
+
+    /// The bytes that a message in a chat has for its text and the name of the chat.
+    pub fn room(&self, place: &Place) -> usize {
+        // The background part names the number with the network, so the other one is only for a moment.
+        self.rooms.get(&place.network).copied().unwrap_or(400)
     }
 
     /// All chats in the order of the background part.
@@ -384,10 +394,7 @@ impl Model {
                 self.peek.take_if(|peek| peek.place == place);
                 Some(Change::Sidebar)
             }
-            Notice::Typing { network, chat, nicks } => {
-                self.writers.insert(Place { network, chat }, nicks);
-                Some(Change::Writers)
-            }
+            Notice::Room { .. } | Notice::Typing { .. } => self.take_for_field(notice),
             Notice::Line { network, chat, line } => self.add_line(&Place { network, chat }, &line),
             Notice::LineChanged { network, chat, line } => {
                 let place = Place { network, chat };
@@ -433,6 +440,21 @@ impl Model {
                 self.renamed = None;
                 Some(Change::Problem(text))
             }
+        }
+    }
+
+    /// Takes what the line above the message field needs.
+    fn take_for_field(&mut self, notice: Notice) -> Option<Change> {
+        match notice {
+            Notice::Room { network, bytes } => {
+                self.rooms.insert(network, bytes);
+                Some(Change::Room)
+            }
+            Notice::Typing { network, chat, nicks } => {
+                self.writers.insert(Place { network, chat }, nicks);
+                Some(Change::Writers)
+            }
+            _ => None,
         }
     }
 

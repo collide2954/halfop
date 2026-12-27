@@ -451,6 +451,19 @@ const ADD_NETWORK: [&[&str]; 2] = [&["mousemove", "20", "23", "click", "1"], &AW
 const OPEN_CHAT: [&[&str]; 1] =
     [&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]];
 
+/// A text of more than one message.
+const TWO_MESSAGES: &str = "I have the same laptop, and the second screen works since the last update of mesa. \
+    Before that, it was black after each start, and I had to pull the cable and put it in again. \
+    What helped me for some weeks was the older kernel, because you can select it in the menu at the start. \
+    Now I use the new one again, and I have seen no problem for three days. \
+    If yours is still black, look at the journal of the last start, and send the part with the graphics card to the \
+    people in the other channel";
+/// A link that does not fit into one message.
+const LONG_LINK: &str = "https://example.org/map?points=\
+    52.5200,13.4050;48.1371,11.5754;50.1109,8.6821;53.5511,9.9937;50.9375,6.9603;48.7758,9.1829;\
+    51.2277,6.7735;51.3397,12.3731;51.0504,13.7373;52.3759,9.7320;49.4521,11.0767;53.0793,8.8017;\
+    51.5136,7.4653;51.4556,7.0116;49.4875,8.4660;49.0069,8.4037;50.3569,7.5890;54.3233,10.1228;\
+    51.9607,7.6261;47.9990,7.8421;50.8278,12.9214;50.9848,11.0299;49.8728,8.6512;54.0924,12.0991";
 const SLASH: [&[&str]; 2] = [OPEN_CHAT[0], &["type", "/"]];
 const TAB: [&[&str]; 3] = [OPEN_CHAT[0], &["type", "thanks a"], &["key", "Tab"]];
 
@@ -893,6 +906,31 @@ fn writing_scenes(full: &Scene) -> Vec<Scene> {
             name: "typing-several",
             looks: ONE,
             writers: &["adam", "beth", "carl", "dana"],
+            ..full.clone()
+        },
+        // The number is at the end of the line that always has its space.
+        Scene {
+            name: "length",
+            looks: &LOOKS,
+            steps: &[
+                OPEN_CHAT[0],
+                &["type", "--delay", "2", TWO_MESSAGES],
+                // On a busy computer, the last letters can take longer than a still picture.
+                &["key", "End"],
+            ],
+            writers: &["adam", "beth"],
+            ..full.clone()
+        },
+        Scene {
+            name: "long-link",
+            looks: &[LIGHT, DARK, PHONE],
+            steps: &[
+                OPEN_CHAT[0],
+                &["type", "--delay", "2", LONG_LINK],
+                &["key", "Return"],
+                // After Enter, the button shows its focus only sometimes, and after this key it never does.
+                &["key", "Tab"],
+            ],
             ..full.clone()
         },
         // The answer to `/whois` is in the chat of the question.

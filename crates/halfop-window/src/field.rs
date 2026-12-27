@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
-use gtk::{gdk, glib};
+use gtk::{AccessibleAnnouncementPriority as Priority, gdk, glib};
 
+use crate::announce::announce;
 use crate::completion::{Choice, Reach, Word};
 use crate::lists::{after_layout, explain_cut};
 use crate::person;
@@ -17,6 +18,9 @@ pub struct Field {
     pub area: gtk::Box,
     /// The text in the line above the field.
     above: gtk::Label,
+    /// The number of messages that a long text needs, at the end of the line above.
+    length: gtk::Label,
+    messages: Cell<usize>,
     nick: gtk::Label,
     view: gtk::TextView,
     hint: gtk::Label,
@@ -80,27 +84,13 @@ impl Field {
         waiting.append(&count);
         waiting.append(&button);
         row.append(&waiting);
-        let (line, above) = line_above();
+        let (line, above, length) = line_above();
         let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
         area.append(&line);
         area.append(&row);
         let shown = hint.clone();
         view.buffer().connect_changed(move |buffer| shown.set_visible(buffer.char_count() == 0));
-        // The view measures a shorter text only in the next layout, which is too late for the height of the field in the
-        // same layout. Without a second one, the field could stay as high as the sent text.
-        let resized = view.downgrade();
-        let length = Cell::new(0);
-        view.buffer().connect_changed(move |buffer| {
-            let is_shorter = buffer.char_count() < length.replace(buffer.char_count());
-            let Some(view) = resized.upgrade().filter(|_| is_shorter) else { return };
-            view.queue_resize();
-            let again = view.downgrade();
-            after_layout(&view, move || {
-                if let Some(view) = again.upgrade() {
-                    view.queue_resize();
-                }
-            });
-        });
+        follow_text(&view);
         let suggestions = Suggestions::new(&view, &row);
         let list = Rc::clone(&suggestions);
         let text = view.downgrade();
@@ -127,6 +117,8 @@ impl Field {
         Self {
             area,
             above,
+            length,
+            messages: Cell::default(),
             nick,
             view,
             hint,
@@ -202,6 +194,21 @@ impl Field {
         self.show_above();
     }
 
+    /// Says how many messages the text needs, near the limit for one and above it.
+    pub fn show_length(&self, messages: Option<usize>) {
+        let count = messages.unwrap_or_default();
+        let before = self.messages.replace(count);
+        if count == before {
+            return;
+        }
+        let number = u32::try_from(count).unwrap_or(u32::MAX);
+        let text = ngettext("%d message", "%d messages", number).replace("%d", &count.to_string());
+        if count > before && count > 1 {
+            announce(&self.view, &text, Priority::Low);
+        }
+        self.length.set_text(if count > 0 { &text } else { "" });
+    }
+
     fn show_above(&self) {
         let (help, writers) = (self.help.borrow(), self.writers.borrow());
         self.above.set_text(if help.is_empty() { &writers } else { &help });
@@ -220,18 +227,47 @@ impl Field {
     }
 }
 
+/// Keeps the height and the visible part of the view right after each change of its text.
+fn follow_text(view: &gtk::TextView) {
+    let changed = view.downgrade();
+    let letters = Cell::new(0);
+    view.buffer().connect_changed(move |buffer| {
+        let is_shorter = buffer.char_count() < letters.replace(buffer.char_count());
+        let Some(view) = changed.upgrade() else { return };
+        // The view measures a shorter text only in the next layout, which is too late for the height of the field in the
+        // same layout. Without a second one, the field could stay as high as the sent text.
+        if is_shorter {
+            view.queue_resize();
+        }
+        let changed = view.downgrade();
+        after_layout(&view, move || {
+            let Some(view) = changed.upgrade() else { return };
+            if is_shorter {
+                view.queue_resize();
+            }
+            // GTK shows the cursor only after a change by the user, and not always when the field also grows.
+            view.scroll_mark_onscreen(&view.buffer().get_insert());
+        });
+    });
+}
+
 /// The line above the field with its text. It has the same height without a text and with letters of any font, so the
 /// messages never move.
-fn line_above() -> (gtk::Overlay, gtk::Label) {
+fn line_above() -> (gtk::Overlay, gtk::Label, gtk::Label) {
     let text = gtk::Label::builder()
         .xalign(0.0)
+        .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["quiet"])
         .build();
     explain_cut(&text);
+    let length = gtk::Label::builder().css_classes(["quiet"]).build();
+    let texts = gtk::Box::builder().spacing(12).build();
+    texts.append(&text);
+    texts.append(&length);
     let line = gtk::Overlay::builder().child(&gtk::Label::new(None)).css_classes(["above"]).build();
-    line.add_overlay(&text);
-    (line, text)
+    line.add_overlay(&texts);
+    (line, text, length)
 }
 
 #[cfg(test)]
@@ -243,6 +279,18 @@ impl Field {
 
     pub fn text_above(&self) -> glib::GString {
         self.above.text()
+    }
+
+    /// Whether the user can see the cursor in the text.
+    pub fn shows_cursor(&self) -> bool {
+        let buffer = self.view.buffer();
+        let cursor = self.view.iter_location(&buffer.iter_at_offset(buffer.cursor_position()));
+        let visible = self.view.visible_rect();
+        cursor.y() >= visible.y() && cursor.y() + cursor.height() <= visible.y() + visible.height()
+    }
+
+    pub fn length(&self) -> glib::GString {
+        self.length.text()
     }
 
     pub fn is_focused(&self) -> bool {
@@ -286,6 +334,15 @@ mod tests {
         assert_eq!((height(), width()), (empty_height, empty_width));
         field.show_writers(&[]);
         assert_eq!(field.above.text(), "");
+
+        field.show_hint(Some(&long));
+        for (messages, text) in [(Some(1), "1 message"), (Some(12), "12 messages"), (None, "")] {
+            field.show_length(messages);
+            screen::frames(&window, 2);
+            assert_eq!(field.length.text(), text);
+            assert!(!field.length.layout().is_ellipsized());
+            assert_eq!((height(), width()), (empty_height, empty_width), "{text}");
+        }
     }
 
     #[gtk::test]

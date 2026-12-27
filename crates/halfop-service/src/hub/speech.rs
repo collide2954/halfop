@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use halfop_irc::{Failure, Form, Moment, is_service};
-use halfop_link::{Delivery, Kind, Line, Notice, State};
+use halfop_link::{Delivery, Kind, Line, Notice, State, length};
 
 use super::{Hub, Talk, WindowId};
 use crate::command;
@@ -105,7 +105,11 @@ impl Hub {
         {
             return Err("Not sent, because you are not in this channel".to_owned());
         }
-        let parts = client.split(to, text, form);
+        let limit = length::limit(client.room(), to, form == Form::Action);
+        if length::has_long_link(text, limit) {
+            return Err("This link is too long for one message".to_owned());
+        }
+        let parts = length::messages(text, limit);
         if parts.len() > MOST_MESSAGES {
             return Err(format!("This text needs {} messages, which is too many", parts.len()));
         }

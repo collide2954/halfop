@@ -31,7 +31,7 @@ use crate::peek::Card;
 use crate::people::People;
 use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
-use crate::sending::{self, Plan};
+use crate::sending::{self, Goal, Plan};
 use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
 use crate::status::{self, Action, Problem, StatusBanner, StatusPage};
@@ -707,6 +707,7 @@ impl Window {
                         self.old.update(|old| Old { has_members: true, ..old });
                     }
                     Some(Change::Writers) => self.show_writers(),
+                    Some(Change::Room) => self.show_lengths(),
                     Some(Change::Open(place)) => self.show_wanted(place),
                     Some(Change::Problem(text)) => self.show_problem(&text),
                     Some(Change::Returned { place, text, reason }) => {
@@ -1204,6 +1205,7 @@ impl Window {
         let nick = network.map_or("", |network| &network.nick);
         self.conversation.field.set_chat(&field_hint(place), nick);
         self.show_writers();
+        self.show_lengths();
         self.header.show_menu(if place.chat.is_empty() {
             network.map(|network| Menu::Network(NetworkMenu::of(network)))
         } else {
@@ -1414,7 +1416,9 @@ impl Window {
     /// Sends the text in the field. A long one needs an answer first.
     fn send_text(self: &Rc<Self>, pane: Pane) {
         let Some(place) = self.place_in(pane) else { return };
-        match sending::plan(&self.talk(pane).0.field.text()) {
+        let room = self.model.borrow().room(&place);
+        let goal = Goal { chat: &place.chat, room };
+        match sending::plan(&self.talk(pane).0.field.text(), goal) {
             Plan::Nothing => {}
             Plan::Send(text) => self.send(pane, &place, text),
             Plan::Ask(text) => {
@@ -1425,6 +1429,9 @@ impl Window {
                     }
                 });
                 dialogs::ask(&question, &self.frame);
+            }
+            Plan::LongLink(limit) => {
+                dialogs::ask(&sending::long_link(limit), &self.frame);
             }
             Plan::TooLong(messages) => {
                 dialogs::ask(&sending::refusal(messages), &self.frame);

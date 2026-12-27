@@ -4,6 +4,7 @@
 //! the background part sends a [`Notice`]. The first message of each side names the [`VERSION`].
 
 pub mod commands;
+pub mod length;
 
 use std::fmt::{self, Debug, Formatter};
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 13;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -258,6 +259,12 @@ pub enum Notice {
     /// A network is new, or its nick or its state has changed.
     Network {
         network: Network,
+    },
+    /// The bytes that a message on this network has for its text and the name of its chat together, as
+    /// [`length::limit`] wants it. They depend on the nick and the address of the user.
+    Room {
+        network: String,
+        bytes: usize,
     },
     NetworkRemoved {
         network: String,

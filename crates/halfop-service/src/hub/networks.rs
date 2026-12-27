@@ -52,6 +52,7 @@ impl Hub {
             question: None,
             people,
             writers: Vec::new(),
+            room: 0,
             asker: None,
             attempts: 0,
             online: None,

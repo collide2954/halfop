@@ -1,9 +1,10 @@
-//! Shows who writes in a chat, and says that the user does.
+//! What the line above each field says about the people who write, and about the text of the user.
 
 use halfop_link::Request;
 
 use super::Window;
 use crate::model::{Pane, Place};
+use crate::sending::{self, Goal};
 
 impl Window {
     /// Shows in each field who else writes in its chat.
@@ -12,6 +13,18 @@ impl Window {
         for pane in Pane::ALL {
             let writers = model.pane(pane).and_then(|open| model.writers.get(&open.place));
             self.talk(pane).0.field.show_writers(writers.map_or(&[], Vec::as_slice));
+        }
+    }
+
+    /// Says at each field how many messages its text needs.
+    pub(super) fn show_lengths(&self) {
+        let model = self.model.borrow();
+        for pane in Pane::ALL {
+            let field = &self.talk(pane).0.field;
+            field.show_length(model.pane(pane).and_then(|open| {
+                let goal = Goal { chat: &open.place.chat, room: model.room(&open.place) };
+                sending::count(&field.text(), goal)
+            }));
         }
     }
 

@@ -539,22 +539,24 @@ fn a_waiting_message_can_be_taken_back() {
 }
 
 #[test]
-fn a_long_text_becomes_messages_that_the_server_does_not_cut() {
+fn a_message_that_uses_the_whole_room_is_not_cut() {
+    // Others get the line with the nick and the address of the sender.
+    let line = |text: &str| format!(":ada!~a@home.test PRIVMSG #rust :{text}\r\n").len();
     let mut world = World::in_channel("");
-    let text = "word and more words ".repeat(60);
-    let parts = world.client.split("#rust", &format!("first\n\n{text}"), Form::Message);
-    assert_eq!(parts[0], "first");
-    assert!(parts.len() > 3);
-    for part in &parts {
-        world.act(|client, now| client.say(1, "#rust", part, Form::Message, now));
-    }
-    world.wait(60);
-    for line in world.sent.iter().filter(|line| line.starts_with("PRIVMSG")) {
-        assert!(format!(":ada!~a@home.test {line}\r\n").len() <= 512);
-    }
-    assert_eq!(parts[1..].concat().replace(' ', ""), text.replace(' ', ""));
-    let action = world.client.split("#rust", &"a".repeat(2000), Form::Action);
-    assert!(action[0].len() < 512 - "PRIVMSG #rust :\u{1}ACTION \u{1}".len());
+    let text = "a ".repeat(256)[.."#rust".len().abs_diff(world.client.room())].to_owned();
+    assert_eq!(line(&text), 512);
+    world.act(|client, now| client.say(1, "#rust", &text, Form::Message, now));
+    assert_eq!(world.sent.last(), Some(&format!("PRIVMSG #rust :{text}")));
+}
+
+#[test]
+fn a_new_name_or_address_changes_the_room() {
+    let mut world = World::in_channel("chghost");
+    let before = world.client.room();
+    world.receive(":ada!~a@home.test NICK ada_l");
+    assert_eq!(world.client.room(), before - 2);
+    world.receive(":ada_l!~a@home.test CHGHOST ~a user/ada");
+    assert_eq!(world.client.room(), before - 2 + "home.test".len() - "user/ada".len());
 }
 
 #[test]

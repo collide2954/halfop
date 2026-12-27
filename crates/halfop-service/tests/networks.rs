@@ -178,6 +178,9 @@ fn an_account_can_come_and_go() {
     let home = "Home".to_owned();
     world.request(change(NetworkSettings { name: home.clone(), ..settings.clone() }, None));
     assert!(world.effects.contains(&Effect::MovePassword { from: name(), to: home.clone() }));
+    // The windows know the length of a message by the name of its network.
+    let has_room = |effect: &Effect| matches!(effect, Effect::Notice { notice: Notice::Room { network, .. }, .. } if *network == home);
+    assert!(world.effects.iter().any(has_room));
     world.request(Request::ChangeNetwork { network: home, settings, password: None });
     world.effects.clear();
     world.request(change(network(), None));

@@ -57,6 +57,7 @@ impl Window {
             field.connect_changed(move || {
                 if let Some(window) = weak.upgrade() {
                     window.keep_draft_soon(pane);
+                    window.show_lengths();
                 }
             });
             let weak = Rc::downgrade(self);
@@ -135,6 +136,7 @@ impl Window {
         let nick = model.network(&place.network).map_or("", |network| &network.nick);
         self.card.conversation.field.set_chat(&super::field_hint(place), nick);
         self.show_writers();
+        self.show_lengths();
         if !self.card.is_open() {
             self.card.set_open(true);
         }

@@ -4,7 +4,7 @@ use halfop_link::{Preferences, PrivacySettings};
 
 use super::*;
 use crate::model::Pane;
-use crate::screen::{press, type_text};
+use crate::screen::{press, type_text, xdotool};
 
 /// The rows of a closed list.
 const NONE: [&str; 0] = [];
@@ -262,4 +262,54 @@ fn others_hear_only_of_text_from_the_user() {
     // The draft of another chat is no new text.
     stage.window.conversation.field.set_text("a draft");
     assert_eq!(heard(), [true; 0]);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_count_of_messages_appears_near_the_limit() {
+    let stage = Stage::for_writing();
+    let field = &stage.window.conversation.field;
+    let room = |bytes| stage.tell(Notice::Room { network: "Test".to_owned(), bytes });
+    room("#fedora".len() + 100);
+    stage.write(&"a".repeat(90));
+    assert_eq!(field.length(), "");
+    stage.write("a");
+    assert_eq!(field.length(), "1 message");
+    stage.write(&"a".repeat(10));
+    assert_eq!(field.length(), "2 messages");
+    // A new nick can change the length.
+    room("#fedora".len() + 200);
+    assert_eq!(field.length(), "");
+    room("#fedora".len() + 100);
+    press(&["Return"]);
+    stage.wait_for_text("");
+    assert_eq!(field.length(), "");
+    assert_eq!(stage.said().len(), 1);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_field_follows_a_long_text() {
+    let stage = Stage::for_writing();
+    let field = &stage.window.conversation.field;
+    // The view moves to the cursor within some frames.
+    let wait = |what: &str| {
+        frames(&stage.window.frame, 5);
+        let end = Instant::now() + LIMIT;
+        while !field.shows_cursor() {
+            assert!(Instant::now() < end, "{what}");
+            frames(&stage.window.frame, 1);
+        }
+    };
+    for text in ["1234567890".repeat(80), "some words ".repeat(80)] {
+        xdotool(&["type", "--delay", "2", &text]);
+        stage.wait_for_text(&text);
+        wait("after quick typing");
+        field.clear();
+        frames(&stage.window.frame, 5);
+        field.set_text(&text);
+        wait("after a draft");
+        field.clear();
+        frames(&stage.window.frame, 5);
+    }
 }

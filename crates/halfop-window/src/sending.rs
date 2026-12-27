@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
+use halfop_link::length;
 
 /// The number of messages that go out without a question.
 const FEW: usize = 3;
 /// The limits of the background part for one text.
 const MOST: usize = 500;
 const LONGEST: usize = 64 * 1024;
-/// The bytes of one message that each network allows.
-const MESSAGE: usize = 400;
 /// The background part sends some messages at once, and then waits before each other one.
 const AT_ONCE: usize = 5;
 const PAUSE: Duration = Duration::from_secs(2);
@@ -24,6 +23,46 @@ pub enum Plan {
     Ask(Text),
     /// The number of messages is too large for a chat.
     TooLong(usize),
+    /// A link does not fit into one message, which has space for this number of letters.
+    LongLink(usize),
+}
+
+/// Where a text goes, and how much space its messages have there.
+#[derive(Clone, Copy, Debug)]
+pub struct Goal<'a> {
+    pub chat: &'a str,
+    /// The bytes for the text of a message and the name of the chat.
+    pub room: usize,
+}
+
+impl Goal<'_> {
+    /// The text that goes to the chat, and the length of its messages. The text of a command does not go there.
+    fn messages<'a>(&self, text: &'a str) -> Option<(&'a str, usize)> {
+        let limit = |is_action| length::limit(self.room, self.chat, is_action);
+        let is_word = |text: &str| text.starts_with(char::is_alphabetic);
+        let Some(command) = text.strip_prefix('/').filter(|_| !text.trim_end().contains('\n'))
+        else {
+            return Some((text, limit(false)));
+        };
+        if command.strip_prefix('/').is_some_and(is_word) {
+            return Some((command, limit(false)));
+        }
+        if !is_word(command) {
+            return Some((text, limit(false)));
+        }
+        let (name, text) = command.split_once(char::is_whitespace)?;
+        (name.to_lowercase() == "me").then(|| (text.trim(), limit(true)))
+    }
+}
+
+/// The number of messages, once a text comes near the end of the first one. A text that stays here has none.
+pub fn count(text: &str, goal: Goal<'_>) -> Option<usize> {
+    // Nobody can send a longer text, and a count of it takes time.
+    let (text, limit) = goal
+        .messages(text)
+        .filter(|(text, limit)| text.len() <= LONGEST && !length::has_long_link(text, *limit))?;
+    let count = length::messages(text, limit).len();
+    (count > 1 || count == 1 && text.len() > limit - limit / 10).then_some(count)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,12 +75,16 @@ pub struct Text {
     has_command: bool,
 }
 
-pub fn plan(text: &str) -> Plan {
+pub fn plan(text: &str, goal: Goal<'_>) -> Plan {
     let lines: Vec<_> = text.lines().filter(|line| !line.trim().is_empty()).collect();
-    let messages = lines.iter().map(|line| line.len().div_ceil(MESSAGE)).sum();
-    if messages == 0 {
+    if lines.is_empty() {
         return Plan::Nothing;
     }
+    let messages = match goal.messages(text) {
+        Some((text, limit)) if length::has_long_link(text, limit) => return Plan::LongLink(limit),
+        Some((text, limit)) => length::messages(text, limit).len(),
+        None => 1,
+    };
     if messages > MOST || text.len() > LONGEST {
         return Plan::TooLong(messages);
     }
@@ -59,7 +102,11 @@ pub fn plan(text: &str) -> Plan {
 pub fn question(text: &Text, send: impl FnOnce() + 'static) -> adw::AlertDialog {
     let count = u32::try_from(text.messages).unwrap_or(u32::MAX);
     let title = ngettext("Send %d Message?", "Send %d Messages?", count);
-    let mut parts = vec![gettext("Each line becomes a message of its own.")];
+    let mut parts = vec![if text.is_plain {
+        gettext("Each line becomes a message of its own.")
+    } else {
+        gettext("The text is too long for one message.")
+    }];
     let wait = PAUSE * u32::try_from(text.messages.saturating_sub(AT_ONCE)).unwrap_or(u32::MAX);
     if let Some(time) = duration(wait) {
         // Translators: {time} is a text such as "20 seconds" or "3 minutes".
@@ -99,6 +146,18 @@ pub fn refusal(messages: usize) -> adw::AlertDialog {
     dialog
 }
 
+/// Says why a link stays in the field.
+pub fn long_link(limit: usize) -> adw::AlertDialog {
+    let text = gettext("A message has space for %d letters on this network.");
+    let dialog = adw::AlertDialog::new(
+        Some(&gettext("This Link Is Too Long for a Message")),
+        Some(&text.replace("%d", &limit.to_string())),
+    );
+    dialog.add_response("close", &gettext("Close"));
+    dialog.set_close_response("close");
+    dialog
+}
+
 /// A time in words. A few seconds are not worth a word.
 fn duration(time: Duration) -> Option<String> {
     let seconds = time.as_secs();
@@ -117,6 +176,13 @@ fn duration(time: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each message has space for 395 letters.
+    const GOAL: Goal<'_> = Goal { chat: "#rust", room: 400 };
+
+    fn plan(text: &str) -> Plan {
+        super::plan(text, GOAL)
+    }
 
     fn text(text: &str, messages: usize) -> Text {
         let is_plain = text.contains('\n');
@@ -138,7 +204,36 @@ mod tests {
         let long = "word ".repeat(300).trim_end().to_owned();
         assert_eq!(plan(&long), Plan::Ask(text(&long, 4)));
         assert_eq!(plan(&"a\n".repeat(501)), Plan::TooLong(501));
-        assert_eq!(plan(&"a".repeat(70_000)), Plan::TooLong(175));
+        assert_eq!(plan(&"a".repeat(70_000)), Plan::TooLong(178));
+    }
+
+    #[test]
+    fn a_link_that_does_not_fit_stays_in_the_field() {
+        let link = |length| format!("https://example.org/{}", "a".repeat(length));
+        assert_eq!(
+            plan(&format!("see {}", link(300))),
+            Plan::Send(text(&format!("see {}", link(300)), 1))
+        );
+        assert_eq!(plan(&format!("see {}", link(400))), Plan::LongLink(395));
+        assert_eq!(plan(&format!("/me reads {}", link(400))), Plan::LongLink(386));
+    }
+
+    #[test]
+    fn a_count_appears_near_the_end_of_a_message() {
+        let count = |text: &str| count(text, GOAL);
+        let long = |length| "a".repeat(length);
+        assert_eq!(count(""), None);
+        assert_eq!(count(&long(350)), None);
+        assert_eq!(count(&long(357)), Some(1));
+        assert_eq!(count(&long(395)), Some(1));
+        assert_eq!(count(&long(396)), Some(2));
+        assert_eq!(count("one\ntwo\n"), Some(2));
+        assert_eq!(count(&format!("/me {}", long(387))), Some(2), "the form needs space too");
+        assert_eq!(count(&format!("//{}", long(394))), Some(1), "the first slash stays here");
+        assert_eq!(count(&format!("/topic {}", long(500))), None);
+        assert_eq!(count(&format!("/etc/{}", long(500))), None, "Halfop does not send it");
+        assert_eq!(count(&long(70_000)), None);
+        assert_eq!(count(&format!("https://{}", long(400))), None, "it stays in the field");
     }
 
     #[test]
