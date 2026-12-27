@@ -25,9 +25,9 @@ pub struct Sidebar {
 }
 
 #[derive(Clone, Debug)]
-struct ChatRow {
+pub struct ChatRow {
     place: Place,
-    row: gtk::ListBoxRow,
+    pub row: gtk::ListBoxRow,
     /// The signs before the name of a channel, in a column of their own.
     sign: gtk::Label,
     name: gtk::Label,
@@ -39,14 +39,14 @@ struct ChatRow {
 
 /// The messages in a row that the user has not seen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct News {
-    unread: u32,
+pub struct News {
+    pub unread: u32,
     /// The messages for the user, which are mentions and private messages.
-    count: u32,
+    pub count: u32,
 }
 
 impl News {
-    const fn of(chat: &Chat) -> Self {
+    pub const fn of(chat: &Chat) -> Self {
         // The page of a network has only notices.
         if chat.name.is_empty() {
             return Self { unread: 0, count: 0 };
@@ -190,6 +190,7 @@ impl ChatRow {
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
+        lists::explain_cut(&name);
         let offline = image("network-offline-symbolic", &gettext("Not connected"));
         let count = gtk::Label::builder().valign(gtk::Align::Center).css_classes(["count"]).build();
         let arrow = gtk::Button::builder()
@@ -218,6 +219,24 @@ impl ChatRow {
         Self { place, row, sign, name, offline, count, arrow }
     }
 
+    /// A row for the list of [`crate::jump`]. The chats of all networks are together there, so each one names its own.
+    pub fn for_jump(network: &Network, chat: &Chat) -> Self {
+        let row = Self::new(network, chat, &(Rc::new(|_: &str| ()) as Fold));
+        row.fill(network, chat, false);
+        row.row.remove_css_class("network");
+        row.arrow.set_visible(false);
+        let Some(content) = row.count.parent() else { return row };
+        if chat.name.is_empty() {
+            // The names of all rows start at one edge.
+            let sign = image("network-server-symbolic", &gettext("Network"));
+            sign.insert_before(&content, Some(&row.name));
+        } else {
+            let network = gtk::Label::builder().label(&network.name).css_classes(["quiet"]).build();
+            network.insert_before(&content, Some(&row.offline));
+        }
+        row
+    }
+
     fn is_folded(&self) -> bool {
         self.arrow.icon_name().is_some_and(|icon| icon == lists::arrow(true))
     }
@@ -242,6 +261,9 @@ impl ChatRow {
         // Only a message for the user has a number. Each private message is one, as a mention is.
         self.count.set_visible(news.count > 0);
         self.count.set_text(&news.count.to_string());
+        // Translators: The number beside a chat, which counts mentions and private messages.
+        let meaning = ngettext("%d message for you", "%d messages for you", news.count);
+        self.count.set_tooltip_text(Some(&meaning.replace("%d", &news.count.to_string())));
         if is_network {
             let action =
                 if is_folded { gettext("Show the chats") } else { gettext("Hide the chats") };

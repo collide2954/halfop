@@ -12,6 +12,7 @@ use halfop_link::{Request, State};
 
 use crate::field::Field;
 use crate::header::Header;
+use crate::jump::{self, Jump};
 use crate::link::{self, Event, Link};
 use crate::lists::{self, List, after_layout};
 use crate::login;
@@ -28,6 +29,8 @@ const NEAR: f64 = 24.0;
 const START_PAUSE: Duration = Duration::from_secs(1);
 /// A new background part that needs longer than this has a problem.
 const RESTART_LIMIT: Duration = Duration::from_secs(8);
+/// The number of chats that a jump offers in the order of their use.
+const MOST_CHATS: usize = 20;
 
 pub struct Window {
     pub frame: adw::ApplicationWindow,
@@ -58,6 +61,8 @@ pub struct Window {
     /// When the user replaced the background part. It is away for a moment.
     restart: Cell<Option<Instant>>,
     memory: RefCell<Memory>,
+    /// The chats that the user had open, with the latest first.
+    last: RefCell<Vec<Place>>,
     /// The current page. There is none before the first answer of the background part.
     page: Cell<Option<Page>>,
     /// The user has asked for the window.
@@ -99,6 +104,7 @@ impl Window {
         let members = Self::members(weak);
         let sender = link.clone();
         let setup = Setup::new(move |request| sender.send(request));
+        setup.explain();
 
         let scroll = conversation(&messages.view);
         let empty = gtk::Label::builder()
@@ -171,6 +177,7 @@ impl Window {
             follows: Cell::new(true),
             background: Cell::default(),
             restart: Cell::default(),
+            last: RefCell::default(),
             memory: RefCell::new(memory),
             page: Cell::new(None),
             is_wanted: Cell::new(false),
@@ -217,7 +224,7 @@ impl Window {
             if let Some(window) = weak.upgrade()
                 && window.page.get() == Some(Page::Setup)
             {
-                window.frame.set_default_size(setup::WIDTH, -1);
+                window.fit_form();
             }
         });
         let weak = Rc::downgrade(self);
@@ -261,6 +268,7 @@ impl Window {
             self.frame.add_action_entries([action]);
         };
         action("add-network", Self::add_network);
+        action("jump", Self::jump);
         action("next-chat", |window| window.step(1));
         action("previous-chat", |window| window.step(-1));
         action("members", |window| {
@@ -328,7 +336,7 @@ impl Window {
             }
             Page::Setup => {
                 self.pages.set_visible_child_name("setup");
-                self.frame.set_default_size(setup::WIDTH, -1);
+                self.fit_form();
             }
             Page::Chats => {
                 self.pages.set_visible_child_name("chats");
@@ -339,6 +347,12 @@ impl Window {
         if self.is_wanted.get() {
             self.frame.present();
         }
+    }
+
+    /// Gives the window the height of the form.
+    fn fit_form(&self) {
+        let height = self.pages.measure(gtk::Orientation::Vertical, setup::WIDTH).1;
+        self.frame.set_default_size(setup::WIDTH, height + self.setup.form.missing_height());
     }
 
     fn handle(self: &Rc<Self>, event: Event) {
@@ -491,6 +505,7 @@ impl Window {
         if self.model.borrow().open.as_ref().is_some_and(|open| open.place == place) {
             return;
         }
+        self.remember_chat();
         let requests = self.model.borrow_mut().open(place);
         for request in requests {
             self.link.send(request);
@@ -501,6 +516,49 @@ impl Window {
         self.show_chats();
         self.show_header();
         self.show_status();
+    }
+
+    /// The next jump offers the chat that the user leaves now.
+    fn remember_chat(&self) {
+        let Some(place) = self.model.borrow().open.as_ref().map(|open| open.place.clone()) else {
+            return;
+        };
+        let mut last = self.last.borrow_mut();
+        last.retain(|other| *other != place);
+        last.insert(0, place);
+        last.truncate(MOST_CHATS);
+    }
+
+    /// Shows the list that goes to a chat by a part of its name.
+    fn jump(self: &Rc<Self>) {
+        if self.model.borrow().networks.is_empty() || self.frame.visible_dialog().is_some() {
+            return;
+        }
+        let (one, other) = (Rc::downgrade(self), Rc::downgrade(self));
+        let search = move |text: &str| {
+            let Some(window) = one.upgrade() else { return Vec::new() };
+            let model = window.model.borrow();
+            let places = jump::find(&model, text, &window.last.borrow());
+            let new = jump::to_join(&model, text, places.is_empty());
+            let row = |place| Some((jump::row(&model, &place)?, place));
+            let known = places.into_iter().filter_map(row);
+            let new = new.into_iter().map(|place| (jump::row_to_join(&place), place));
+            known.chain(new).map(|(row, place)| (place, row)).collect()
+        };
+        let jump = Jump::new(search, move |place| {
+            let Some(window) = other.upgrade() else { return };
+            if window.model.borrow().chat(&place).is_some() {
+                window.start_chat(place);
+                window.enter_chat();
+            } else {
+                // The channel opens once the user is in it.
+                window.link.send(Request::Join { network: place.network, channel: place.chat });
+            }
+        });
+        jump.dialog.present(Some(&self.frame));
+        // The list lives as long as its dialog.
+        let keep = RefCell::new(Some(Rc::clone(&jump)));
+        jump.dialog.connect_closed(move |_| drop(keep.take()));
     }
 
     fn step(&self, by: isize) {
@@ -532,7 +590,7 @@ impl Window {
         self.frame.set_title(Some(&format!("{name} – Halfop")));
         self.header.show(name, chat.map_or("", |chat| &chat.topic));
         let hint = if place.chat.is_empty() {
-            gettext("Command")
+            gettext("Command, such as /join #fedora")
         } else {
             gettext("Message {chat}").replace("{chat}", name)
         };
@@ -836,6 +894,7 @@ fn page_stack(
 
 fn menu_bar() -> adw::HeaderBar {
     let menu = gio::Menu::new();
+    menu.append(Some(&gettext("_Go to a Chat…")), Some("win.jump"));
     menu.append(Some(&gettext("Add a _Network…")), Some("win.add-network"));
     let end = gio::Menu::new();
     end.append(Some(&gettext("_Quit and Disconnect")), Some("app.quit"));
@@ -844,7 +903,7 @@ fn menu_bar() -> adw::HeaderBar {
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
         .primary(true)
-        .tooltip_text(gettext("Menu"))
+        .tooltip_text(gettext("Menu (F10)"))
         .build();
     button.update_property(&[gtk::accessible::Property::Label(&gettext("Menu"))]);
     let add = gtk::Button::builder()

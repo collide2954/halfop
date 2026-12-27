@@ -2,6 +2,7 @@
 //!
 //! The test needs Xvfb, `ImageMagick`, `xdotool` and the fonts of Fedora, so it runs in the container of CI:
 //! `cargo test -p halfop-window --test look -- --ignored`. With `HALFOP_LOOK=approve`, it writes the pictures.
+//! `HALFOP_SCENES=jump` draws only the scenes whose name starts with `jump`.
 
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
@@ -20,7 +21,7 @@ use halfop_link::{
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
 const TOLERANCE: f64 = 0.1;
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// 28 December 2026, 20:14 in UTC.
 const START: i64 = 1_798_488_840_000;
@@ -269,6 +270,19 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             ..full.clone()
         },
         Scene { name: "menu", looks: BOTH, steps: &[&["key", "F10"]], ..full.clone() },
+        Scene { name: "jump", looks: BOTH, steps: &[&["key", "ctrl+k"]], ..full.clone() },
+        Scene {
+            name: "jump-found",
+            looks: ONE,
+            steps: &[&["key", "ctrl+k"], &["type", "de"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "jump-narrow",
+            looks: NARROW,
+            steps: &[&["key", "ctrl+k"], &["type", "python"]],
+            ..full.clone()
+        },
         Scene { name: "twelve-hours", has_24_hours: false, looks: ONE, ..full.clone() },
         Scene { name: "twelve-hours-narrow", has_24_hours: false, ..narrow.clone() },
         narrow,
@@ -372,6 +386,20 @@ fn start_display() -> (Running, String) {
     (Running(display), format!(":{}", number.trim()))
 }
 
+/// Tells what a program without a window waits for, and what it said.
+fn state(program: &mut Child) -> String {
+    let mut state = String::new();
+    for thread in
+        fs::read_dir(format!("/proc/{}/task", program.id())).into_iter().flatten().flatten()
+    {
+        let read = |name: &str| fs::read_to_string(thread.path().join(name)).unwrap_or_default();
+        writeln!(state, "{} waits in {}", read("comm").trim(), read("wchan")).unwrap();
+    }
+    let _ = program.kill();
+    program.stderr.take().unwrap().read_to_string(&mut state).unwrap();
+    state
+}
+
 fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     let folder = tempfile::tempdir().unwrap();
     let path = |name: &str| folder.path().join(name);
@@ -415,7 +443,7 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
         if let Some(window) = windows.lines().last() {
             break window.to_owned();
         }
-        assert!(Instant::now() < end, "no window");
+        assert!(Instant::now() < end, "{} has no window\n{}", scene.name, state(&mut program.0));
         thread::sleep(Duration::from_millis(50));
     };
     let (width, height) = (look.size.0.to_string(), look.size.1.to_string());
@@ -510,7 +538,8 @@ fn each_screen_looks_as_approved() {
     let is_approval = std::env::var_os("HALFOP_LOOK").is_some_and(|value| value == "approve");
     let (_display, display) = start_display();
     let mut problems = String::new();
-    for scene in scenes() {
+    let wanted = std::env::var("HALFOP_SCENES").unwrap_or_default();
+    for scene in scenes().into_iter().filter(|scene| scene.name.starts_with(&wanted)) {
         for look in scene.looks {
             let name = format!("{}-{}.png", scene.name, look.name);
             let picture = result.join(&name);

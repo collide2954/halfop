@@ -361,6 +361,18 @@ fn text_that_moves_is_redrawn_as_a_whole() {
     }
 }
 
+/// A label that can lose the end of its text shows all of it in a tooltip.
+#[test]
+fn each_text_that_can_be_cut_has_a_hint() {
+    // The topic has a button that shows it. The field has the nick of the user, and the name of the chat above it.
+    let known = [("header.rs", 1), ("field.rs", 2)];
+    for (file, code) in sources() {
+        let cut = code.matches("EllipsizeMode::End").count();
+        let without = known.iter().find(|(name, _)| *name == file).map_or(0, |(_, count)| *count);
+        assert_eq!(cut, code.matches("explain_cut(&").count() + without, "{file}");
+    }
+}
+
 #[test]
 fn each_icon_is_known_and_each_icon_button_has_a_name() {
     let known = BTreeSet::from([
@@ -368,6 +380,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "dialog-warning-symbolic",
         "list-add-symbolic",
         "network-offline-symbolic",
+        "network-server-symbolic",
         "open-menu-symbolic",
         "pan-down-symbolic",
         "pan-end-symbolic",
@@ -379,7 +392,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         for icon in &icons {
             assert!(known.contains(icon), "{file} uses {icon}");
         }
-        let buttons = code.matches("icon_name(\"").count();
+        let buttons = code.matches(".icon_name(\"").count();
         assert!(code.matches("tooltip_text(gettext(").count() >= buttons, "{file}");
         assert!(code.matches("Property::Label(").count() >= buttons, "{file}");
     }

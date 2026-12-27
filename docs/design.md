@@ -87,6 +87,15 @@ Each area has a design for each of its states.
 - The open chat and each chat with a message for the user stay in the list.
 - The window looks the same after a restart.
 
+## Hints
+
+- A button with only an icon has a tooltip, with the shortcut if there is one.
+- A field whose content is not obvious has an example in its name, such as "Channel, such as #fedora".
+- A name that is cut off shows all of its letters in a tooltip.
+- An empty place says what is missing, and offers the next step if there is one.
+- The first form explains the words of IRC. Later screens use them without an explanation.
+- No hint repeats a text that is already visible, and no hint covers the content until the user points at something.
+
 ## Motion
 
 Areas move for 120 ms, and lists appear over 80 ms. New messages, text and the selection never move. The setting of the

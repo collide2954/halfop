@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use gtk::glib;
 use halfop_link::{NetworkSettings, Password, Request};
 
 /// The networks of the list. The last entry of the form is any other server.
@@ -18,6 +17,7 @@ pub const WIDTH: i32 = 420;
 #[derive(Clone, Debug)]
 pub struct Form {
     pub page: adw::PreferencesPage,
+    fields: adw::PreferencesGroup,
     pub button: gtk::Button,
     problem: gtk::Label,
 }
@@ -47,7 +47,16 @@ impl Form {
         let page = adw::PreferencesPage::new();
         page.add(&fields);
         page.add(&end);
-        Self { page, button, problem }
+        Self { page, fields, button, problem }
+    }
+
+    /// The height that the library misses for a text of more than one line. It measures a page without its width.
+    pub fn missing_height(&self) -> i32 {
+        let scroll = self.page.first_child().and_downcast::<gtk::ScrolledWindow>();
+        scroll.and_then(|scroll| scroll.child()).map_or(0, |content| {
+            let height = |width| content.measure(gtk::Orientation::Vertical, width).1;
+            (height(WIDTH) - height(-1)).max(0)
+        })
     }
 }
 
@@ -91,11 +100,11 @@ impl Setup {
             .model(&names)
             .build();
         let server = entry(&gettext("_Server, such as irc.example.org:6697"));
-        let nick = entry(&gettext("_Nick"));
-        nick.set_text(&default_nick());
+        let nick = entry(&gettext("_Nick, which everyone sees"));
         let channel = entry(&gettext("C_hannel, such as #fedora"));
         let is_registered = adw::SwitchRow::builder()
             .title(gettext("This nick is _registered"))
+            .subtitle(gettext("Halfop then logs in with its password"))
             .use_underline(true)
             .build();
         let account = entry(&gettext("_Account"));
@@ -229,6 +238,14 @@ impl Setup {
         }
     }
 
+    /// Explains the words of the form to a person who uses IRC for the first time.
+    pub fn explain(&self) {
+        self.form.fields.set_description(Some(&gettext(
+            "A network has many channels, and a channel is a room for one topic. Your nick is your name there. \
+             It does not have to be your real name.",
+        )));
+    }
+
     /// `run` starts each time that the form gets another height.
     pub fn connect_resized(&self, run: impl Fn() + Clone + 'static) {
         let other = run.clone();
@@ -271,20 +288,13 @@ fn address(text: &str) -> (String, u16) {
 }
 
 /// The channels that a user types with or without their sign.
-fn channels(text: &str) -> Vec<String> {
+pub fn channels(text: &str) -> Vec<String> {
     text.split([' ', ','])
         .filter(|channel| !channel.is_empty())
         .map(|channel| {
             if channel.starts_with(['#', '&']) { channel.to_owned() } else { format!("#{channel}") }
         })
         .collect()
-}
-
-/// The name of the user at this computer, as far as a nick allows it.
-fn default_nick() -> String {
-    let name = glib::user_name();
-    let letters = name.to_string_lossy();
-    letters.chars().filter(char::is_ascii_alphanumeric).take(16).collect()
 }
 
 #[cfg(test)]

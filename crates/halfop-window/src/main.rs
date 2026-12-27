@@ -4,6 +4,7 @@
 mod design;
 mod field;
 mod header;
+mod jump;
 mod link;
 mod lists;
 mod login;
@@ -49,6 +50,7 @@ fn main() -> glib::ExitCode {
             ("win.next-chat", "<Alt>Down"),
             ("win.previous-chat", "<Alt>Up"),
             ("win.members", "F9"),
+            ("win.jump", "<Control>k"),
         ] {
             app.set_accels_for_action(action, &[keys]);
         }

@@ -98,6 +98,18 @@ impl Layout {
     }
 }
 
+/// Shows the whole text of a label in a tooltip while the label has too little space for it.
+pub fn explain_cut(label: &gtk::Label) {
+    label.set_has_tooltip(true);
+    label.connect_query_tooltip(|label, _, _, _, tooltip| {
+        let is_cut = label.layout().is_ellipsized();
+        if is_cut {
+            tooltip.set_text(Some(&label.text()));
+        }
+        is_cut
+    });
+}
+
 /// The list of messages. `open_people` gets the row of people that the user clicks.
 pub fn messages(layout: &Layout, open_people: impl Fn(i64) + 'static) -> List {
     let factory = gtk::SignalListItemFactory::new();
@@ -114,6 +126,7 @@ pub fn messages(layout: &Layout, open_people: impl Fn(i64) + 'static) -> List {
         nick.set_ellipsize(gtk::pango::EllipsizeMode::End);
         // The style sheet decides the width, whatever the nick is.
         nick.set_max_width_chars(1);
+        explain_cut(&nick);
         let content = label("content");
         content.set_xalign(0.0);
         content.set_hexpand(true);
@@ -385,6 +398,7 @@ pub fn members(fold: impl Fn(&str) + 'static) -> Members {
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
+        explain_cut(&name);
         let row = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).build();
         row.append(&name);
         row.append(&gtk::Image::builder().css_classes(["quiet"]).build());
