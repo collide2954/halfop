@@ -186,6 +186,11 @@ impl Conversation {
         self.messages.last_visible(&self.scroll)
     }
 
+    /// Whether the user has the newest messages in front of them.
+    pub fn shows_end(&self) -> bool {
+        self.messages.view.is_mapped() && self.follows()
+    }
+
     /// Whether the messages above the first one are needed soon.
     pub fn is_near_start(&self) -> bool {
         let adjustment = self.scroll.vadjustment();

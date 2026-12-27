@@ -2,13 +2,15 @@
 
 use std::path::PathBuf;
 
-use halfop_link::{Chat, Member, Network};
+use halfop_link::{Chat, Delivery, Kind, Line, Member, Network};
 use tempfile::TempDir;
 
 use super::*;
 use crate::screen::{self, frames};
 
 const LIMIT: Duration = Duration::from_secs(30);
+/// The last line of the first channel that the user has read.
+const SEEN: i64 = 10_000;
 
 struct Stage {
     window: Rc<Window>,
@@ -33,6 +35,20 @@ fn chat(name: &str) -> Chat {
     }
 }
 
+fn line(id: i64, kind: Kind) -> Line {
+    Line {
+        id,
+        // Ten messages in a minute.
+        time: 1_798_488_840_000 + id * 6_000,
+        nick: format!("person{}", id % 7),
+        kind,
+        text: format!("This is message {id}"),
+        is_own: false,
+        is_mention: false,
+        delivery: Delivery::Sent,
+    }
+}
+
 impl Stage {
     /// A window with two channels. The first one is open, and nobody is in it yet.
     fn new() -> Self {
@@ -50,7 +66,7 @@ impl Stage {
             account: None,
             state: State::Online,
             offline_until: None,
-            chats: vec![chat(""), chat("#fedora"), chat("#gtk")],
+            chats: vec![chat(""), Chat { seen: SEEN, ..chat("#fedora") }, chat("#gtk")],
         };
         stage.tell(Notice::Networks { networks: vec![network] });
         stage.resize(1000);
@@ -78,6 +94,27 @@ impl Stage {
         // The display of the test has no shadows, so the frame needs a few pixels.
         self.wait("the size", |window| (width - 12..=width).contains(&window.frame.width()));
         frames(&self.window.frame, 5);
+    }
+
+    fn answer(&self, lines: Vec<Line>, has_more: bool) {
+        let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
+        self.tell(Notice::History { network, chat, lines, has_more });
+    }
+
+    fn say(&self, id: i64) {
+        let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
+        self.tell(Notice::Line { network, chat, line: line(id, Kind::Message) });
+        frames(&self.window.frame, 3);
+    }
+
+    /// The message below the line "New".
+    fn first_new(&self) -> Option<i64> {
+        let rows = self.window.rows();
+        let place = rows.iter().position(|row| *row == Row::Unread)?;
+        rows[place..].iter().find_map(|row| match row {
+            Row::Message { line, .. } => Some(line.id),
+            _ => None,
+        })
     }
 
     fn memory(&self) -> Memory {
@@ -118,4 +155,28 @@ fn the_members_of_a_wide_window_are_as_the_user_left_them() {
             assert_eq!(stage.memory().shows_members, shows, "{case}");
         }
     }
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_word_new_stands_only_above_messages_that_came_while_nobody_read() {
+    let stage = Stage::new();
+    stage.answer((SEEN - 99..=SEEN).map(|id| line(id, Kind::Message)).collect(), false);
+    stage.wait("the focus", |window| window.frame.is_active());
+    frames(&stage.window.frame, 5);
+    stage.say(SEEN + 1);
+    assert_eq!(stage.first_new(), None, "the user reads here");
+
+    let other = gtk::Window::new();
+    other.present();
+    stage.wait("another window", |window| !window.frame.is_active());
+    stage.say(SEEN + 2);
+    stage.say(SEEN + 3);
+    assert_eq!(stage.first_new(), Some(SEEN + 2));
+
+    other.destroy();
+    stage.window.frame.present();
+    stage.wait("the focus", |window| window.frame.is_active());
+    stage.say(SEEN + 4);
+    assert_eq!(stage.first_new(), Some(SEEN + 2), "the place stays until the user leaves the chat");
 }

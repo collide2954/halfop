@@ -423,6 +423,8 @@ impl Window {
             Event::Notice(notice) => {
                 self.forget_drafts(&notice);
                 let now = glib::real_time() / 1000;
+                let is_read = self.frame.is_active() && self.conversation.shows_end();
+                self.model.borrow_mut().is_read = is_read;
                 let change = self.model.borrow_mut().apply(notice, now);
                 match change {
                     Some(Change::Background(background)) => self.meet(background),

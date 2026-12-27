@@ -6,7 +6,7 @@ use halfop_link::{
     Chat, Delivery, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
 };
 
-use crate::rows::Item;
+use crate::rows::{Item, is_new};
 
 /// The number of lines in one request.
 const PAGE: u32 = 200;
@@ -25,8 +25,10 @@ pub struct Place {
 pub struct OpenChat {
     pub place: Place,
     pub items: Vec<Item>,
-    /// The last line that the user had seen when the chat opened.
+    /// The last line that the user saw before the word "New". A chat without this word moves it on.
     pub seen: i64,
+    /// A line that has the word "New" above it or further up. The word stays there until the user leaves the chat.
+    new: Option<i64>,
     /// The last line that was visible since then.
     reached: i64,
     /// The rows of people whose names are visible.
@@ -99,6 +101,8 @@ pub enum Background {
 pub struct Model {
     pub networks: Vec<Network>,
     pub open: Option<OpenChat>,
+    /// The user reads the newest messages of the open chat in the active window.
+    pub is_read: bool,
     /// The old and the new name of a network, until the background part has removed the old one.
     pub renamed: Option<(String, String)>,
     /// What is wrong in the settings file.
@@ -140,6 +144,7 @@ impl Model {
         let members = Request::Members { network: place.network.clone(), chat: place.chat.clone() };
         self.open = Some(OpenChat {
             seen: chat.seen,
+            new: None,
             reached: chat.seen,
             place,
             items: Vec::new(),
@@ -222,11 +227,11 @@ impl Model {
             }
             Notice::Line { network, chat, line } => {
                 // Without the first answer, the line would be there twice.
-                let open = self.opened(&network, &chat)?;
-                if open.is_ready {
-                    open.add(line);
-                }
-                open.is_ready.then_some(Change::Lines)
+                let is_read = self.is_read;
+                let open = self.opened(&network, &chat).filter(|open| open.is_ready)?;
+                open.mark([&line], is_read);
+                open.add(line);
+                Some(Change::Lines)
             }
             Notice::LineChanged { network, chat, line } => {
                 let open = self.opened(&network, &chat)?;
@@ -259,6 +264,7 @@ impl Model {
                 open.has_more = has_more;
                 open.is_loading = false;
                 let is_first = !std::mem::replace(&mut open.is_ready, true);
+                open.mark(&lines, false);
                 open.items.splice(0..0, lines.into_iter().map(Item::Line));
                 Some(if is_first { Change::FirstLines } else { Change::OlderLines })
             }
@@ -339,6 +345,16 @@ impl OpenChat {
     /// The messages of other people that were never visible.
     pub fn news(&self) -> impl Iterator<Item = &Line> {
         self.lines().filter(|line| line.id > self.reached && !line.is_own && line.kind.is_text())
+    }
+
+    /// Decides whether one of these new lines gets the word "New" above it.
+    fn mark<'a>(&mut self, lines: impl IntoIterator<Item = &'a Line>, is_read: bool) {
+        for line in lines {
+            if is_read && self.new.is_none() {
+                self.seen = self.seen.max(line.id);
+            }
+            self.new = self.new.or_else(|| is_new(line, self.seen).then_some(line.id));
+        }
     }
 
     fn first(&self) -> Option<Position> {
@@ -493,6 +509,25 @@ mod tests {
         assert_eq!(history(&mut model, vec![line(9, 4)], false), Some(Change::OlderLines));
         assert_eq!(ids(&model), [9, 11]);
         assert_eq!(model.load_older(), None);
+    }
+
+    #[test]
+    fn a_message_that_the_user_reads_is_not_new() {
+        let mut model = model();
+        history(&mut model, vec![line(9, 1), line(10, 2)], false);
+        let mut add = |is_read, line: Line| {
+            model.is_read = is_read;
+            new_line(&mut model, line);
+            let open = model.open.as_ref().unwrap();
+            let new = open.lines().find(|line| is_new(line, open.seen));
+            new.map(|line| line.id)
+        };
+        assert_eq!(add(true, line(11, 3)), None);
+        assert_eq!(add(false, Line { is_own: true, ..line(12, 4) }), None);
+        assert_eq!(add(true, line(13, 5)), None);
+        assert_eq!(add(false, line(14, 6)), Some(14));
+        assert_eq!(add(true, line(15, 7)), Some(14), "the word stays at its place");
+        assert_eq!(add(false, line(16, 8)), Some(14));
     }
 
     #[test]

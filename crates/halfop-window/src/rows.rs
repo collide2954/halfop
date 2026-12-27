@@ -95,7 +95,7 @@ impl Clock {
 
 /// The rows for the items, which are in the order of their time.
 ///
-/// `seen` is the last line that the user had seen when the chat opened. `opened` has the rows of people
+/// `seen` is the last line that the user saw before the word "New". `opened` has the rows of people
 /// whose names the user wants to see.
 pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Clock) -> Vec<Row> {
     let mut rows = Vec::with_capacity(items.len());
@@ -116,9 +116,7 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
             writer = None;
         }
         if let (true, Some(seen), Item::Line(line)) = (needs_mark, seen, item)
-            && line.id > seen
-            && line.kind.is_text()
-            && !line.is_own
+            && is_new(line, seen)
         {
             rows.push(Row::Unread);
             needs_mark = false;
@@ -192,6 +190,11 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
         }
     }
     rows
+}
+
+/// Whether the word "New" belongs above a line, if it is the first such line after the last one that the user saw.
+pub const fn is_new(line: &Line, seen: i64) -> bool {
+    line.id > seen && line.kind.is_text() && !line.is_own
 }
 
 /// The state of a message when the user has to decide about it.
