@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
 /// The names of the actions, and their usual keys.
-pub const ACTIONS: [(&str, &str); 17] = [
+pub const ACTIONS: [(&str, &str); 20] = [
     ("jump", "Ctrl+K"),
     ("next-unread", "Alt+A"),
     ("next-chat", "Alt+Down"),
@@ -15,6 +15,9 @@ pub const ACTIONS: [(&str, &str); 17] = [
     ("mark-all-as-read", "Shift+Escape"),
     ("move-chat-up", "Alt+Shift+Up"),
     ("move-chat-down", "Alt+Shift+Down"),
+    ("bold", "Ctrl+B"),
+    ("italic", "Ctrl+I"),
+    ("monospace", "Ctrl+E"),
     ("larger-text", "Ctrl++"),
     ("smaller-text", "Ctrl+-"),
     ("usual-text", "Ctrl+0"),

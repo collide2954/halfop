@@ -7,7 +7,9 @@ use gtk::gio;
 
 use super::preferences::{larger, smaller};
 use super::{Page, Window};
+use crate::model::Pane;
 use crate::sidebar::Side;
+use crate::styles::Style;
 use crate::{about, shortcuts, width};
 
 impl Window {
@@ -52,10 +54,21 @@ impl Window {
         });
         action("settings", Self::open_settings);
         action("shortcuts", |window| shortcuts::show(&window.frame));
+        action("bold", |window| window.toggle_style(Style::Bold));
+        action("italic", |window| window.toggle_style(Style::Italic));
+        action("monospace", |window| window.toggle_style(Style::Monospace));
         action("larger-text", |window| window.change_text_size(larger));
         action("smaller-text", |window| window.change_text_size(smaller));
         action("usual-text", |window| window.change_text_size(|_| 100));
         action("close", |window| window.frame.close());
         action("about", |window| about::show(&window.frame));
+    }
+
+    /// Changes the text in the message field with the cursor.
+    fn toggle_style(&self, style: Style) {
+        let fields = Pane::ALL.map(|pane| &self.talk(pane).0.field);
+        if let Some(field) = fields.into_iter().find(|field| field.is_focused()) {
+            field.toggle(style);
+        }
     }
 }

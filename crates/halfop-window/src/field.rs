@@ -11,6 +11,7 @@ use crate::announce::announce;
 use crate::completion::{Choice, Reach, Word};
 use crate::lists::{after_layout, explain_cut};
 use crate::person;
+use crate::styles::{Style, Styles};
 use crate::suggestions::Suggestions;
 use crate::writers;
 
@@ -29,6 +30,7 @@ pub struct Field {
     writers: RefCell<String>,
     /// Completes the word at the cursor.
     suggestions: Rc<Suggestions>,
+    styles: Rc<Styles>,
     /// The number of messages that wait, with a button that stops them.
     waiting: gtk::Box,
     count: gtk::Label,
@@ -92,6 +94,7 @@ impl Field {
         view.buffer().connect_changed(move |buffer| shown.set_visible(buffer.char_count() == 0));
         follow_text(&view);
         let suggestions = Suggestions::new(&view, &row);
+        let styles = styles(&view, &suggestions);
         let list = Rc::clone(&suggestions);
         let text = view.downgrade();
         let keys = gtk::EventControllerKey::new();
@@ -125,6 +128,7 @@ impl Field {
             help: RefCell::default(),
             writers: RefCell::default(),
             suggestions,
+            styles,
             waiting,
             count,
         }
@@ -136,23 +140,18 @@ impl Field {
         self.view.clone().upcast()
     }
 
+    /// The text with the codes of IRC for its styles.
     pub fn text(&self) -> String {
-        let buffer = self.view.buffer();
-        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).into()
+        self.styles.text()
     }
 
     pub fn clear(&self) {
-        self.suggestions.without(|| self.view.buffer().set_text(""));
+        self.suggestions.without(|| self.styles.clear());
     }
 
     /// Shows the draft of another chat. Undo cannot bring back the text of the last one, which can be private.
     pub fn set_text(&self, text: &str) {
-        let buffer = self.view.buffer();
-        self.suggestions.without(|| {
-            buffer.begin_irreversible_action();
-            buffer.set_text(text);
-            buffer.end_irreversible_action();
-        });
+        self.suggestions.without(|| self.styles.set_text(text));
     }
 
     /// Completes the word at the cursor with what `find` returns for it.
@@ -214,6 +213,15 @@ impl Field {
         self.above.set_text(if help.is_empty() { &writers } else { &help });
     }
 
+    pub fn is_focused(&self) -> bool {
+        self.view.has_focus()
+    }
+
+    /// Changes the style of the selected text, or of the next letters.
+    pub fn toggle(&self, style: Style) {
+        self.styles.toggle(style);
+    }
+
     pub fn focus(&self) {
         self.view.grab_focus();
     }
@@ -249,6 +257,15 @@ fn follow_text(view: &gtk::TextView) {
             view.scroll_mark_onscreen(&view.buffer().get_insert());
         });
     });
+}
+
+/// The styles of the text. A new one changes the draft, but opens no list.
+fn styles(view: &gtk::TextView, suggestions: &Rc<Suggestions>) -> Rc<Styles> {
+    let suggestions = Rc::clone(suggestions);
+    let buffer = view.buffer();
+    Styles::new(view, move || {
+        suggestions.without(|| buffer.emit_by_name::<()>("changed", &[]));
+    })
 }
 
 /// The line above the field with its text. It has the same height without a text and with letters of any font, so the
@@ -291,10 +308,6 @@ impl Field {
 
     pub fn length(&self) -> glib::GString {
         self.length.text()
-    }
-
-    pub fn is_focused(&self) -> bool {
-        self.view.has_focus()
     }
 }
 

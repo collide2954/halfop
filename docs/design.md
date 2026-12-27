@@ -212,6 +212,8 @@ says that, and the user selects a chat. The search and the message field are not
 - A person who is away is gray, as in the list of members.
 - A long text becomes several messages, cut between words and never in a link. Near the end of the first one, a gray
   "1 message" appears at the right end of the line above the field, and then "2 messages".
+- `Ctrl+B`, `Ctrl+I` and `Ctrl+E` make the selected text bold, italic or monospace, and the field shows it. Without a
+  selection, they are for the next letters. Signs such as `*this*` stay as the user typed them.
 - A link that does not fit into one message stays in the field, and a dialog says why.
 
 ## Drafts

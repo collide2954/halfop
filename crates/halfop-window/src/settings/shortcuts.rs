@@ -32,6 +32,8 @@ pub(super) fn page(rows: &Rc<Rows>) -> adw::PreferencesPage {
         "mark-all-as-read",
     ]);
     page.add(&group(&gettext("Chats"), &widgets(&chats)));
+    let field = of(&["bold", "italic", "monospace"]);
+    page.add(&group(&gettext("Message Field"), &widgets(&field)));
     let window =
         of(&["larger-text", "smaller-text", "usual-text", "settings", "shortcuts", "close"]);
     page.add(&group(&gettext("Window"), &widgets(&window)));

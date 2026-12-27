@@ -492,6 +492,23 @@ const LONG_LINK: &str = "https://example.org/map?points=\
     51.2277,6.7735;51.3397,12.3731;51.0504,13.7373;52.3759,9.7320;49.4521,11.0767;53.0793,8.8017;\
     51.5136,7.4653;51.4556,7.0116;49.4875,8.4660;49.0069,8.4037;50.3569,7.5890;54.3233,10.1228;\
     51.9607,7.6261;47.9990,7.8421;50.8278,12.9214;50.9848,11.0299;49.8728,8.6512;54.0924,12.0991";
+/// A text whose styles come from the keys.
+const STYLES: &[&[&str]] = &[
+    OPEN_CHAT[0],
+    &["key", "ctrl+b"],
+    &["type", "Careful:"],
+    &["key", "ctrl+b"],
+    &["type", " the "],
+    &["key", "ctrl+i"],
+    &["type", "first"],
+    &["key", "ctrl+i"],
+    &["type", " start after "],
+    &["key", "ctrl+e"],
+    &["type", "rpm-ostree upgrade"],
+    &["key", "ctrl+e"],
+    &["type", " takes a minute"],
+    &["key", "ctrl+shift+Left", "ctrl+b"],
+];
 const SLASH: [&[&str]; 2] = [OPEN_CHAT[0], &["type", "/"]];
 const TAB: [&[&str]; 3] = [OPEN_CHAT[0], &["type", "thanks a"], &["key", "Tab"]];
 
@@ -1157,15 +1174,12 @@ fn writing_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "long-link",
             looks: &[LIGHT, DARK, PHONE],
-            steps: &[
-                OPEN_CHAT[0],
-                &["type", "--delay", "2", LONG_LINK],
-                &["key", "Return"],
-                // After Enter, the button shows its focus only sometimes, and after this key it never does.
-                &["key", "Tab"],
-            ],
+            steps: &[OPEN_CHAT[0], &["type", "--delay", "2", LONG_LINK], &["key", "Return"]],
+            rest: FOCUS_TIME,
             ..full.clone()
         },
+        // The last word is still selected after the key for its style.
+        Scene { name: "styles", looks: &LOOKS, steps: STYLES, ..full.clone() },
         // The answer to `/whois` is in the chat of the question.
         Scene { name: "whois", looks: BOTH, lines: whois(), ..full.clone() },
     ]

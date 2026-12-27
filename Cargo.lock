@@ -890,6 +890,7 @@ dependencies = [
  "halfop-crash",
  "halfop-link",
  "libadwaita",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

@@ -46,6 +46,7 @@ mod setup;
 mod shortcuts;
 mod sidebar;
 mod status;
+mod styles;
 mod suggestions;
 mod text;
 mod typing;

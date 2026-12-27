@@ -28,6 +28,8 @@ impl Stage {
         let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
         stage.tell(Notice::Members { network, chat, members: members.to_vec() });
         stage.wait("the focus", |window| window.frame.is_active());
+        // The settings bring the keys for the styles.
+        stage.tell(Notice::Preferences { preferences: Preferences::default() });
         stage.window.conversation.field.focus();
         frames(&stage.window.frame, 3);
         stage.requests.try_iter().for_each(drop);
@@ -312,4 +314,88 @@ fn the_field_follows_a_long_text() {
         field.clear();
         frames(&stage.window.frame, 5);
     }
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn keys_give_the_selected_text_a_style() {
+    let stage = Stage::for_writing();
+    stage.write("so bold");
+    press(&["ctrl+shift+Left", "ctrl+b"]);
+    stage.wait_for_text("so \u{2}bold\u{2}");
+    press(&["ctrl+i"]);
+    stage.wait_for_text("so \u{2}\u{1d}bold\u{2}\u{1d}");
+    press(&["ctrl+b"]);
+    stage.wait_for_text("so \u{1d}bold\u{1d}");
+    press(&["ctrl+i", "ctrl+e"]);
+    stage.wait_for_text("so \u{11}bold\u{11}");
+    press(&["Return"]);
+    stage.wait_for_text("");
+    assert_eq!(stage.said(), ["so \u{11}bold\u{11}"]);
+    stage.write("plain");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_style_without_a_selection_is_for_the_next_letters() {
+    let stage = Stage::for_writing();
+    press(&["ctrl+b"]);
+    type_text("ab");
+    stage.wait_for_text("\u{2}ab\u{2}");
+    press(&["ctrl+b"]);
+    type_text("c");
+    stage.wait_for_text("\u{2}ab\u{2}c");
+    // A letter between others looks like them.
+    press(&["Home", "Right"]);
+    type_text("x");
+    stage.wait_for_text("\u{2}axb\u{2}c");
+    // A text in the place of another one looks like it.
+    press(&["ctrl+a"]);
+    type_text("y");
+    stage.wait_for_text("\u{2}y\u{2}");
+    // An empty field starts again without a style.
+    press(&["ctrl+a", "BackSpace"]);
+    stage.wait_for_text("");
+    stage.write("d");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn undo_knows_the_styles() {
+    let stage = Stage::for_writing();
+    stage.write("so bold");
+    press(&["ctrl+shift+Left", "ctrl+b"]);
+    stage.wait_for_text("so \u{2}bold\u{2}");
+    press(&["ctrl+z"]);
+    stage.wait_for_text("so bold");
+    press(&["ctrl+shift+z"]);
+    stage.wait_for_text("so \u{2}bold\u{2}");
+    // The letters come back with their style.
+    press(&["ctrl+a", "BackSpace"]);
+    stage.wait_for_text("");
+    press(&["ctrl+z"]);
+    stage.wait_for_text("so \u{2}bold\u{2}");
+    press(&["ctrl+z"]);
+    stage.wait_for_text("so bold");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_text_keeps_its_styles_on_its_way() {
+    let stage = Stage::for_writing();
+    let field = &stage.window.conversation.field;
+    let text = "first\na \u{2}bold\u{2} and \u{1d}\u{11}both\u{1d}\u{11}";
+    field.set_text(text);
+    assert_eq!(field.text(), text, "a draft");
+    // The draft and the length come from the last text that the field reported.
+    let reported = Rc::new(RefCell::new(String::new()));
+    let (window, last) = (Rc::clone(&stage.window), Rc::clone(&reported));
+    field.connect_changed(move || drop(last.replace(window.conversation.field.text())));
+    // A copy goes to the clipboard of the display, which can take a moment.
+    press(&["ctrl+a", "ctrl+c", "ctrl+End", "ctrl+v"]);
+    let copied = format!("{text}{text}");
+    stage.wait_for_text(&copied);
+    assert_eq!(*reported.borrow(), copied);
+    field.set_text("");
+    stage.write("plain");
 }
