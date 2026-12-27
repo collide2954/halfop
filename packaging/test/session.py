@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -14,11 +15,16 @@ import threading
 import time
 from pathlib import Path
 
+from gi.repository import Gio, GLib
+
 HOME = Path.home()
 RUNTIME = Path(os.environ["XDG_RUNTIME_DIR"])
 OUT = Path(sys.argv[1])
 DISPLAY = ":9"
+SCREEN = {"DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo"}
 LIMIT = 30
+# The title of the notification after the last crash.
+STOPPED = "Halfop stopped"
 
 SERVER = """
 [Global]
@@ -37,6 +43,28 @@ PAM = no
 CertFile = /etc/halfop-test.pem
 KeyFile = /etc/halfop-test.key
 Ports = 6697
+"""
+
+NOTIFICATIONS = "org.freedesktop.Notifications"
+DESKTOP = f"""
+<node>
+  <interface name="{NOTIFICATIONS}">
+    <method name="Notify">
+      <arg direction="in" name="app" type="s"/>
+      <arg direction="in" name="replaces" type="u"/>
+      <arg direction="in" name="icon" type="s"/>
+      <arg direction="in" name="title" type="s"/>
+      <arg direction="in" name="body" type="s"/>
+      <arg direction="in" name="actions" type="as"/>
+      <arg direction="in" name="hints" type="a{{sv}}"/>
+      <arg direction="in" name="timeout" type="i"/>
+      <arg direction="out" name="id" type="u"/>
+    </method>
+    <method name="CloseNotification">
+      <arg direction="in" name="id" type="u"/>
+    </method>
+  </interface>
+</node>
 """
 
 
@@ -62,8 +90,13 @@ def run(*command, **options):
     return subprocess.run(command, check=True, capture_output=True, text=True, **options).stdout.strip()
 
 
-def unit(verb):
-    return subprocess.run(["systemctl", "--user", verb, "halfop.service"], capture_output=True, text=True).stdout.strip()
+def unit(verb, name="halfop.service"):
+    return subprocess.run(["systemctl", "--user", verb, name], capture_output=True, text=True).stdout.strip()
+
+
+def value(name):
+    """What systemd knows about the background part."""
+    return run("systemctl", "--user", "show", "--value", "--property", name, "halfop.service")
 
 
 def log_in():
@@ -76,6 +109,7 @@ def log_in():
     shutdown = f"[Unit]\nDefaultDependencies=no\nStopWhenUnneeded=yes\nConflicts={names}\nAfter={names}\n"
     (units / "test-shutdown.target").write_text(shutdown)
     run("systemctl", "--user", "daemon-reload")
+    run("systemctl", "--user", "set-environment", *(f"{name}={value}" for name, value in SCREEN.items()))
     run("systemctl", "--user", "start", "test-session.target")
 
 
@@ -154,10 +188,35 @@ class Person:
         fail(f"{self.nick} waits for {pattern}")
 
 
-class Window:
+class Desktop:
+    """Takes the notifications, and clicks on them."""
+
     def __init__(self):
-        environment = os.environ | {"DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo"}
-        self.program = subprocess.Popen(["halfop"], env=environment)
+        self.titles = []
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.path = f"/{NOTIFICATIONS.replace('.', '/')}"
+        interface = Gio.DBusNodeInfo.new_for_xml(DESKTOP).interfaces[0]
+        self.bus.register_object(self.path, interface, self.answer, None, None)
+        Gio.bus_own_name_on_connection(self.bus, NOTIFICATIONS, Gio.BusNameOwnerFlags.NONE, None, None)
+        threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+
+    def answer(self, _bus, _sender, _path, _interface, method, arguments, invocation):
+        if method == "Notify":
+            # The number of a notification is its place in the list.
+            self.titles.append(arguments[3])
+            invocation.return_value(GLib.Variant("(u)", [len(self.titles)]))
+        else:
+            invocation.return_value(None)
+
+    def click(self, title):
+        number = self.titles.index(title) + 1
+        for name, value in (("ActivationToken", "test"), ("ActionInvoked", "default")):
+            self.bus.emit_signal(None, self.path, NOTIFICATIONS, name, GLib.Variant("(us)", [number, value]))
+
+
+class Window:
+    def __init__(self, is_open=False):
+        self.program = None if is_open else subprocess.Popen(["halfop"], env=os.environ | SCREEN)
         self.id = wait(self.find, "the window does not open").splitlines()[-1]
         self.tool("windowfocus", self.id)
         time.sleep(1)
@@ -184,7 +243,9 @@ class Window:
         run("import", "-display", DISPLAY, "-window", self.id, OUT / f"{name}.png")
 
     def ended(self):
-        return wait(lambda: self.program.poll() is not None, "the window does not close")
+        if self.program:
+            wait(lambda: self.program.poll() is not None, "the window does not close")
+        wait(lambda: not self.find(), "the window does not close")
 
 
 def talk(answer, version, *requests):
@@ -218,9 +279,64 @@ def unread():
     return next(chat["unread"] for chat in chats if chat["name"] == "#fedora")
 
 
+def crash(beth):
+    """Ends the background part in the middle of its work."""
+    os.kill(int(value("MainPID")), signal.SIGKILL)
+    beth.wait(r"^:ada!\S+ QUIT")
+
+
+def crash_until_it_stays_off(beth, desktop, crashes=0):
+    desktop.titles.clear()
+    for number in range(crashes + 1, 5):
+        crash(beth)
+        beth.wait(r"^:ada!\S+ JOIN :?#fedora")
+        assert value("NRestarts") == str(number), unit("status")
+    assert STOPPED not in desktop.titles, "the notification comes before the last crash"
+    crash(beth)
+    wait(lambda: STOPPED in desktop.titles, "no notification after five crashes")
+    # An open window looks for the background part each second.
+    time.sleep(3)
+    assert unit("is-active") == "failed", unit("status")
+    assert desktop.titles.count(STOPPED) == 1, desktop.titles
+
+
+def test_crashes(beth, desktop):
+    window = Window()
+    beth.wait(r"^:ada!\S+ JOIN :?#fedora")
+    crash(beth)
+    beth.wait(r"^:ada!\S+ JOIN :?#fedora")
+    time.sleep(3)
+    # A start by the window would set this back to 0.
+    assert value("NRestarts") == "1", unit("status")
+    window.picture("7-crashed")
+    window.type("that was short")
+    window.keys("Return")
+    beth.wait(r"^:ada!\S+ PRIVMSG #fedora :that was short")
+    step("the background part returns after a crash, and the open window finds it")
+
+    crash_until_it_stays_off(beth, desktop, crashes=1)
+    window.picture("8-stopped")
+    step("after five crashes, it stays off with one notification, also with an open window")
+    desktop.click(STOPPED)
+    beth.wait(r"^:ada!\S+ JOIN :?#fedora")
+    wait(lambda: unit("is-active", "halfop-crashed.service") == "inactive", "the notification stays")
+    step("a click on the notification starts it again")
+    window.keys("ctrl+w")
+    window.ended()
+
+    crash_until_it_stays_off(beth, desktop)
+    desktop.click(STOPPED)
+    window = Window(is_open=True)
+    beth.wait(r"^:ada!\S+ JOIN :?#fedora")
+    window.picture("9-clicked")
+    step("without a window, the click opens one")
+    return window
+
+
 def test():
     step(f"the system is {run('sh', '-c', '. /etc/os-release; echo $PRETTY_NAME')}")
     display = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1300x900x24", "-noreset"], stderr=subprocess.DEVNULL)
+    desktop = Desktop()
     keyring = open_keyring()
     server = start_server()
     beth = Person("beth")
@@ -285,7 +401,7 @@ def test():
     wait(lambda: unread() == 0, "the end of the chat does not count as read")
     step("only visible messages count as read")
 
-    memory = int(run("systemctl", "--user", "show", "--value", "--property", "MemoryCurrent", "halfop.service"))
+    memory = int(value("MemoryCurrent"))
     assert memory < 100_000_000, memory
     step(f"the background part uses {memory / 1e6:.0f} MB")
 
@@ -307,9 +423,14 @@ def test():
     assert "Restart" not in unit("status"), unit("status")
     step("Quit and Disconnect ends both parts")
 
-    journal = run("journalctl", "--user", "--unit", "halfop.service", "--output", "cat")
+    window = test_crashes(beth, desktop)
+    window.keys("ctrl+q")
+    window.ended()
+
+    journal = run("journalctl", "--user", "--unit", "halfop*", "--output", "cat")
     assert "localhost: online" in journal, journal
-    assert "does it work?" not in journal and "still there" not in journal, "the journal has messages"
+    for text in ("does it work?", "still there", "that was short"):
+        assert text not in journal, "the journal has messages"
     step("the journal has the connections and no messages")
     server.terminate()
     keyring.terminate()

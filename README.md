@@ -60,7 +60,7 @@ sound = true
 ## Tests
 
 Each push builds the package, installs it in a container of both systems, and uses it there with a real IRC server. The
-test types into the window, closes it, takes the server away, logs out and logs in again.
+test types into the window, closes it, takes the server away, crashes the background part, logs out and logs in again.
 
 A container cannot test a real login screen, a computer that goes to sleep, or a real graphics card.
 

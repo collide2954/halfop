@@ -56,6 +56,27 @@ pub async fn serve(changes: UnboundedReceiver<Change>, inputs: UnboundedSender<I
     }
 }
 
+/// Shows one notification, and waits until the user clicks on it. Without a click, there is no result.
+pub async fn ask(notification: &Notification) -> zbus::Result<Option<Click>> {
+    let session = connection::Builder::session().method_timeout(ANSWER_TIME).build().await?;
+    let server = ServerProxy::new(&session).await?;
+    let mut signals = server.inner().receive_all_signals().await?;
+    let mut owners = server.inner().receive_owner_changed().await?;
+    let id = show(&server, 0, notification).await?;
+    let mut shown = HashMap::from([(id, Shown { subject: Subject::network(""), token: None })]);
+    while !shown.is_empty() {
+        tokio::select! {
+            Some(signal) = signals.next() => {
+                if let Some((_, click)) = read(&mut shown, &signal) {
+                    return Ok(Some(click));
+                }
+            }
+            Some(None) = owners.next() => shown.clear(),
+        }
+    }
+    Ok(None)
+}
+
 async fn follow(
     mut changes: UnboundedReceiver<Change>,
     inputs: &UnboundedSender<Input>,

@@ -13,8 +13,10 @@ RUN if command -v rpm-ostree >/dev/null; then \
       dnf install -y /tmp/packages/halfop.rpm; \
     fi && \
     rpm --verify halfop && ldd /usr/bin/halfop /usr/libexec/halfop-service | (! grep "not found")
-RUN tools="adwaita-sans-fonts ImageMagick libsecret ngircd openssl xdotool xorg-x11-server-Xvfb"; \
-    if command -v rpm-ostree >/dev/null; then rpm-ostree install $tools; else dnf install -y $tools systemd; fi
+# Silverblue has some of the tools already.
+RUN for tool in adwaita-sans-fonts ImageMagick libsecret ngircd openssl python3-gobject-base systemd xdotool \
+      xorg-x11-server-Xvfb; do rpm --quiet --query "$tool" || tools="$tools $tool"; done; \
+    if command -v rpm-ostree >/dev/null; then rpm-ostree install $tools; else dnf install -y $tools; fi
 # Silverblue creates these folders at its first start, which has not happened in an image.
 RUN mkdir -p "$(realpath -m /home)" "$(realpath -m /root)" "$(realpath -m /usr/local/lib)"
 # The background part trusts the authorities of the system, and here also the one of the test.

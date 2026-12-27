@@ -3,17 +3,17 @@ use std::process::ExitCode;
 
 use halfop_service::run::{Paths, run};
 use halfop_service::secrets::Secrets;
+use halfop_service::{crash, desktop};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 fn main() -> ExitCode {
     start_log();
-    let result = Paths::of_user().and_then(|paths| {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(run(
-            &paths,
-            Secrets::Keyring,
-            true,
-        ))
+    // `halfop-crashed.service` starts the program with this argument.
+    let is_report = std::env::args_os().nth(1).is_some_and(|argument| argument == "--crashed");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+    let result = runtime.and_then(|runtime| {
+        if is_report { runtime.block_on(report()) } else { runtime.block_on(keep_connected()) }
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -24,6 +24,20 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+async fn keep_connected() -> io::Result<()> {
+    tokio::spawn(async {
+        if let Err(error) = desktop::start_counting_crashes().await {
+            tracing::warn!(%error, "systemd counts this start as a crash");
+        }
+    });
+    run(&Paths::of_user()?, Secrets::Keyring, true).await
+}
+
+async fn report() -> io::Result<()> {
+    tracing::error!("Halfop crashed several times and stays off");
+    crash::report().await.map_err(io::Error::other)
 }
 
 /// Writes to the journal of the system, or to the terminal. No entry has the text of a message.

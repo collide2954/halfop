@@ -52,3 +52,18 @@ fn the_unit_starts_the_installed_program() {
         assert_eq!(between(&read(file), "const UNIT: &str = \"", "\""), "halfop.service", "{file}");
     }
 }
+
+#[test]
+fn a_notification_comes_only_after_the_last_crash() {
+    let unit = read("data/halfop.service");
+    let report = between(&unit, "OnFailure=", "\n");
+    let source = read("crates/halfop-service/src/desktop.rs");
+    assert_eq!(between(&source, "const CRASHED_UNIT: &str = \"", "\""), report);
+    let report = read(&format!("data/{report}"));
+    assert_eq!(between(&report, "ExecStart=", "\n"), "/usr/libexec/halfop-service --crashed");
+    // Otherwise systemd reports each crash as a failure of the unit.
+    assert_eq!(between(&unit, "RestartMode=", "\n"), "direct");
+    // The fifth crash needs the fifth start, which is one too many.
+    assert_eq!(between(&unit, "StartLimitBurst=", "\n"), "4");
+    assert_eq!(between(&unit, "StartLimitIntervalSec=", "\n"), "10min");
+}

@@ -12,6 +12,8 @@ use crate::notifications::Subject;
 use crate::run::Input;
 
 const UNIT: &str = "halfop.service";
+/// systemd starts this unit when the background part crashed several times.
+const CRASHED_UNIT: &str = "halfop-crashed.service";
 /// With this token, the desktop lets a program come to the front.
 const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 /// The state of `NetworkManager` with a connection to the internet.
@@ -58,6 +60,9 @@ trait Systemd {
         runtime: bool,
     ) -> zbus::Result<Vec<(String, String, String)>>;
     fn reload(&self) -> zbus::Result<()>;
+    fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
+    fn reset_failed_unit(&self, name: &str) -> zbus::Result<()>;
+    fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     fn start_transient_unit(
         &self,
         name: &str,
@@ -65,6 +70,16 @@ trait Systemd {
         properties: &[(&str, Variant<'_>)],
         others: &[(&str, &[(&str, Variant<'_>)])],
     ) -> zbus::Result<OwnedObjectPath>;
+}
+
+#[proxy(
+    interface = "org.freedesktop.systemd1.Service",
+    default_service = "org.freedesktop.systemd1"
+)]
+trait Service {
+    /// How often systemd started the unit again by itself since the last start by somebody else.
+    #[zbus(property, name = "NRestarts")]
+    fn restarts(&self) -> zbus::Result<u32>;
 }
 
 /// The system waits a few seconds with its sleep until each of these is gone.
@@ -130,6 +145,36 @@ pub async fn start_at_login(is_on: bool) -> zbus::Result<()> {
     systemd.reload().await
 }
 
+/// Takes the current start out of the count of systemd, unless it follows a crash. systemd counts each start, and would
+/// take several starts by the user for crashes.
+pub async fn start_counting_crashes() -> zbus::Result<()> {
+    if !is_unit() {
+        return Ok(());
+    }
+    let session = Connection::session().await?;
+    let systemd = SystemdProxy::new(&session).await?;
+    let unit = systemd.get_unit(UNIT).await?;
+    let service = ServiceProxy::builder(&session).path(unit).build().await?;
+    if service.restarts().await? == 0 {
+        systemd.reset_failed_unit(UNIT).await?;
+        // Its notification is no longer right. Without one, there is no such unit.
+        let _ = systemd.stop_unit(CRASHED_UNIT, "replace").await;
+    }
+    Ok(())
+}
+
+/// Lets the background part start again. systemd refuses that for a while after several crashes.
+pub async fn forget_crashes() -> zbus::Result<()> {
+    let session = Connection::session().await?;
+    SystemdProxy::new(&session).await?.reset_failed_unit(UNIT).await
+}
+
+/// Whether systemd started this program, and not a person.
+fn is_unit() -> bool {
+    let own = std::process::id().to_string();
+    std::env::var("SYSTEMD_EXEC_PID").is_ok_and(|main| main == own)
+}
+
 /// Opens the window at a chat, and there at a line. A window that already runs takes the request over.
 pub async fn open_window(
     program: PathBuf,
@@ -165,8 +210,7 @@ pub async fn open_window(
 
 /// Moves the window out of the unit of the background part. A restart of the unit would end it otherwise.
 async fn release(process: u32) -> zbus::Result<()> {
-    let own = std::process::id().to_string();
-    if std::env::var("SYSTEMD_EXEC_PID").is_ok_and(|main| main == own) {
+    if is_unit() {
         let session = Connection::session().await?;
         let systemd = SystemdProxy::new(&session).await?;
         let name = format!("app-io.github.collide2954.Halfop-{process}.scope");

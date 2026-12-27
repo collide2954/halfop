@@ -4,11 +4,18 @@ Description=Halfop keeps the IRC connections open
 Documentation=https://github.com/collide2954/halfop
 PartOf=graphical-session.target
 After=graphical-session.target
+# After five crashes in ten minutes, the background part stays off, and the user gets a notification. systemd counts the
+# four starts between these crashes. The program takes its first start out of the count.
+StartLimitIntervalSec=10min
+StartLimitBurst=4
+OnFailure=halfop-crashed.service
 
 [Service]
 ExecStart=/usr/libexec/halfop-service
 Restart=on-failure
-RestartSec=2
+# Without this, `OnFailure` would come with each crash.
+RestartMode=direct
+RestartSec=500ms
 TimeoutStopSec=5
 
 [Install]

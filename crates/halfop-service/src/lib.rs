@@ -3,6 +3,7 @@
 
 pub mod command;
 pub mod connection;
+pub mod crash;
 pub mod desktop;
 pub mod hub;
 pub mod mention;

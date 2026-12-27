@@ -50,7 +50,7 @@ The window can close and open at any time.
 %install
 install -Dpm 0755 target/rpm/halfop %{buildroot}%{_bindir}/halfop
 install -Dpm 0755 target/rpm/halfop-service %{buildroot}%{_libexecdir}/halfop-service
-install -Dpm 0644 data/halfop.service %{buildroot}%{_userunitdir}/halfop.service
+install -Dpm 0644 data/halfop.service data/halfop-crashed.service -t %{buildroot}%{_userunitdir}
 install -Dpm 0644 data/io.github.collide2954.Halfop.desktop -t %{buildroot}%{_datadir}/applications
 install -Dpm 0644 data/io.github.collide2954.Halfop.metainfo.xml -t %{buildroot}%{_metainfodir}
 install -Dpm 0644 data/io.github.collide2954.Halfop.svg -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
@@ -73,6 +73,7 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.collide2954
 %{_bindir}/halfop
 %{_libexecdir}/halfop-service
 %{_userunitdir}/halfop.service
+%{_userunitdir}/halfop-crashed.service
 %{_datadir}/applications/io.github.collide2954.Halfop.desktop
 %{_metainfodir}/io.github.collide2954.Halfop.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/io.github.collide2954.Halfop.svg

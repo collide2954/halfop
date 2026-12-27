@@ -1,0 +1,10 @@
+# systemd starts this unit when the background part crashed too often. It shows a notification, and waits for a click.
+[Unit]
+Description=Halfop reports that it stopped
+Documentation=https://github.com/collide2954/halfop
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/halfop-service --crashed
+# The window that a click opens lives longer than this unit.
+KillMode=process
