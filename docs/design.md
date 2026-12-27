@@ -115,6 +115,15 @@ Each area has a design for each of its states.
 - The place stays while the user reads. A button above the field has the number of new messages below, and goes to the first of them. It has the accent color if one of them is for the user.
 - `End` goes to the newest message while the field is empty.
 
+## Search
+
+- The search takes the place of the messages. The sidebar and the header stay, so the way back is always visible.
+- In all chats, the hits stand below the name of their chat, and the chat with the newest hit comes first. In one chat,
+  there are no names.
+- The found text has a background in the accent color. It keeps its own color and weight.
+- An empty field shows the filters with an example each. A search without a hit offers the next wider one.
+- A mistake in the field gets a title and one sentence that says how to write it.
+
 ## Drafts
 
 - Each chat has its own text in the field. It stays when the user opens another chat, and after a restart.

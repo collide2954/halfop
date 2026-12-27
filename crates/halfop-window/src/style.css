@@ -36,7 +36,7 @@
 .results > row { margin: 0 12px; padding: 6px 12px; min-height: 0; border-radius: 6px; }
 .found-in { margin-top: 12px; }
 .more { margin-top: 6px; color: var(--accent-color); }
-.date { min-width: 6em; font-size: 0.82em; font-feature-settings: "tnum"; }
+.date { min-width: 7em; font-size: 0.82em; font-feature-settings: "tnum"; }
 
 .empty { margin: 24px; }
 .news { margin: 6px; }

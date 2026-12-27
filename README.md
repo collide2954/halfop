@@ -11,11 +11,11 @@ Halfop is at an early stage and has no release yet. This works today:
 - Login with a password, which stays in the keyring of GNOME
 - Channels and private messages, with the members, their roles and the topic
 - Notifications for mentions and private messages, with a button that mutes a chat for an hour
-- A local history of every message
+- A local history of every message, with a [search](docs/search.md)
 - A new connection after sleep or a lost network
 
-Search, spell check and image previews come next. Later versions get columns with several chats, proxies,
-bots and tools for operators.
+Spell check and image previews come next. Later versions get columns with several chats, proxies, bots and tools for
+operators.
 
 ## Build
 
