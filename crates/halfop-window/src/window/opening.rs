@@ -38,7 +38,8 @@ impl Window {
             let model = self.model.borrow();
             let last = self.memory.borrow().open.clone();
             let is_page = |place: &Place| place.chat.is_empty();
-            last.filter(|place| model.chat(place).is_some())
+            let is_known = |place: &Place| model.places().any(|other| other == *place);
+            last.filter(is_known)
                 .or_else(|| model.places().find(|place| !is_page(place)))
                 .or_else(|| model.places().next())
         };
@@ -66,7 +67,9 @@ impl Window {
 
     /// Makes room for a chat that opens.
     pub(super) fn leave_opening(&self) {
-        if self.has_no_chat() {
+        let shown = self.views.visible_child_name();
+        // The search closes by itself.
+        if !matches!(shown.as_deref(), Some("chat" | "search")) {
             self.header.search.set_visible(true);
             self.views.set_visible_child_name("chat");
         }

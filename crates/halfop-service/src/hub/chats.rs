@@ -4,7 +4,7 @@ use std::io;
 use std::time::Duration;
 
 use halfop_irc::{Client, Moment, is_service, refuses_join};
-use halfop_link::{Chat, Delivery, Kind, Member, Mute, Notice, Outside, Password, Section};
+use halfop_link::{Chat, Delivery, Kind, Line, Member, Mute, Notice, Outside, Password, Section};
 use rusqlite::ErrorCode;
 
 use super::absence::Absence;
@@ -33,6 +33,10 @@ pub struct ChatState {
     /// The time of the newest line, in milliseconds since 1970.
     pub last_time: i64,
     pub absence: Option<Absence>,
+    /// The address of the last person who wrote in this private chat.
+    pub address: Option<String>,
+    /// The first line of a request.
+    pub first_line: Option<i64>,
     /// The line about the absence is there, and the one about the way in comes next.
     pub has_returned: bool,
 }
@@ -54,6 +58,9 @@ impl ChatState {
         }
         let channel = client.channel(&stored.name);
         let is_wanted = client.wants(&stored.name);
+        let first = stored.request;
+        let request = first.map(|first| store.newest_message(stored.id, first)).transpose()?;
+        let request = request.flatten();
         Ok(Self {
             id: stored.id,
             folded: client.support().fold(&stored.name),
@@ -68,10 +75,13 @@ impl ChatState {
                 mute: stored.mute,
                 section: stored.section,
                 outside: (stored.is_channel && !is_wanted).then_some(Outside::Left),
+                request: request.clone(),
             },
             last_line: 0,
             last_time,
             absence: None,
+            address: None,
+            first_line: first.filter(|_| request.is_some()),
             has_returned: false,
         })
     }
@@ -173,7 +183,8 @@ impl Hub {
         if !is_person(nick) || is_service(nick) {
             return Err(format!("A private chat with \"{nick}\" is not possible"));
         }
-        match self.open_chat(index, nick) {
+        let place = self.open_chat(index, nick);
+        match place.and_then(|place| self.accept_chat(index, place).map(|()| place)) {
             Ok(place) => {
                 let network = &self.networks[index];
                 let (network, chat) =
@@ -369,6 +380,7 @@ impl Hub {
                 let (network, chat) = (network.settings.name.clone(), state.chat.name.clone());
                 self.tell(Notice::LineRemoved { network, chat, line });
                 self.count_again(index, &folded, line);
+                self.renew_request(index, &folded);
             }
             Ok(false) => {}
             Err(error) => self.store_failed(&error),
@@ -386,6 +398,7 @@ impl Hub {
                 let place = line.id;
                 self.tell(Notice::LineChanged { network, chat, line });
                 self.count_again(index, &folded, place);
+                self.renew_request(index, &folded);
             }
             Ok(None) => {}
             Err(error) => self.store_failed(&error),
@@ -553,7 +566,11 @@ impl Hub {
             || network.online.is_some_and(|online| {
                 online.time.as_second() - line.time.as_second() > CLOCK_ERROR
             });
-        let place = self.open_chat(index, chat)?;
+        let (place, is_request) = if can_open && !chat.is_empty() {
+            self.meet(index, chat, line, kind)?
+        } else {
+            (self.open_chat(index, chat)?, false)
+        };
         // The time of a quiet chat can end while no tick comes.
         self.end_mutes(now);
         let network = &mut self.networks[index];
@@ -570,6 +587,11 @@ impl Hub {
             delivery: Delivery::Sent,
         };
         let Some(line) = self.store.add_line(state.id, &new)? else { return Ok(()) };
+        if is_request {
+            self.wait_for_answer(index, place, line.clone())?;
+        }
+        let network = &mut self.networks[index];
+        let state = &mut network.chats[place];
         let (name, chat) = (network.settings.name.clone(), state.chat.name.clone());
         let is_unread = line.kind.is_text() && !line.is_own;
         if is_unread {
@@ -599,6 +621,16 @@ impl Hub {
 
     /// The place of a chat in its network. A new chat opens.
     pub(super) fn open_chat(&mut self, index: usize, name: &str) -> rusqlite::Result<usize> {
+        self.open_chat_with(index, name, None)
+    }
+
+    /// Opens a chat, which can start as a request with this message.
+    pub(super) fn open_chat_with(
+        &mut self,
+        index: usize,
+        name: &str,
+        request: Option<Line>,
+    ) -> rusqlite::Result<usize> {
         let network = &mut self.networks[index];
         let support = network.client.support();
         let folded = support.fold(name);
@@ -607,7 +639,8 @@ impl Hub {
         }
         let is_channel = support.is_channel(name);
         let stored = self.store.open_chat(&network.settings.name, &folded, name, is_channel)?;
-        let state = ChatState::load(&self.store, stored, &network.client, self.now)?;
+        let mut state = ChatState::load(&self.store, stored, &network.client, self.now)?;
+        state.chat.request = state.chat.request.or(request);
         let chat = state.chat.clone();
         network.chats.push(state);
         let place = network.chats.len() - 1;
@@ -711,6 +744,13 @@ impl Hub {
     pub(super) fn store_failed(&mut self, error: &rusqlite::Error) {
         let reason = self.failure(error);
         self.problem(None, None, None, reason);
+    }
+
+    /// Reports a failure, if there was one.
+    pub(super) fn check(&mut self, result: rusqlite::Result<()>) {
+        if let Err(error) = result {
+            self.store_failed(&error);
+        }
     }
 
     /// What the user can know about a problem with the history.

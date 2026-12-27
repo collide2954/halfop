@@ -48,6 +48,7 @@ fn note(text: &str) -> PersonChange {
 #[test]
 fn a_card_shows_at_once_what_is_known_and_then_the_rest() {
     let mut world = World::online();
+    world.knows(&["ben"]);
     for number in 1..=4 {
         world.receive(&format!(":ben!b@h PRIVMSG #rust :message {number}"));
     }
@@ -185,16 +186,4 @@ fn a_program_tells_its_name_after_a_question() {
     world.receive(&format!(":ben!b@h NOTICE ada :\u{1}VERSION Irssi\u{2} {long}\u{1}"));
     let program = last(&world).details.program.unwrap();
     assert!(program.starts_with("Irssi xxx") && program.len() == 100, "{program}");
-}
-
-#[test]
-fn a_private_chat_opens_without_a_message() {
-    let mut world = World::online();
-    world.request(Request::OpenPerson { network: "Test".to_owned(), nick: "ben".to_owned() });
-    let open = Notice::Open { network: "Test".to_owned(), chat: "ben".to_owned() };
-    assert!(world.notices().contains(&&open), "{:?}", world.effects);
-    assert_eq!(world.sent(), [""; 0]);
-    world.effects.clear();
-    world.request(Request::OpenPerson { network: "Test".to_owned(), nick: "#rust".to_owned() });
-    assert_eq!(world.problems().len(), 1);
 }

@@ -17,7 +17,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -146,6 +146,34 @@ const MIGRATIONS: [&str; 9] = [
         PRIMARY KEY (network, is_account, name)
     ) STRICT, WITHOUT ROWID;
 ",
+    "
+    -- The first line of someone whom the user has not accepted yet.
+    ALTER TABLE chat ADD COLUMN request INTEGER;
+    -- The user takes private messages from this account.
+    ALTER TABLE person ADD COLUMN is_accepted INTEGER NOT NULL DEFAULT 0;
+    -- The nicks from which the user takes private messages, until these people disconnect. Without an address, nobody
+    -- knows it yet.
+    CREATE TABLE accepted (
+        network INTEGER NOT NULL REFERENCES network ON DELETE CASCADE,
+        nick TEXT NOT NULL,
+        address TEXT,
+        PRIMARY KEY (network, nick)
+    ) STRICT, WITHOUT ROWID;
+    -- These people had an answer before there were requests.
+    INSERT INTO person (network, is_account, name, is_accepted)
+        SELECT DISTINCT chat.network, 1, lower(line.account), 1 FROM line JOIN chat ON chat.id = line.chat
+        WHERE line.account IS NOT NULL AND NOT line.is_own AND NOT chat.is_channel AND chat.folded <> ''
+        AND EXISTS (
+            SELECT 1 FROM line AS answer
+            WHERE answer.chat = chat.id AND answer.is_own AND answer.kind IN (0, 1, 2)
+        )
+        ON CONFLICT DO UPDATE SET is_accepted = 1;
+    INSERT INTO accepted (network, nick)
+        SELECT network, folded FROM chat
+        WHERE is_open AND NOT is_channel AND folded <> '' AND EXISTS (
+            SELECT 1 FROM line WHERE line.chat = chat.id AND is_own AND kind IN (0, 1, 2)
+        );
+",
 ];
 
 mod list;
@@ -175,11 +203,13 @@ pub struct StoredChat {
     pub seen: i64,
     pub mute: Option<Mute>,
     pub section: Section,
+    /// The first line of someone whom the user has not accepted yet.
+    pub request: Option<i64>,
 }
 
 /// The columns of a [`StoredChat`].
 const CHAT: &str =
-    "chat.id, chat.name, is_channel, seen, muted_until, mutes_mentions, pin, is_detached";
+    "chat.id, chat.name, is_channel, seen, muted_until, mutes_mentions, pin, is_detached, request";
 /// The time of a mute that only the user ends.
 const NO_END: i64 = i64::MAX;
 
@@ -530,7 +560,8 @@ impl Store {
     pub fn close_chat(&self, chat: ChatId) -> Result<()> {
         self.database
             .prepare_cached(
-                "UPDATE chat SET is_open = 0, pin = NULL, is_detached = 0 WHERE id = ?1",
+                "UPDATE chat SET is_open = 0, pin = NULL, is_detached = 0, request = NULL
+                 WHERE id = ?1",
             )?
             .execute([chat.0])?;
         Ok(())
@@ -834,6 +865,7 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
     copy_rows(&old, to, "network", "(SELECT id, name FROM network ORDER BY name)");
     copy_rows(&old, to, "server", "server");
     copy_rows(&old, to, "person", "person");
+    copy_rows(&old, to, "accepted", "accepted");
     copy_rows(&old, to, "chat", "chat");
     copy_rows(
         &old,
@@ -980,6 +1012,7 @@ fn read_chat(row: &Row<'_>) -> Result<StoredChat> {
             (None, true) => Section::Detached,
             (None, false) => Section::Network,
         },
+        request: row.get(8)?,
     })
 }
 
@@ -1033,7 +1066,7 @@ fn number_to_kind(number: i64, who: Option<String>) -> Kind {
 mod tests {
     use super::*;
 
-    fn line(time: i64, text: &str) -> NewLine<'_> {
+    pub(super) fn line(time: i64, text: &str) -> NewLine<'_> {
         NewLine {
             time,
             nick: "ben",
@@ -1064,6 +1097,8 @@ mod tests {
              ALTER TABLE chat DROP COLUMN is_detached; ALTER TABLE chat DROP COLUMN position;",
             "DROP TABLE deleted;",
             "DROP TABLE person;",
+            "ALTER TABLE chat DROP COLUMN request;
+             ALTER TABLE person DROP COLUMN is_accepted; DROP TABLE accepted;",
         ];
         for undo in UNDO[version - 1..].iter().rev() {
             store.database.execute_batch(undo).unwrap();

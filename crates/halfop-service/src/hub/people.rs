@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use halfop_irc::{Moment, Support};
 use halfop_link::{Details, Hit, Notice, Person, PersonChange, Presence, Query, Term};
 
-use super::speech::is_person;
 use super::{Hub, WindowId};
 use crate::notifications::plain;
 use crate::store::{Key, Noted, Store};
@@ -22,23 +21,112 @@ pub struct People {
     answers: HashMap<String, halfop_irc::Person>,
     /// The names of the programs of other people.
     programs: HashMap<String, String>,
+    /// The nicks of the people whose private messages the user takes, each with the last address. Without an account,
+    /// this lasts until they disconnect, and also through a restart of Halfop.
+    accepted: HashMap<String, Option<String>>,
+}
+
+/// Someone who writes to the user.
+#[derive(Clone, Copy, Debug)]
+pub struct Sender<'a> {
+    pub nick: &'a str,
+    pub account: Option<&'a str>,
+    pub address: Option<&'a str>,
 }
 
 impl People {
     pub fn load(store: &Store, network: &str) -> rusqlite::Result<Self> {
-        Ok(Self { noted: store.people(network)?, ..Self::default() })
+        let (noted, accepted) = (store.people(network)?, store.accepted(network)?);
+        Ok(Self { noted, accepted, ..Self::default() })
     }
 
     /// Reads the notes again, because their names have another form now.
     pub fn load_again(&mut self, store: &Store, network: &str) -> rusqlite::Result<()> {
-        self.noted = store.people(network)?;
+        (self.noted, self.accepted) = (store.people(network)?, store.accepted(network)?);
         Ok(())
     }
 
-    /// Someone else can have these nicks on the next connection.
+    /// Someone else can have these nicks on the next connection. The addresses tell who is still the same.
     pub fn disconnected(&mut self) {
         self.answers.clear();
         self.programs.clear();
+    }
+
+    /// Someone has another nick.
+    pub fn renamed(
+        &mut self,
+        store: &Store,
+        network: &str,
+        support: &Support,
+        (from, to): (&str, &str),
+    ) -> rusqlite::Result<()> {
+        let accepted = self.accepted.get(&support.fold(from)).cloned();
+        self.gone(store, network, support, from)?;
+        self.gone(store, network, support, to)?;
+        if let Some(address) = accepted {
+            store.accept(network, &support.fold(to), address.as_deref())?;
+            self.accepted.insert(support.fold(to), address);
+        }
+        Ok(())
+    }
+
+    /// Someone has left the network, so the next one with this nick can be another person.
+    pub fn gone(
+        &mut self,
+        store: &Store,
+        network: &str,
+        support: &Support,
+        nick: &str,
+    ) -> rusqlite::Result<()> {
+        let folded = support.fold(nick);
+        self.answers.remove(&folded);
+        self.programs.remove(&folded);
+        if self.accepted.remove(&folded).is_some() {
+            store.forget_accepted(network, &folded)?;
+        }
+        Ok(())
+    }
+
+    /// The account in the last answer of the server.
+    pub fn account(&self, folded: &str) -> Option<String> {
+        self.answers.get(folded)?.account.clone()
+    }
+
+    pub fn is_accepted(&self, support: &Support, sender: &Sender<'_>) -> bool {
+        let account = sender.account.map(|account| Key::Account(support.fold(account)));
+        let by_account = account.and_then(|key| self.noted.get(&key));
+        if by_account.is_some_and(|noted| noted.is_accepted) {
+            return true;
+        }
+        self.accepted.get(&support.fold(sender.nick)).is_some_and(|known| {
+            // The user can open a chat with someone whose address nobody knows yet.
+            known.as_deref().zip(sender.address).is_none_or(|(known, address)| known == address)
+        })
+    }
+
+    /// Takes private messages from this person from now on. The account counts under each nick.
+    pub fn accept(
+        &mut self,
+        store: &Store,
+        network: &str,
+        support: &Support,
+        sender: &Sender<'_>,
+    ) -> rusqlite::Result<()> {
+        let folded = support.fold(sender.nick);
+        let known = self.accepted.get(&folded).cloned();
+        let address = sender.address.map(str::to_owned).or_else(|| known.clone().flatten());
+        if known.as_ref() != Some(&address) {
+            store.accept(network, &folded, address.as_deref())?;
+            self.accepted.insert(folded, address);
+        }
+        let Some(account) = sender.account else { return Ok(()) };
+        let key = Key::Account(support.fold(account));
+        if self.noted.get(&key).is_some_and(|noted| noted.is_accepted) {
+            return Ok(());
+        }
+        self.change(store, network, support, (sender.nick, sender.account), |noted| {
+            noted.is_accepted = true;
+        })
     }
 
     /// What the user noted about a person. A note from before the person had an account counts too.
@@ -49,6 +137,24 @@ impl People {
             .or_else(|| self.noted.get(&Key::Nick(support.fold(nick))))
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Changes what is noted about a person, who is known by the account if there is one.
+    fn change(
+        &mut self,
+        store: &Store,
+        network: &str,
+        support: &Support,
+        (nick, account): (&str, Option<&str>),
+        change: impl FnOnce(&mut Noted),
+    ) -> rusqlite::Result<()> {
+        let mut noted = self.noted(support, nick, account);
+        change(&mut noted);
+        let by_nick = Key::Nick(support.fold(nick));
+        let Some(account) = account else { return self.note(store, network, by_nick, noted) };
+        // A note from before the account follows it from now on.
+        self.note(store, network, Key::Account(support.fold(account)), noted)?;
+        self.note(store, network, by_nick, Noted::default())
     }
 
     fn note(
@@ -83,6 +189,9 @@ impl Hub {
         let network = &mut self.networks[index];
         let (nick, folded) = (person.nick.clone(), network.client.support().fold(&person.nick));
         network.people.answers.insert(folded, person);
+        if let Err(error) = self.recognize(index, &nick) {
+            self.store_failed(&error);
+        }
         self.tell_person(index, &nick);
     }
 
@@ -102,27 +211,6 @@ impl Hub {
         }
     }
 
-    pub(super) fn open_person(
-        &mut self,
-        window: WindowId,
-        index: usize,
-        nick: &str,
-    ) -> Result<(), String> {
-        if !is_person(nick) {
-            return Err(format!("\"{nick}\" is not the nick of a person"));
-        }
-        match self.open_chat(index, nick) {
-            Ok(place) => {
-                let network = &self.networks[index];
-                let chat = network.chats[place].chat.name.clone();
-                let network = network.settings.name.clone();
-                self.answer(window, Notice::Open { network, chat });
-            }
-            Err(error) => self.store_failed(&error),
-        }
-        Ok(())
-    }
-
     /// Notes something about a person, who is known by the account if there is one.
     pub(super) fn change_person(
         &mut self,
@@ -134,22 +222,12 @@ impl Hub {
     ) {
         let network = &mut self.networks[index];
         let (name, support) = (&network.settings.name, network.client.support());
-        let mut noted = network.people.noted(support, nick, account);
-        match change {
-            PersonChange::Note(note) => note.trim().clone_into(&mut noted.note),
-            PersonChange::Star(is_starred) => noted.is_starred = is_starred,
-        }
-        let by_nick = Key::Nick(support.fold(nick));
-        let result = if let Some(account) = account {
-            // A note from before the account follows it from now on.
-            let key = Key::Account(support.fold(account));
-            let people = &mut network.people;
-            people
-                .note(&self.store, name, key, noted)
-                .and_then(|()| people.note(&self.store, name, by_nick, Noted::default()))
-        } else {
-            network.people.note(&self.store, name, by_nick, noted)
-        };
+        let person = (nick, account);
+        let result =
+            network.people.change(&self.store, name, support, person, |noted| match change {
+                PersonChange::Note(note) => note.trim().clone_into(&mut noted.note),
+                PersonChange::Star(is_starred) => noted.is_starred = is_starred,
+            });
         if let Err(error) = result {
             self.store_failed(&error);
         }

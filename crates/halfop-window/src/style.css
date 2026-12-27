@@ -50,6 +50,7 @@
 .rule.new > separator { background-color: var(--accent-bg-color); }
 
 .above { margin: 0 24px; font-size: 0.82em; }
+.request { margin: 12px 12px 6px 24px; }
 .field { padding: 6px 12px; border-radius: 9px; }
 .field { background: color-mix(in srgb, currentColor var(--raised), transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
 .field { margin: 2px 12px 12px 12px; }

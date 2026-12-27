@@ -25,6 +25,24 @@ fn last(texts: &[(&str, &str)], nick: &str) -> Vec<Hit> {
     (1..).zip(texts).map(hit).collect()
 }
 
+/// The messages of someone new, who has no other ones.
+pub fn requests(nick: &str) -> Vec<Line> {
+    let texts: &[&str] = match nick {
+        "cleo" => &[
+            "hi ada, we talked at Flock about the icons",
+            "I still have the drawings that you wanted. They are on my laptop, so tell me where to send them, and in which format",
+        ],
+        "win_a_phone" => &["You are the winner of today! Open \u{2}phones.example\u{2} now"],
+        _ => &[],
+    };
+    let hits = last(&texts.iter().rev().map(|text| ("", *text)).collect::<Vec<_>>(), nick);
+    let mut lines: Vec<_> = hits.into_iter().map(|hit| hit.line).collect();
+    lines.reverse();
+    // The newest message comes last, and has the highest number.
+    (1..).zip(&mut lines).for_each(|(id, line)| line.id = id);
+    lines
+}
+
 /// The answers to a question about a person, one after the other.
 pub fn answers(network: &str, nick: &str, program: Option<&str>) -> Vec<Notice> {
     let answer = |mut person: Person| {

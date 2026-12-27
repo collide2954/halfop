@@ -174,6 +174,8 @@ says that, and the user selects a chat. The search and the message field are not
 - A note is saved when the user leaves it, so it has no button.
 - A star in the list of members stands at the right end, in gray.
 - The card of the user has nothing to write or to star.
+- Someone new waits on the page "Requests", which has a row above the networks only while there is a request. Such a chat
+  has a bar with the decision above the message field, and no menu.
 
 ## Writing
 

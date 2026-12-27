@@ -228,6 +228,7 @@ impl Client {
             self.show(&name, message, Kind::Quit, message.param(0).to_owned(), now);
             self.remove(message.from(), &name);
         }
+        self.event(Event::Gone { nick: message.from().to_owned() });
     }
 
     fn handle_nick(&mut self, message: &Message, now: Moment) {
@@ -246,6 +247,8 @@ impl Client {
         if is_me {
             new.clone_into(&mut self.nick);
             self.event(Event::Nick { nick: new.to_owned() });
+        } else {
+            self.event(Event::Renamed { from: message.from().to_owned(), to: new.to_owned() });
         }
     }
 
@@ -500,11 +503,14 @@ impl Client {
             .and_then(|batch| self.batches.get(batch))
             .is_some_and(|kind| kind == "chathistory");
         let is_own = self.is_me(message.from());
+        let source = message.source.as_ref();
+        let address = source.and_then(|source| source.user.as_ref().zip(source.host.as_ref()));
         let line = Line {
             time: time.unwrap_or(now.time),
             id: message.tag("msgid").map(str::to_owned),
             nick: message.from().to_owned(),
             account: message.tag("account").and_then(account),
+            address: address.map(|(user, host)| format!("{user}@{host}")),
             kind,
             text,
             is_own,

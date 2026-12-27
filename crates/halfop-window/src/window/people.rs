@@ -10,7 +10,7 @@ use crate::people::{Handlers, People};
 
 impl Window {
     pub(super) fn people(frame: &adw::ApplicationWindow, weak: &Weak<Self>) -> People {
-        let (sender, opener) = (weak.clone(), weak.clone());
+        let (sender, opener, talker) = (weak.clone(), weak.clone(), weak.clone());
         People::new(
             frame,
             Handlers {
@@ -22,6 +22,11 @@ impl Window {
                 open: Box::new(move |place, line| {
                     if let Some(window) = opener.upgrade() {
                         window.open_found(place, line);
+                    }
+                }),
+                talk: Box::new(move |place| {
+                    if let Some(window) = talker.upgrade() {
+                        window.talk_to(place.network, &place.chat);
                     }
                 }),
             },

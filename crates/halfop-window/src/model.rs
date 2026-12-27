@@ -197,12 +197,13 @@ impl Model {
         self.rooms.get(&place.network).copied().unwrap_or(400)
     }
 
-    /// All chats in the order of the background part.
+    /// All chats in the order of the background part, without those of people who wait for a first answer.
     pub fn places(&self) -> impl Iterator<Item = Place> {
         self.networks.iter().flat_map(|network| {
             network
                 .chats
                 .iter()
+                .filter(|chat| chat.request.is_none())
                 .map(|chat| Place { network: network.name.clone(), chat: chat.name.clone() })
         })
     }

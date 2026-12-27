@@ -26,7 +26,7 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
 #[derive(Debug)]
 pub enum Event {
-    Notice(Notice),
+    Notice(Box<Notice>),
     /// The background part does not answer. The link tries again.
     Lost(String),
     /// The background part crashed several times. It stays off until the user starts it.
@@ -245,7 +245,7 @@ fn talk(
             let Ok(line) = line else { return };
             match halfop_link::decode(&line) {
                 Ok(notice) => {
-                    if events.send_blocking(Event::Notice(notice)).is_err() {
+                    if events.send_blocking(Event::Notice(Box::new(notice))).is_err() {
                         return;
                     }
                 }

@@ -31,6 +31,7 @@ use crate::model::{Background, Change, Model, OpenChat, Pane, Place};
 use crate::networks::Networks;
 use crate::peek::Card;
 use crate::people::People;
+use crate::requests::{Bar, Page as RequestsPage, title};
 use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Goal, Plan};
@@ -83,6 +84,10 @@ pub struct Window {
     views: gtk::Stack,
     members: lists::Members,
     people: People,
+    requests: RequestsPage,
+    request_bar: Bar,
+    /// The user is on the page of the requests, or in one of them.
+    is_in_requests: Cell<bool>,
     /// The form for the first network.
     setup: Setup,
     networks: Networks,
@@ -202,6 +207,7 @@ impl Window {
         let search = Self::search(&layout, clock.clone(), &link, weak);
         let views = view_stack(&conversation, &search);
         views.add_named(&opening::page(), Some("no-chat"));
+        let (requests, request_bar) = Self::requests(&views, &conversation, weak);
         let members = Self::members(weak);
         let setup = Self::first_form(weak);
         let press = |weak: &Weak<Self>| {
@@ -214,16 +220,7 @@ impl Window {
         };
         let (status, blank) = (StatusBanner::new(press(weak)), StatusPage::new(press(weak)));
         blank.show(&Problem::new(gettext("Starting…"), None));
-        let side = adw::OverlaySplitView::builder()
-            .sidebar_position(gtk::PackType::End)
-            // Without this, the members open by themselves when the window becomes wide.
-            .pin_sidebar(true)
-            .min_sidebar_width(150.0)
-            .max_sidebar_width(200.0)
-            .sidebar_width_fraction(0.2)
-            .content(&views)
-            .sidebar(&scrolled(&members.view))
-            .build();
+        let side = chat_and_members(&views, &members);
         let header = Header::new();
         header.people.set_active(memory.shows_members);
         let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.banner.upcast_ref()], &side);
@@ -252,6 +249,9 @@ impl Window {
         Self {
             mistake: Details::new(&frame),
             people: Self::people(&frame, weak),
+            requests,
+            request_bar,
+            is_in_requests: Cell::default(),
             frame,
             link,
             model: RefCell::default(),
@@ -301,7 +301,7 @@ impl Window {
     fn sidebar(weak: &Weak<Self>) -> Sidebar {
         let (selected, entered, peeked) = (weak.clone(), weak.clone(), weak.clone());
         let (folded, asked, attached) = (weak.clone(), weak.clone(), weak.clone());
-        let (dragged, landed) = (weak.clone(), weak.clone());
+        let (dragged, landed, paged) = (weak.clone(), weak.clone(), weak.clone());
         Sidebar::new(sidebar::Handlers {
             open: Box::new(move |place| {
                 if let Some(window) = selected.upgrade() {
@@ -327,8 +327,13 @@ impl Window {
                     window.show_chats();
                 }
             }),
-            // The window has no such pages yet.
-            open_page: Box::new(|_| ()),
+            open_page: Box::new(move |page| {
+                if let Some(window) = paged.upgrade()
+                    && page == sidebar::Page::Requests
+                {
+                    window.open_requests();
+                }
+            }),
             can_land: Box::new(move |place, item, side| {
                 let window = dragged.upgrade()?;
                 sidebar::landing(&window.model.borrow().networks, place, item, side)
@@ -679,7 +684,7 @@ impl Window {
         match event {
             Event::Notice(notice) => {
                 // Older lines keep the place of the visible ones, so these have to be there first.
-                if matches!(notice, Notice::History { .. }) {
+                if matches!(*notice, Notice::History { .. }) {
                     self.refresh();
                 }
                 self.forget_drafts(&notice);
@@ -687,7 +692,7 @@ impl Window {
                 let now = glib::real_time() / 1000;
                 let is_read = self.can_read_chat() && self.conversation.shows_end();
                 self.model.borrow_mut().is_read = is_read;
-                let change = self.model.borrow_mut().apply(notice, now);
+                let change = self.model.borrow_mut().apply(*notice, now);
                 self.send_requests();
                 match change {
                     Some(Change::Background(background)) => self.meet(background),
@@ -868,8 +873,9 @@ impl Window {
             Page::Setup
         });
         if has_networks && self.model.borrow().open.is_none() {
-            self.open_last();
+            self.open_next();
         }
+        self.follow_requests();
         self.show_chats();
         self.show_header();
         self.show_status();
@@ -1034,7 +1040,11 @@ impl Window {
         self.close_peek();
         self.header.search.set_active(false);
         self.split.set_show_content(true);
-        self.conversation.field.focus();
+        if self.shows_requests() {
+            self.requests.focus();
+        } else {
+            self.conversation.field.focus();
+        }
     }
 
     fn start_chat(&self, place: Place, line: Option<i64>) {
@@ -1053,6 +1063,7 @@ impl Window {
         self.rows.take();
         self.conversation.clear();
         self.show_members();
+        self.follow_requests();
         self.show_chats();
         self.show_header();
         self.show_status();
@@ -1240,6 +1251,13 @@ impl Window {
     }
 
     fn show_header(&self) {
+        if self.shows_requests() {
+            let title = title();
+            self.frame.set_title(Some(&format!("{title} – Halfop")));
+            self.header.show(&title, "");
+            self.header.show_menu(None);
+            return;
+        }
         let model = self.model.borrow();
         let Some(place) = model.open.as_ref().map(|open| &open.place) else { return };
         let chat = model.chat(place);
@@ -1254,7 +1272,9 @@ impl Window {
         self.header.show_menu(if place.chat.is_empty() {
             network.map(|network| Menu::Network(NetworkMenu::of(network)))
         } else {
-            chat.map(|chat| Menu::Chat(ChatMenu::for_open(place.clone(), chat)))
+            // The choices of the menu are for a chat in the list.
+            chat.filter(|chat| chat.request.is_none())
+                .map(|chat| Menu::Chat(ChatMenu::for_open(place.clone(), chat)))
         });
     }
 
@@ -1580,6 +1600,20 @@ fn toolbar_view(bars: &[&gtk::Widget], content: &impl IsA<gtk::Widget>) -> adw::
     view
 }
 
+/// The chat with its members, which a narrow window shows above it.
+fn chat_and_members(chat: &gtk::Stack, members: &lists::Members) -> adw::OverlaySplitView {
+    adw::OverlaySplitView::builder()
+        .sidebar_position(gtk::PackType::End)
+        // Without this, the members open by themselves when the window becomes wide.
+        .pin_sidebar(true)
+        .min_sidebar_width(150.0)
+        .max_sidebar_width(200.0)
+        .sidebar_width_fraction(0.2)
+        .content(chat)
+        .sidebar(&scrolled(&members.view))
+        .build()
+}
+
 /// Both parts of the window. The function gets the width of the list after the user has changed it.
 fn list_and_chat(
     list: &adw::ToolbarView,
@@ -1697,6 +1731,7 @@ mod passwords;
 mod peek;
 mod people;
 mod preferences;
+mod requests;
 #[cfg(test)]
 mod tests;
 mod writers;

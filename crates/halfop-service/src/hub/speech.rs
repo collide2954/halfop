@@ -141,6 +141,10 @@ impl Hub {
         now: Moment,
     ) -> rusqlite::Result<()> {
         let chat = self.open_chat(index, place)?;
+        let is_private = !self.networks[index].chats[chat].chat.is_channel && !place.is_empty();
+        if is_private && !is_service(to) {
+            self.accept_chat(index, chat)?;
+        }
         let network = &mut self.networks[index];
         let state = &mut network.chats[chat];
         let command;

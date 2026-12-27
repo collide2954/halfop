@@ -30,6 +30,7 @@ mod listing;
 mod networks;
 mod people;
 mod presence;
+mod requests;
 mod room;
 mod speech;
 mod typing;
@@ -448,7 +449,8 @@ impl Hub {
             | Request::Person { ref network, .. }
             | Request::AskProgram { ref network, .. }
             | Request::ChangePerson { ref network, .. }
-            | Request::OpenPerson { ref network, .. }
+            | Request::AcceptPerson { ref network, .. }
+            | Request::DeleteRequest { ref network, .. }
             | Request::Say { ref network, .. }
             | Request::Typing { ref network, .. }
             | Request::StopSending { ref network, .. }
@@ -511,7 +513,8 @@ impl Hub {
                 self.change_person(index, &nick, account.as_deref(), change, now);
                 Ok(())
             }
-            Request::OpenPerson { nick, .. } => self.open_person(window, index, &nick),
+            Request::AcceptPerson { chat, .. } => self.accept_person(index, &chat),
+            Request::DeleteRequest { chat, .. } => self.delete_request(index, &chat),
             Request::Typing { chat, is_active, .. } => {
                 self.set_typing(index, &chat, is_active, now);
                 Ok(())
@@ -739,6 +742,18 @@ impl Hub {
                 self.change_chat(index, &channel, |chat| chat.topic = topic);
             }
             Event::Members { channel } => self.members_changed(index, &channel, now),
+            Event::Renamed { from, to } => {
+                let network = &mut self.networks[index];
+                let (name, support) = (&network.settings.name, network.client.support());
+                let renamed = network.people.renamed(&self.store, name, support, (&from, &to));
+                self.check(renamed);
+            }
+            Event::Gone { nick } => {
+                let network = &mut self.networks[index];
+                let (name, support) = (&network.settings.name, network.client.support());
+                let gone = network.people.gone(&self.store, name, support, &nick);
+                self.check(gone);
+            }
             Event::Typing { chat, nick, typing } => self.typing(index, &chat, &nick, typing, now),
             Event::Line { chat, line } if self.is_late_copy(index, &chat, &line) => {}
             Event::Line { chat, line } if self.is_return(index, &chat, &line) => {}
@@ -889,6 +904,7 @@ const fn server_line(text: String, now: Moment) -> halfop_irc::Line {
         id: None,
         nick: String::new(),
         account: None,
+        address: None,
         kind: halfop_irc::Kind::Notice,
         text,
         is_own: false,

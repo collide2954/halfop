@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -199,10 +199,15 @@ pub enum Request {
         account: Option<String>,
         change: PersonChange,
     },
-    /// Opens the private chat with a person, who does not hear of it.
-    OpenPerson {
+    /// Moves the first messages of someone new into a private chat, as an answer does.
+    AcceptPerson {
         network: String,
-        nick: String,
+        chat: String,
+    },
+    /// Removes the first messages of someone new from the history.
+    DeleteRequest {
+        network: String,
+        chat: String,
     },
     /// Looks for lines in the history. A new search of a window ends its search before.
     Search {
@@ -790,12 +795,16 @@ pub struct Chat {
     /// Why the user is not in the channel, unless Halfop is on the way into it.
     #[serde(default)]
     pub outside: Option<Outside>,
+    /// The newest message of someone new. The chat waits until the user answers or accepts it.
+    #[serde(default)]
+    pub request: Option<Line>,
 }
 
 impl Chat {
     /// The number of unread messages for the user, which stands beside the chat. In a channel, these are the mentions.
     pub const fn count(&self) -> u32 {
         match self.mute {
+            _ if self.request.is_some() => 0,
             Some(mute) if mute.has_mentions || !self.is_channel => 0,
             _ if self.is_channel => self.mentions,
             _ => self.unread,
@@ -804,7 +813,7 @@ impl Chat {
 
     /// Whether the list marks the chat, because something in it is new.
     pub const fn is_new(&self) -> bool {
-        self.count() > 0 || (self.unread > 0 && self.mute.is_none())
+        self.count() > 0 || (self.unread > 0 && self.mute.is_none() && self.request.is_none())
     }
 }
 

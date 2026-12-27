@@ -82,8 +82,8 @@ pub fn deeds(lines: &[Line], chat: &Chat, has_link: bool) -> Vec<Deed> {
     if has_link {
         deeds.push(Deed::CopyLink);
     }
-    // Notices of services and own messages never count as unread.
-    if line.id <= chat.seen && line.kind.is_text() && !line.is_own {
+    // Notices of services and own messages never count as unread, and neither does a request.
+    if line.id <= chat.seen && line.kind.is_text() && !line.is_own && chat.request.is_none() {
         deeds.push(Deed::Unsee);
     }
     // A message without the confirmation of the server has buttons of its own.
@@ -192,6 +192,7 @@ mod tests {
             mute: None,
             section: Section::Network,
             outside: None,
+            request: None,
         }
     }
 
@@ -213,7 +214,9 @@ mod tests {
         }
         let read = Chat { seen: 1, ..chat("ben") };
         let unread = [Deed::Copy, Deed::Unsee, Deed::Delete, Deed::Person];
-        assert_eq!(deeds(&[of_ben], &read, false), unread);
+        assert_eq!(deeds(std::slice::from_ref(&of_ben), &read, false), unread);
+        let request = Chat { request: Some(of_ben.clone()), ..read.clone() };
+        assert_eq!(deeds(&[of_ben], &request, false), person, "nobody counts it");
         for never_new in [own, line("ChanServ", Kind::Service, "Welcome")] {
             assert_eq!(deeds(&[never_new], &read, false), [Deed::Copy, Deed::Delete]);
         }

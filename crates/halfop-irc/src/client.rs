@@ -259,6 +259,11 @@ impl Client {
         &self.support
     }
 
+    /// Whether a message without an account comes from someone without one.
+    pub fn has_account_tags(&self) -> bool {
+        self.registration.has("account-tag")
+    }
+
     pub fn channels(&self) -> impl Iterator<Item = &Channel> {
         self.channels.values()
     }

@@ -100,11 +100,12 @@ impl Window {
                     if is_offline {
                         window.link.send(Request::Connect { network: network.clone() });
                     }
-                    window.link.send(if address.is_channel() {
-                        Request::Join { network, channel: chat, password: None }
+                    if address.is_channel() {
+                        let password = None;
+                        window.link.send(Request::Join { network, channel: chat, password });
                     } else {
-                        Request::OpenPerson { network, nick: chat }
-                    });
+                        window.talk_to(network, &chat);
+                    }
                 });
                 dialogs::ask(&question, &self.frame);
             }

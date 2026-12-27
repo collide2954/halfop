@@ -434,6 +434,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
     let known = BTreeSet::from([
         "avatar-default-symbolic",
         "chat-message-new-symbolic",
+        "contact-new-symbolic",
         "dialog-warning-symbolic",
         "document-edit-symbolic",
         "edit-undo-symbolic",

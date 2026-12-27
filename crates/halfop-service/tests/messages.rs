@@ -432,6 +432,7 @@ fn a_deleted_message_goes_from_the_own_history_and_stays_away() {
 #[test]
 fn a_message_that_its_sender_deletes_leaves_a_line_without_the_text() {
     let mut world = with_echo();
+    world.knows(&["ben"]);
     world.receive("@msgid=a :ben!b@test PRIVMSG #rust :ada: a secret");
     world.receive("@msgid=b :ben!b@test PRIVMSG ada :a private secret");
     let line = world.line("#rust", "ada: a secret");

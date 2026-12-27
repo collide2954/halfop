@@ -120,6 +120,11 @@ impl Hub {
         if chat.is_empty() || !self.file.preferences().privacy.send_typing {
             return;
         }
+        // Someone new does not learn that the user reads the request.
+        let place = self.place(index, chat);
+        if place.is_some_and(|place| self.networks[index].chats[place].chat.request.is_some()) {
+            return;
+        }
         self.networks[index].client.set_typing(chat, is_active, now);
         self.take(index, now);
     }

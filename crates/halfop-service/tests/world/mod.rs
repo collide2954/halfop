@@ -75,6 +75,16 @@ impl World {
         world
     }
 
+    /// The user takes private messages from these people, who have no chats yet.
+    pub fn knows(&mut self, nicks: &[&str]) {
+        for nick in nicks {
+            let (network, nick) = ("Test".to_owned(), (*nick).to_owned());
+            self.request(Request::Talk { network: network.clone(), nick: nick.clone() });
+            self.request(Request::Close { network, chat: nick });
+        }
+        self.effects.clear();
+    }
+
     /// The server accepts the connection that the hub opened last.
     pub fn accept(&mut self) {
         self.connect();

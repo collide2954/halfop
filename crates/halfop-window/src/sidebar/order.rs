@@ -7,10 +7,13 @@ use crate::memory::Memory;
 use crate::model::Place;
 
 /// A page of the window that belongs to no network.
-#[expect(dead_code, reason = "the pages come next")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// Only while someone new waits for an answer.
+    Requests,
+    #[expect(dead_code, reason = "the page comes next")]
     Mentions,
+    #[cfg_attr(not(test), expect(dead_code, reason = "the page comes next"))]
     Saved,
 }
 
@@ -30,6 +33,7 @@ impl Page {
     /// The icon and the title.
     pub fn look(self) -> (&'static str, String) {
         match self {
+            Self::Requests => ("contact-new-symbolic", crate::requests::title()),
             // Translators: The page with the messages of all networks that mention the user.
             Self::Mentions => ("mail-unread-symbolic", gettext("Mentions")),
             // Translators: The page with the messages that the user has saved.
@@ -85,10 +89,11 @@ impl Content<'_> {
                     || super::News::of(chat).count > 0
             };
             let is_folded = self.is_folded(name);
-            let inside = network.chats.iter().filter(|chat| chat.section == Section::Network);
+            // Someone new stands on the page of the requests.
+            let chats = || network.chats.iter().filter(|chat| chat.request.is_none());
+            let inside = chats().filter(|chat| chat.section == Section::Network);
             rows.extend(inside.map(|chat| (Item::Chat(place(chat)), !is_folded || stays(chat))));
-            let mut detached =
-                network.chats.iter().filter(|chat| chat.section == Section::Detached).peekable();
+            let mut detached = chats().filter(|chat| chat.section == Section::Detached).peekable();
             if detached.peek().is_some() {
                 rows.push((Item::Detached(name.clone()), !is_folded));
             }
@@ -110,7 +115,9 @@ pub fn pins(networks: &[Network]) -> Vec<Place> {
     let mut pins = Vec::new();
     for network in networks {
         for chat in &network.chats {
-            if let Section::Pinned { place } = chat.section {
+            if let Section::Pinned { place } = chat.section
+                && chat.request.is_none()
+            {
                 let chat = Place { network: network.name.clone(), chat: chat.name.clone() };
                 pins.push((place, chat));
             }

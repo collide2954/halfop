@@ -417,7 +417,12 @@ impl Scene {
     }
 
     fn lines_of(&self, chat: &str) -> Vec<Line> {
-        if chat == "#rust" { rust_talk() } else { self.lines.clone() }
+        let request = people::requests(chat);
+        match chat {
+            "#rust" => rust_talk(),
+            _ if !request.is_empty() => request,
+            _ => self.lines.clone(),
+        }
     }
 
     /// The message of the user, as the server sends it back.
@@ -619,6 +624,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(message_scenes(&full));
     scenes.extend(peek_scenes(&full));
     scenes.extend(people_scenes(&full));
+    scenes.extend(request_scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
     scenes.extend(settings_scenes(&full));
@@ -689,7 +695,8 @@ fn people_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "person-details",
             looks: BOTH,
-            steps: &[PEOPLE, ADAM, TO_LAST, DETAILS, TO_LAST, &AWAY],
+            // The details take their place before the list can go on to them.
+            steps: &[PEOPLE, ADAM, TO_LAST, DETAILS, &["sleep", "1"], TO_LAST, &AWAY],
             asks: vec![Request::AskProgram {
                 network: "Libera.Chat".to_owned(),
                 nick: "adam".to_owned(),
@@ -698,6 +705,40 @@ fn people_scenes(full: &Scene) -> Vec<Scene> {
         },
         // Little is known about this person.
         Scene { name: "person-new", looks: ONE, steps: &[PEOPLE, KEVIN, &AWAY], ..full.clone() },
+    ]
+}
+
+/// The first messages of people whom the user does not know.
+fn request_scenes(full: &Scene) -> Vec<Scene> {
+    const REQUESTS: &[&str] = &["mousemove", "110", "75", "click", "1"];
+    const CLEO: &[&str] = &["mousemove", "600", "190", "click", "1"];
+    let mut networks = full.networks.clone();
+    for (network, nick) in networks.iter_mut().zip(["cleo", "win_a_phone"]) {
+        let request = people::requests(nick).pop();
+        network.chats.push(Chat { request, ..chat(nick, "", 0, 0) });
+    }
+    let full = &Scene { networks, ..full.clone() };
+    vec![
+        Scene { name: "requests", looks: BOTH, steps: &[REQUESTS, &AWAY], ..full.clone() },
+        Scene { name: "requests-narrow", looks: NARROW, steps: &[REQUESTS, &AWAY], ..full.clone() },
+        Scene {
+            name: "requests-read",
+            looks: BOTH,
+            steps: &[REQUESTS, CLEO, &AWAY],
+            ..full.clone()
+        },
+        Scene {
+            name: "requests-read-narrow",
+            looks: NARROW,
+            steps: &[REQUESTS, &["mousemove", "180", "190", "click", "1"], &AWAY],
+            ..full.clone()
+        },
+        Scene {
+            name: "requests-delete",
+            looks: ONE,
+            steps: &[REQUESTS, CLEO, &["mousemove", "850", "589", "click", "1"], &AWAY],
+            ..full.clone()
+        },
     ]
 }
 
@@ -2080,6 +2121,21 @@ fn play_background(socket: PathBuf, scene: Scene, talk: &Arc<Talk>, systemd: Opt
     });
 }
 
+/// Whether each window asks for this by itself.
+const fn is_usual(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Hello { .. }
+            | Request::History { .. }
+            | Request::Members { .. }
+            | Request::Seen { .. }
+            | Request::Search { .. }
+            | Request::Around { .. }
+            | Request::Newer { .. }
+            | Request::Person { .. }
+    )
+}
+
 /// Answers the window as the background part would.
 fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
     let Ok((stream, _)) = listener.accept() else { return };
@@ -2087,21 +2143,10 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
         let request = decode(&line).unwrap();
-        let is_usual = matches!(
-            request,
-            Request::Hello { .. }
-                | Request::History { .. }
-                | Request::Members { .. }
-                | Request::Seen { .. }
-                | Request::Search { .. }
-                | Request::Around { .. }
-                | Request::Newer { .. }
-                | Request::Person { .. }
-        );
         // A chat without unread messages counts as read all the time.
         let is_unread = |name: &str| scene.is_unread(name);
         let marks = matches!(&request, Request::Seen { chat, .. } if is_unread(chat));
-        if !is_usual || marks {
+        if !is_usual(&request) || marks {
             talk.asks.lock().unwrap().push(request.clone());
         }
         let notices = match request {
@@ -2146,7 +2191,9 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 let nicks = scene.writers.iter().map(|nick| (*nick).to_owned()).collect();
                 let writers =
                     Notice::Typing { network: network.clone(), chat: chat.clone(), nicks };
-                vec![Notice::Members { network, chat, members: scene.members.clone() }, writers]
+                let members =
+                    if chat.starts_with('#') { scene.members.clone() } else { Vec::new() };
+                vec![Notice::Members { network, chat, members }, writers]
             }
             Request::ChangeNetwork { network: old, settings, .. } if scene.problem.is_none() => {
                 let NetworkSettings { name, nick, account, .. } = settings;

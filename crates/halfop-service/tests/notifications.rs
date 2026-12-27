@@ -101,6 +101,7 @@ fn a_mention_notifies_and_the_next_one_replaces_it() {
 #[test]
 fn messages_in_the_same_moment_make_one_notification() {
     let mut world = World::online();
+    world.knows(&["ben"]);
     for text in ["one", "two", "three"] {
         world.receive(&format!(":ben!b@test PRIVMSG ada :{text}"));
         wait(&mut world, 300);
@@ -112,6 +113,7 @@ fn messages_in_the_same_moment_make_one_notification() {
 #[test]
 fn each_chat_has_its_own_notification() {
     let mut world = World::online();
+    world.knows(&["ben", "cleo"]);
     mention(&mut world);
     world.receive(":ben!b@test PRIVMSG ada :a word");
     world.receive(":cleo!c@test PRIVMSG ada :\u{1}ACTION waves\u{1}");
@@ -170,6 +172,7 @@ fn a_notification_disappears_when_the_chat_is_read() {
 #[test]
 fn a_message_after_the_seen_one_still_notifies() {
     let mut world = World::online();
+    world.knows(&["ben"]);
     world.receive(":ben!b@test PRIVMSG ada :one");
     let line = last_line(&mut world, "ben");
     world.receive(":ben!b@test PRIVMSG ada :two");
@@ -202,6 +205,7 @@ fn mark_as_read_works_without_a_window() {
 #[test]
 fn a_muted_chat_is_silent_for_an_hour_and_also_after_a_restart() {
     let mut world = World::online();
+    world.knows(&["ben"]);
     mention(&mut world);
     wait(&mut world, 1000);
     mention(&mut world);
@@ -242,6 +246,7 @@ fn a_click_opens_the_chat_at_the_message() {
 #[test]
 fn old_history_never_notifies() {
     let mut world = World::online();
+    world.knows(&["ben"]);
     world.milliseconds += 10 * MINUTE;
     world.lose();
     wait(&mut world, MINUTE);
@@ -268,6 +273,7 @@ fn old_history_never_notifies() {
 #[test]
 fn the_settings_hide_the_text_and_turn_the_sound_on() {
     let mut world = World::online();
+    world.knows(&["cleo"]);
     let sound = |world: &World| {
         world.effects.iter().find_map(|effect| match effect {
             Effect::Notification(Change::Show(_, notification)) => Some(notification.has_sound),
@@ -494,6 +500,7 @@ fn a_password_never_goes_to_a_nick_that_anyone_can_have() {
 #[test]
 fn a_closed_chat_and_a_removed_network_take_their_notifications_with_them() {
     let mut world = World::online();
+    world.knows(&["ben", "cleo", "dana"]);
     for chat in ["#rust", "ben"] {
         mention(&mut world);
         world.receive(":ben!b@test PRIVMSG ada :a word");
@@ -516,6 +523,7 @@ fn a_closed_chat_and_a_removed_network_take_their_notifications_with_them() {
 #[test]
 fn an_offered_file_opens_a_chat_and_notifies() {
     let mut world = World::online();
+    world.knows(&["ben"]);
     world.effects.clear();
     world.receive(":ben!b@test PRIVMSG ada :\u{1}DCC SEND notes.pdf 3232235777 5000 1024\u{1}");
     let chat = world.notices().into_iter().rev().find_map(|notice| match notice {

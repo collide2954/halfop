@@ -70,7 +70,7 @@ impl Window {
             let mut leftovers = self.leftovers.borrow_mut();
             let Some(texts) = &mut *leftovers else { return false };
             if let Event::Notice(notice) = event {
-                if let Notice::Problem { text, .. } = notice {
+                if let Notice::Problem { text, .. } = &**notice {
                     texts.push(text.clone());
                 }
                 return true;

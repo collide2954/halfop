@@ -51,6 +51,15 @@ pub enum Event {
         id: String,
         by: String,
     },
+    /// Someone in a channel of the user has another nick.
+    Renamed {
+        from: String,
+        to: String,
+    },
+    /// Someone in a channel of the user has left the network.
+    Gone {
+        nick: String,
+    },
     /// Someone writes a message in a chat, or no longer.
     Typing {
         chat: String,
@@ -131,6 +140,8 @@ pub struct Line {
     pub id: Option<String>,
     pub nick: String,
     pub account: Option<String>,
+    /// The name of the login on their computer, and the host.
+    pub address: Option<String>,
     pub kind: Kind,
     pub text: String,
     /// The user of the client wrote it.

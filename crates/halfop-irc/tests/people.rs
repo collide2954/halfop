@@ -193,3 +193,36 @@ fn a_nick_is_never_a_second_command() {
     }
     assert_eq!(world.sent, [""; 0]);
 }
+
+#[test]
+fn a_new_nick_and_a_farewell_come_once_for_all_channels() {
+    let mut world = World::online();
+    for channel in ["#gtk", "#rust"] {
+        world.receive_from("ada!a@h", &format!("JOIN {channel}"));
+        world.receive(&[&format!("353 ada = {channel} :ada ben"), &format!("366 ada {channel} :")]);
+    }
+    world.events.clear();
+    world.receive_from("ben!b@h", "NICK benny");
+    world.receive_from("benny!b@h", "QUIT :bye");
+    world.receive_from("ada!a@h", "NICK ada_");
+    let others = |event: &Event| matches!(event, Event::Renamed { .. } | Event::Gone { .. });
+    let events: Vec<_> = world.events.iter().filter(|event| others(event)).collect();
+    let renamed = Event::Renamed { from: "ben".to_owned(), to: "benny".to_owned() };
+    assert_eq!(events, [&renamed, &Event::Gone { nick: "benny".to_owned() }]);
+}
+
+#[test]
+fn a_message_tells_where_its_writer_is() {
+    let mut world = World::online();
+    world.receive_from("ben!~b@example.org", "PRIVMSG ada :hello");
+    world.receive_from("cleo", "PRIVMSG ada :hello");
+    let addresses: Vec<_> = world
+        .events
+        .iter()
+        .map(|event| match event {
+            Event::Line { line, .. } => line.address.as_deref(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(addresses, [Some("~b@example.org"), None]);
+}

@@ -21,6 +21,7 @@ fn world() -> World {
         });
         world.receive(&format!(":ada!a@test JOIN {channel}"));
     }
+    world.knows(&["ben"]);
     world.receive(":ben!b@test PRIVMSG ada :hello");
     world.effects.clear();
     world

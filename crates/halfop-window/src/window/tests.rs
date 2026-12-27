@@ -19,6 +19,7 @@ mod opening;
 mod passwords;
 mod peek;
 mod people;
+mod requests;
 mod writing;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -111,7 +112,7 @@ impl Stage {
     }
 
     fn tell(&self, notice: Notice) {
-        self.window.handle(Event::Notice(notice));
+        self.window.handle(Event::Notice(Box::new(notice)));
         self.window.refresh();
     }
 
@@ -167,7 +168,7 @@ impl Stage {
     /// Sends notices as fast as the background part can, and returns the number of times that the list changed.
     fn flood(&self, notices: impl Iterator<Item = Notice>) -> u32 {
         let (sender, events) = async_channel::unbounded();
-        notices.for_each(|notice| sender.try_send(Event::Notice(notice)).unwrap());
+        notices.for_each(|notice| sender.try_send(Event::Notice(Box::new(notice))).unwrap());
         let list = find::<gtk::ListView>(self.window.conversation.column.upcast_ref()).unwrap();
         let count = Rc::new(Cell::new(0));
         let changes = Rc::clone(&count);

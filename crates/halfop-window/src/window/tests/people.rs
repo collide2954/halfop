@@ -112,7 +112,7 @@ fn the_buttons_of_a_card_do_what_they_say() {
     assert_eq!(stage.asked(), [Request::AskProgram { network, nick }]);
     card.chat.emit_clicked();
     let (network, nick) = ("Test".to_owned(), "Ben".to_owned());
-    assert_eq!(stage.asked(), [Request::OpenPerson { network, nick }]);
+    assert_eq!(stage.asked(), [Request::Talk { network, nick }]);
     stage.wait("the end of the card", |window| window.people.card().is_none());
 
     let card = stage.card_of(person());

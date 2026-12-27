@@ -60,7 +60,7 @@ impl Window {
     }
 
     /// Opens the private chat with a person, which can be new.
-    fn talk_to(&self, network: String, nick: &str) {
+    pub(super) fn talk_to(&self, network: String, nick: &str) {
         self.wanted_person.replace(Some(Place { network: network.clone(), chat: nick.to_owned() }));
         self.link.send(Request::Talk { network, nick: nick.to_owned() });
     }

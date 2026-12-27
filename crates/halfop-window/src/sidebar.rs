@@ -112,6 +112,8 @@ impl Sidebar {
             before,
             is_updating: Rc::default(),
         };
+        let open_page: Rc<dyn Fn(Page)> = Rc::from(open_page);
+        let go_back = Rc::clone(&open_page);
         let selected = sidebar.clone();
         sidebar.list.connect_row_selected(move |_, row| {
             let item = row.and_then(|row| selected.item_of(row));
@@ -128,6 +130,11 @@ impl Sidebar {
         let activated = sidebar.clone();
         sidebar.list.connect_row_activated(move |_, row| match activated.item_of(row) {
             Some(Item::Detached(network)) => (activated.show_detached)(&network),
+            Some(Item::Page(page)) => {
+                // One of its chats can be open.
+                go_back(page);
+                enter();
+            }
             _ => enter(),
         });
         sidebar.fold_with_keys();

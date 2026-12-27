@@ -158,7 +158,7 @@ impl Hub {
     }
 
     /// The place of a chat in its network.
-    fn place(&self, index: usize, name: &str) -> Option<usize> {
+    pub(super) fn place(&self, index: usize, name: &str) -> Option<usize> {
         let network = &self.networks[index];
         let folded = network.client.support().fold(name);
         network.chats.iter().position(|chat| chat.folded == folded)

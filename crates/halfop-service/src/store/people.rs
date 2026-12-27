@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, Result, params};
+use halfop_link::Line;
+use rusqlite::{Connection, OptionalExtension, Result, params};
 
-use super::Store;
+use super::{ChatId, Store, read_line};
 
 /// The name under which Halfop knows a person again, in the form that is equal for all its spellings.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +28,8 @@ impl Key {
 pub struct Noted {
     pub note: String,
     pub is_starred: bool,
+    /// The user takes private messages from this account.
+    pub is_accepted: bool,
 }
 
 impl Store {
@@ -34,13 +37,14 @@ impl Store {
     pub fn people(&self, network: &str) -> Result<HashMap<Key, Noted>> {
         self.database
             .prepare_cached(
-                "SELECT is_account, person.name, note, is_starred FROM person
+                "SELECT is_account, person.name, note, is_starred, is_accepted FROM person
                  JOIN network ON network.id = person.network WHERE network.name = ?1",
             )?
             .query_map([network], |row| {
                 let name = row.get(1)?;
                 let key = if row.get(0)? { Key::Account(name) } else { Key::Nick(name) };
-                Ok((key, Noted { note: row.get(2)?, is_starred: row.get(3)? }))
+                let (note, is_starred, is_accepted) = (row.get(2)?, row.get(3)?, row.get(4)?);
+                Ok((key, Noted { note, is_starred, is_accepted }))
             })?
             .collect()
     }
@@ -59,12 +63,85 @@ impl Store {
         }
         self.database
             .prepare_cached(
-                "INSERT INTO person (network, is_account, name, note, is_starred)
-                 SELECT id, ?2, ?3, ?4, ?5 FROM network WHERE name = ?1
-                 ON CONFLICT DO UPDATE SET note = excluded.note, is_starred = excluded.is_starred",
+                "INSERT INTO person (network, is_account, name, note, is_starred, is_accepted)
+                 SELECT id, ?2, ?3, ?4, ?5, ?6 FROM network WHERE name = ?1
+                 ON CONFLICT DO UPDATE SET note = excluded.note, is_starred = excluded.is_starred,
+                 is_accepted = excluded.is_accepted",
             )?
-            .execute(params![network, is_account, name, noted.note, noted.is_starred])?;
+            .execute(params![
+                network,
+                is_account,
+                name,
+                noted.note,
+                noted.is_starred,
+                noted.is_accepted
+            ])?;
         Ok(())
+    }
+
+    /// The nicks from which the user takes private messages, each with the last address.
+    pub fn accepted(&self, network: &str) -> Result<HashMap<String, Option<String>>> {
+        self.database
+            .prepare_cached(
+                "SELECT nick, address FROM accepted JOIN network ON network.id = accepted.network
+                 WHERE network.name = ?1",
+            )?
+            .query_map([network], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
+    pub fn accept(&self, network: &str, nick: &str, address: Option<&str>) -> Result<()> {
+        self.database
+            .prepare_cached(
+                "INSERT INTO accepted (network, nick, address)
+                 SELECT id, ?2, ?3 FROM network WHERE name = ?1
+                 ON CONFLICT DO UPDATE SET address = excluded.address",
+            )?
+            .execute(params![network, nick, address])?;
+        Ok(())
+    }
+
+    pub fn forget_accepted(&self, network: &str, nick: &str) -> Result<()> {
+        self.database
+            .prepare_cached(
+                "DELETE FROM accepted
+                 WHERE nick = ?2 AND network = (SELECT id FROM network WHERE name = ?1)",
+            )?
+            .execute([network, nick])?;
+        Ok(())
+    }
+
+    /// Notes the first line of someone new, or that nobody new waits in this chat.
+    pub fn set_request(&self, chat: ChatId, first: Option<i64>) -> Result<()> {
+        self.database
+            .prepare_cached("UPDATE chat SET request = ?2 WHERE id = ?1")?
+            .execute(params![chat.0, first])?;
+        Ok(())
+    }
+
+    /// The newest message of a request, which starts with this line.
+    pub fn newest_message(&self, chat: ChatId, first: i64) -> Result<Option<Line>> {
+        self.database
+            .prepare_cached(
+                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
+                 WHERE chat = ?1 AND id >= ?2 AND NOT is_own AND kind IN (0, 1, 2, 12)
+                 ORDER BY id DESC LIMIT 1",
+            )?
+            .query_row([chat.0, first], read_line)
+            .optional()
+    }
+
+    /// Removes a line of a chat and all after it. They do not come back from the history of the server.
+    pub fn delete_from(&self, chat: ChatId, first: i64) -> Result<()> {
+        self.together(|change| {
+            change.execute(
+                "INSERT OR IGNORE INTO deleted (chat, message) SELECT chat, message FROM line
+                 WHERE id >= ?2 AND chat = ?1 AND message IS NOT NULL",
+                [chat.0, first],
+            )?;
+            change.execute("DELETE FROM line WHERE id >= ?2 AND chat = ?1", [chat.0, first])?;
+            Ok(())
+        })
     }
 
     /// The account with which someone wrote a line.
@@ -81,20 +158,25 @@ pub fn fold_again(
     network: &str,
     fold: impl Fn(&str) -> String,
 ) -> Result<()> {
-    let names: Vec<(i64, String)> = database
-        .prepare(
-            "SELECT network, person.name FROM person JOIN network ON network.id = person.network
-             WHERE network.name = ?1",
-        )?
-        .query_map([network], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_>>()?;
-    for (id, name) in names {
-        let new = fold(&name);
-        if new != name {
-            database.execute(
-                "UPDATE OR IGNORE person SET name = ?3 WHERE network = ?1 AND name = ?2",
-                params![id, name, new],
-            )?;
+    for (table, column) in [("person", "name"), ("accepted", "nick")] {
+        let names: Vec<(i64, String)> = database
+            .prepare(&format!(
+                "SELECT network, {table}.{column} FROM {table}
+                 JOIN network ON network.id = {table}.network WHERE network.name = ?1"
+            ))?
+            .query_map([network], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_>>()?;
+        for (id, name) in names {
+            let new = fold(&name);
+            if new != name {
+                database.execute(
+                    &format!(
+                        "UPDATE OR IGNORE {table} SET {column} = ?3
+                         WHERE network = ?1 AND {column} = ?2"
+                    ),
+                    params![id, name, new],
+                )?;
+            }
         }
     }
     Ok(())
@@ -104,6 +186,8 @@ pub fn fold_again(
 mod tests {
     use halfop_irc::CaseMapping;
 
+    use super::super::NewLine;
+    use super::super::tests::{go_back, line};
     use super::*;
 
     fn store() -> Store {
@@ -113,7 +197,7 @@ mod tests {
     }
 
     fn noted(note: &str) -> Noted {
-        Noted { note: note.to_owned(), is_starred: false }
+        Noted { note: note.to_owned(), ..Noted::default() }
     }
 
     #[test]
@@ -131,9 +215,34 @@ mod tests {
     }
 
     #[test]
+    fn people_with_an_answer_from_before_are_accepted() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let store = Store::open(&path).unwrap();
+        for (nick, account, has_answer) in
+            [("ben", Some("Ben"), true), ("cleo", None, true), ("dana", Some("dana"), false)]
+        {
+            let chat = store.open_chat("Test", nick, nick, false).unwrap().id;
+            store.add_line(chat, &NewLine { nick, account, ..line(1, "hello") }).unwrap();
+            if has_answer {
+                store.add_line(chat, &NewLine { is_own: true, ..line(2, "hi") }).unwrap();
+            }
+        }
+        go_back(&store, 9);
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let ben = Noted { is_accepted: true, ..Noted::default() };
+        let people = HashMap::from([(Key::Account("ben".to_owned()), ben)]);
+        assert_eq!(store.people("Test").unwrap(), people);
+        let nicks = [("ben".to_owned(), None), ("cleo".to_owned(), None)];
+        assert_eq!(store.accepted("Test").unwrap(), HashMap::from(nicks));
+    }
+
+    #[test]
     fn a_note_follows_another_rule_for_equal_names() {
         let store = store();
         store.note("Test", &Key::Nick("ben[m]".to_owned()), &noted("one")).unwrap();
+        store.accept("Test", "ben[m]", Some("b@h")).unwrap();
         store
             .fold_again("Test", CaseMapping::Rfc1459, |name| {
                 name.replace('[', "{").replace(']', "}")
@@ -141,5 +250,7 @@ mod tests {
             .unwrap();
         let key = Key::Nick("ben{m}".to_owned());
         assert_eq!(store.people("Test").unwrap(), HashMap::from([(key, noted("one"))]));
+        let accepted = HashMap::from([("ben{m}".to_owned(), Some("b@h".to_owned()))]);
+        assert_eq!(store.accepted("Test").unwrap(), accepted);
     }
 }

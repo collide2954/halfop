@@ -30,6 +30,7 @@ mod peek;
 mod people;
 mod person;
 mod popup;
+mod requests;
 mod results;
 mod rows;
 #[cfg(test)]

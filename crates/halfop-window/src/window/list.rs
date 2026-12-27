@@ -10,7 +10,8 @@ use halfop_link::{Mute, NetworkSettings, Request, Section};
 use super::Window;
 use crate::menu::{self, ChatChoice};
 use crate::model::Place;
-use crate::sidebar::{self, Content, Landing, Side, pins};
+use crate::requests::waiting;
+use crate::sidebar::{self, Content, Landing, Page, Side, pins};
 use crate::width;
 
 /// How many seconds the user can take back that everything counts as read.
@@ -18,15 +19,18 @@ const UNDO_TIME: u32 = 10;
 
 impl Window {
     /// Gives the content of the list to a function.
-    fn with_list(&self, use_it: impl FnOnce(&Content<'_>)) {
+    pub(super) fn with_list(&self, use_it: impl FnOnce(&Content<'_>)) {
         let model = self.model.borrow();
         let open = model.open.as_ref().map(|open| &open.place);
         let memory = self.memory.borrow();
+        let requests = waiting(&model.networks).len();
+        let requests =
+            (requests > 0).then(|| (Page::Requests, u32::try_from(requests).unwrap_or(u32::MAX)));
         use_it(&Content {
             networks: &model.networks,
             open,
-            pages: &[],
-            page: None,
+            pages: requests.as_slice(),
+            page: self.is_in_requests.get().then_some(Page::Requests),
             memory: &memory,
         });
     }

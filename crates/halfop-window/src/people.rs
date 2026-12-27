@@ -19,6 +19,8 @@ pub struct Handlers {
     pub send: Box<dyn Fn(Request)>,
     /// Opens a chat at a message.
     pub open: Box<dyn Fn(Place, i64)>,
+    /// Opens the private chat with someone.
+    pub talk: Box<dyn Fn(Place)>,
 }
 
 /// Opens the card of a person as soon as the background part has answered.
@@ -252,9 +254,9 @@ impl Card {
         let weak = Rc::downgrade(self);
         self.chat.connect_clicked(move |_| {
             if let Some(card) = weak.upgrade() {
-                let (network, nick) = (card.network.clone(), card.nick.clone());
                 card.dialog.close();
-                (card.handlers.send)(Request::OpenPerson { network, nick });
+                let (network, chat) = (card.network.clone(), card.nick.clone());
+                (card.handlers.talk)(Place { network, chat });
             }
         });
         let weak = Rc::downgrade(self);
