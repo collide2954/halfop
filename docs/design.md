@@ -74,6 +74,8 @@ A conversation has the full width of its area. A short one stands at the bottom,
   shows where the mistake is, and all of that goes away when the file is right again.
 - What a user can do with a network is in its menu. A right click, the menu key or a long press on its name opens it, and
   the page of the network has a button for the same menu.
+- A chat in the list has a menu in the same way. It leaves out what makes no sense now, such as "Mark as Read" in a chat
+  without unread messages.
 - Icons come from GNOME, in one style. A button with an icon has a name for screen readers and a tooltip.
 
 ## States
@@ -127,6 +129,18 @@ Each area has a design for each of its states.
   color for two seconds, because the eye has to find it once.
 - An old part of a chat does not follow new messages. The button above the field says "Newest" there, or the number of
   new messages.
+
+## Peeking
+
+- A card shows a chat for a moment, and the chat stays unread. Only "Mark as Read" and an own message change that.
+- The card stands beside the list, 12 px from the edges of the open chat, and is up to 440 px wide. In a narrow window,
+  it covers everything and has a button to go back.
+- It has the colors and the frame of a window, and no shadow. The shade of GNOME makes the chat below it darker.
+- It has the same messages, field and draft as the open chat, with the nick above the text, as on a phone.
+- "Mark as Read" is there only while something is unread.
+- Nothing in the chat below the card counts as read until the card closes.
+- The keyboard goes into the field of the card, and at the end back to where it was.
+- The list does not show that the user looked at a chat.
 
 ## Drafts
 
