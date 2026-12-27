@@ -547,6 +547,9 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     fs::create_dir_all(path("config/gtk-4.0")).unwrap();
     let settings = "[Settings]\ngtk-font-name=Adwaita Sans 11\ngtk-enable-animations=0\ngtk-cursor-blink=0\ngtk-decoration-layout=:close\n";
     fs::write(path("config/gtk-4.0/settings.ini"), settings).unwrap();
+    // The bar of a list disappears after two seconds, so a picture would have it by chance.
+    let style = "scrollbar.overlay-indicator { opacity: 0; }";
+    fs::write(path("config/gtk-4.0/gtk.css"), style).unwrap();
     let clock = if scene.has_24_hours { "24h" } else { "12h" };
     let settings = format!("[org/gnome/desktop/interface]\nclock-format='{clock}'\n");
     fs::create_dir_all(path("config/glib-2.0/settings")).unwrap();
