@@ -138,8 +138,10 @@ pub async fn open_window(
     token: Option<String>,
 ) {
     let mut command = Command::new(program);
-    command.arg("--open").args([&subject.network, &subject.chat]);
-    command.args(line.map(|line| line.to_string()));
+    if !subject.network.is_empty() {
+        command.arg("--open").args([&subject.network, &subject.chat]);
+        command.args(line.map(|line| line.to_string()));
+    }
     command.stdin(Stdio::null()).stdout(Stdio::null());
     match token {
         Some(token) => command.env(TOKEN, token),

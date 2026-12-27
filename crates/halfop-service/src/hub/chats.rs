@@ -352,6 +352,7 @@ impl Hub {
         if matches!(kind, Kind::Message | Kind::Action) && is_blank(&line.text) {
             return;
         }
+        self.measure_room(now);
         let error = if self.late.is_empty() {
             match self.add_line(index, chat, &line, &kind, now) {
                 Ok(()) => return,
@@ -574,6 +575,7 @@ impl Hub {
                     .to_owned()
             }
             Some(ErrorCode::DiskFull) => {
+                self.hold();
                 "The disk is full, so Halfop cannot save new messages".to_owned()
             }
             _ => format!("The history cannot be saved: {error}"),
@@ -597,6 +599,9 @@ impl Hub {
                 self.report(memory_report(&error.to_string()));
             }
         }
+        // The new history has not been told about the room on the disk.
+        self.measured = None;
+        self.measure_room(self.now);
     }
 
     fn repair(&mut self, error: &rusqlite::Error) {

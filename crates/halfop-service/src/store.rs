@@ -1,5 +1,6 @@
 //! The history on the disk.
 
+use std::cell::Cell;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -160,6 +161,8 @@ pub struct Repair {
 pub struct Store {
     database: Connection,
     path: Option<PathBuf>,
+    /// The number of lines that are only in memory, while the store writes nothing to the disk.
+    held: Cell<Option<u32>>,
 }
 
 impl Store {
@@ -176,6 +179,7 @@ impl Store {
                 let mut store = Self {
                     database: Connection::open_in_memory().map_err(io::Error::other)?,
                     path: Some(path.to_owned()),
+                    held: Cell::new(None),
                 };
                 let repair = store.repair()?;
                 Ok((store, Some(repair)))
@@ -187,7 +191,58 @@ impl Store {
     pub fn in_memory() -> Result<Self> {
         let mut database = Connection::open_in_memory()?;
         prepare(&mut database, None)?;
-        Ok(Self { database, path: None })
+        Ok(Self { database, path: None, held: Cell::new(None) })
+    }
+
+    /// Keeps all changes in memory until [`Store::release`]. This connection sees them, and others do not.
+    pub fn hold(&self) -> Result<()> {
+        if self.held.get().is_none() {
+            // One long transaction does this. The database must not make room in memory for it.
+            self.database.execute_batch(
+                "PRAGMA cache_spill = OFF; PRAGMA temp_store = MEMORY; BEGIN IMMEDIATE",
+            )?;
+            self.held.set(Some(0));
+        }
+        Ok(())
+    }
+
+    /// Writes the changes since [`Store::hold`] to the disk.
+    pub fn release(&self) -> Result<()> {
+        if self.held.get().is_some() {
+            let result = self.database.execute_batch("COMMIT");
+            // An error can leave the transaction open, and then nothing is lost.
+            if self.database.is_autocommit() {
+                self.held.set(None);
+                self.database.execute_batch("PRAGMA cache_spill = ON")?;
+            }
+            result?;
+        }
+        Ok(())
+    }
+
+    /// The number of lines that are only in memory, while the store holds its changes.
+    pub const fn held(&self) -> Option<u32> {
+        self.held.get()
+    }
+
+    /// Makes several changes, or none of them.
+    fn together<T>(&self, change: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let (start, end, undo) = if self.held.get().is_some() {
+            ("SAVEPOINT change", "RELEASE change", "ROLLBACK TO change; RELEASE change")
+        } else {
+            ("BEGIN", "COMMIT", "ROLLBACK")
+        };
+        self.database.execute_batch(start)?;
+        let result = change(&self.database);
+        let result = result.and_then(|value| {
+            self.database.execute_batch(end)?;
+            Ok(value)
+        });
+        if result.is_err() {
+            // After some errors, the database has already done this.
+            let _ = self.database.execute_batch(undo);
+        }
+        result
     }
 
     /// Opens the same file again for a long search. A history in memory has only one connection.
@@ -196,7 +251,7 @@ impl Store {
         let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         database.busy_timeout(PATIENCE)?;
         search::add_functions(&database)?;
-        Ok(Some(Self { database, path: None }))
+        Ok(Some(Self { database, path: None, held: Cell::new(None) }))
     }
 
     /// Ends the search of this connection from another thread.
@@ -211,12 +266,13 @@ impl Store {
         prepare(&mut database, Some(path))?;
         database.busy_timeout(PATIENCE)?;
         delete_old_backups(path);
-        Ok(Self { database, path: Some(path.to_owned()) })
+        Ok(Self { database, path: Some(path.to_owned()), held: Cell::new(None) })
     }
 
     /// Moves the damaged file aside, and copies what is readable into a new one. The IDs stay the same.
     pub fn repair(&mut self) -> io::Result<Repair> {
         let path = self.path.clone().ok_or(io::ErrorKind::Unsupported)?;
+        self.held.set(None);
         // The old file has to be closed before it moves.
         self.database = Connection::open_in_memory().map_err(io::Error::other)?;
         let kept = free_name(&path, "damaged");
@@ -264,53 +320,55 @@ impl Store {
         case_mapping: CaseMapping,
         fold: impl Fn(&str) -> String,
     ) -> Result<()> {
-        let change = self.database.unchecked_transaction()?;
-        let number = match case_mapping {
-            CaseMapping::Rfc1459 => 0,
-            CaseMapping::Ascii => 1,
-            CaseMapping::StrictRfc1459 => 2,
-        };
-        change.execute(
-            "UPDATE network SET case_mapping = ?2 WHERE name = ?1",
-            params![network, number],
-        )?;
-        let chats: Vec<(i64, String, String)> = change
-            .prepare(
-                "SELECT chat.id, chat.name, folded FROM chat
-                 JOIN network ON network.id = chat.network WHERE network.name = ?1",
-            )?
-            .query_map([network], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<Result<_>>()?;
-        for (id, name, folded) in chats {
-            let new = fold(&name);
-            if new == folded {
-                continue;
+        self.together(|change| {
+            let number = match case_mapping {
+                CaseMapping::Rfc1459 => 0,
+                CaseMapping::Ascii => 1,
+                CaseMapping::StrictRfc1459 => 2,
+            };
+            change.execute(
+                "UPDATE network SET case_mapping = ?2 WHERE name = ?1",
+                params![network, number],
+            )?;
+            let chats: Vec<(i64, String, String)> = change
+                .prepare(
+                    "SELECT chat.id, chat.name, folded FROM chat
+                     JOIN network ON network.id = chat.network WHERE network.name = ?1",
+                )?
+                .query_map([network], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<_>>()?;
+            for (id, name, folded) in chats {
+                let new = fold(&name);
+                if new == folded {
+                    continue;
+                }
+                let other: Option<i64> = change
+                    .query_row(
+                        "SELECT id FROM chat WHERE folded = ?2
+                         AND network = (SELECT network FROM chat WHERE id = ?1)",
+                        params![id, new],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(other) = other {
+                    change.execute(
+                        "UPDATE OR IGNORE line SET chat = ?2 WHERE chat = ?1",
+                        params![id, other],
+                    )?;
+                    change.execute(
+                        "UPDATE chat SET is_open = max(chat.is_open, old.is_open),
+                         seen = max(chat.seen, old.seen)
+                         FROM (SELECT is_open, seen FROM chat WHERE id = ?1) AS old WHERE id = ?2",
+                        params![id, other],
+                    )?;
+                    change.execute("DELETE FROM chat WHERE id = ?1", [id])?;
+                } else {
+                    change
+                        .execute("UPDATE chat SET folded = ?2 WHERE id = ?1", params![id, new])?;
+                }
             }
-            let other: Option<i64> = change
-                .query_row(
-                    "SELECT id FROM chat WHERE folded = ?2
-                     AND network = (SELECT network FROM chat WHERE id = ?1)",
-                    params![id, new],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(other) = other {
-                change.execute(
-                    "UPDATE OR IGNORE line SET chat = ?2 WHERE chat = ?1",
-                    params![id, other],
-                )?;
-                change.execute(
-                    "UPDATE chat SET is_open = max(chat.is_open, old.is_open),
-                     seen = max(chat.seen, old.seen)
-                     FROM (SELECT is_open, seen FROM chat WHERE id = ?1) AS old WHERE id = ?2",
-                    params![id, other],
-                )?;
-                change.execute("DELETE FROM chat WHERE id = ?1", [id])?;
-            } else {
-                change.execute("UPDATE chat SET folded = ?2 WHERE id = ?1", params![id, new])?;
-            }
-        }
-        change.commit()
+            Ok(())
+        })
     }
 
     /// Gives a network another name. An old history with that name gets a number after it.
@@ -393,25 +451,25 @@ impl Store {
 
     /// Adds many lines at once. The index of the search gets them together, which is much faster.
     pub fn add_many<T>(&self, add: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
-        let all = self.database.unchecked_transaction()?;
-        let trigger: String = self.database.query_row(
-            "SELECT sql FROM sqlite_schema WHERE name = 'line_added'",
-            [],
-            |row| row.get(0),
-        )?;
-        let last: i64 =
-            self.database
-                .query_row("SELECT coalesce(max(id), 0) FROM line", [], |row| row.get(0))?;
-        self.database.execute_batch("DROP TRIGGER line_added")?;
-        let result = add(self)?;
-        self.database.execute(
-            "INSERT INTO search (rowid, chat, nick, month, link, mention, text)
-             SELECT * FROM searchable WHERE id > ?1",
-            [last],
-        )?;
-        self.database.execute_batch(&trigger)?;
-        all.commit()?;
-        Ok(result)
+        self.together(|database| {
+            let trigger: String = database.query_row(
+                "SELECT sql FROM sqlite_schema WHERE name = 'line_added'",
+                [],
+                |row| row.get(0),
+            )?;
+            let last: i64 =
+                database
+                    .query_row("SELECT coalesce(max(id), 0) FROM line", [], |row| row.get(0))?;
+            database.execute_batch("DROP TRIGGER line_added")?;
+            let result = add(self)?;
+            database.execute(
+                "INSERT INTO search (rowid, chat, nick, month, link, mention, text)
+                 SELECT * FROM searchable WHERE id > ?1",
+                [last],
+            )?;
+            database.execute_batch(&trigger)?;
+            Ok(result)
+        })
     }
 
     /// Adds a line. A message that the chat already has changes nothing and returns `None`.
@@ -442,6 +500,7 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
+        self.held.set(self.held.get().map(|count| count.saturating_add(1)));
         Ok(id.map(|id| Line {
             id,
             time: line.time,
@@ -843,6 +902,39 @@ mod tests {
 
     fn texts(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|line| line.text.as_str()).collect()
+    }
+
+    #[test]
+    fn held_lines_stay_in_memory_until_there_is_room() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let size = || {
+            let files = fs::read_dir(folder.path()).unwrap().flatten();
+            files.map(|file| file.metadata().unwrap().len()).sum::<u64>()
+        };
+        let store = Store::open(&path).unwrap();
+        let chat = store.open_chat("Test", "#rust", "#rust", true).unwrap().id;
+        store.add_line(chat, &line(1, "before")).unwrap();
+        store.hold().unwrap();
+        let start = size();
+        for number in 0..3000 {
+            store
+                .add_line(chat, &line(2 + number, "a message of some length for the disk"))
+                .unwrap();
+        }
+        // The rule for equal names changes the history too.
+        store.fold_again("Test", CaseMapping::Ascii, str::to_owned).unwrap();
+        assert_eq!(size(), start);
+        assert_eq!(store.held(), Some(3000));
+        assert_eq!(store.lines(chat, None, 5000).unwrap().len(), 3001);
+        let other = store.reader().unwrap().unwrap();
+        assert_eq!(texts(&other.lines(chat, None, 10).unwrap()), ["before"]);
+        store.release().unwrap();
+        assert_eq!(store.held(), None);
+        assert!(size() > start);
+        assert_eq!(other.lines(chat, None, 5000).unwrap().len(), 3001);
+        store.add_line(chat, &line(9000, "after")).unwrap();
+        assert_eq!(texts(&other.lines(chat, None, 1).unwrap()), ["after"]);
     }
 
     #[test]

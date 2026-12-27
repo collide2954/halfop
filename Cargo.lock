@@ -854,6 +854,7 @@ dependencies = [
  "jiff",
  "oo7",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "serde",

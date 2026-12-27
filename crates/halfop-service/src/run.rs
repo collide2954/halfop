@@ -116,6 +116,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
     tokio::spawn(use_keyring(secrets, tasks, sender.clone()));
     let runtime = Runtime {
         hub,
+        history: paths.history.clone(),
         program: Program::running(),
         keyring,
         notifications,
@@ -210,6 +211,7 @@ async fn move_password(secrets: &Secrets, from: &str, to: &str) -> Result<(), St
 
 struct Runtime {
     hub: Hub,
+    history: PathBuf,
     program: Option<Program>,
     keyring: UnboundedSender<KeyringTask>,
     notifications: UnboundedSender<Change>,
@@ -364,6 +366,11 @@ impl Runtime {
                         .map_or_else(program::installed_window, Program::window);
                     tokio::spawn(desktop::open_window(window, subject, line, token));
                 }
+                Effect::MeasureRoom => {
+                    if let Some(free) = self.history.parent().and_then(free_space) {
+                        self.hub.room(free, Moment::now());
+                    }
+                }
                 Effect::Exit => self.exits = true,
             }
         }
@@ -475,6 +482,14 @@ impl Runtime {
         })
         .await;
     }
+}
+
+/// The free space of a disk in bytes, as far as the user can use it.
+fn free_space(folder: &Path) -> Option<u64> {
+    let disk = rustix::fs::statvfs(folder)
+        .inspect_err(|error| tracing::warn!(%error, "the free space cannot be measured"))
+        .ok()?;
+    Some(disk.f_bavail.saturating_mul(disk.f_frsize))
 }
 
 async fn wait_until(time: Option<Instant>) {

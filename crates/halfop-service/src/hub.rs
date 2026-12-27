@@ -19,6 +19,7 @@ use crate::store::{Store, is_damage};
 
 mod chats;
 mod networks;
+mod room;
 mod speech;
 
 pub use chats::{memory_report, repair_report};
@@ -95,6 +96,8 @@ pub enum Effect {
         is_on: bool,
     },
     Notification(Change),
+    /// Measures the free space beside the history for [`Hub::room`].
+    MeasureRoom,
     /// Searches the history for [`Notice::Found`], and ends the search before.
     Search {
         window: WindowId,
@@ -177,6 +180,8 @@ pub struct Hub {
     /// The lines that the history did not take yet.
     late: VecDeque<Late>,
     next_late: Option<Instant>,
+    /// When the free space of the disk was measured last.
+    measured: Option<Instant>,
     /// What the first window shows.
     reports: Vec<Notice>,
     last_connection: u64,
@@ -202,6 +207,7 @@ impl Hub {
             next_members: None,
             late: VecDeque::new(),
             next_late: None,
+            measured: None,
             reports: Vec::new(),
             last_connection: 0,
             effects: VecDeque::new(),
@@ -213,6 +219,7 @@ impl Hub {
             hub.networks.clear();
             hub.load().map_err(io::Error::other)?;
         }
+        hub.measure_room(now);
         for index in 0..hub.networks.len() {
             let network = &hub.networks[index];
             if network.settings.connect && network.offline_until <= now.time.as_second() {
@@ -470,6 +477,8 @@ impl Hub {
         for index in 0..self.networks.len() {
             self.take(index, now);
         }
+        // The messages are worth more than the last room on the disk.
+        self.write_held();
         self.effects.push_back(Effect::Exit);
     }
 
@@ -487,6 +496,7 @@ impl Hub {
         }
         self.end_pauses(now);
         self.save_late(now);
+        self.measure_again(now);
         if self.next_members.is_some_and(|next| next <= now.at) {
             self.next_members = None;
             self.send_members();
@@ -501,7 +511,12 @@ impl Hub {
             let message = network.outgoing.iter().filter_map(Outgoing::end).min();
             [network.next_attempt, client, message, self.end_of_pause(network)]
         });
-        let others = [self.next_members, self.next_late, self.notifications.next_tick()];
+        let others = [
+            self.next_members,
+            self.next_late,
+            self.next_measurement(),
+            self.notifications.next_tick(),
+        ];
         networks.chain(others).flatten().min()
     }
 

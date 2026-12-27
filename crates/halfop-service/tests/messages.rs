@@ -3,6 +3,8 @@
 mod world;
 
 use halfop_link::{Delivery, NetworkSettings, Notice, Request, State};
+use halfop_service::hub::Effect;
+use halfop_service::notifications::Change;
 use world::{WINDOW, World, network};
 
 /// The network is online and returns each message to its author.
@@ -239,6 +241,68 @@ fn a_locked_history_loses_no_line() {
     world.wait(2);
     let history = world.history("#rust");
     assert_eq!(history[history.len() - 2..], ["ben one", "ben two"]);
+}
+
+/// The lines of the chat that are on the disk.
+fn on_the_disk(world: &World) -> i64 {
+    let disk = rusqlite::Connection::open(world.folder.path().join("history.db")).unwrap();
+    let count = "SELECT count(*) FROM line WHERE nick = 'ben' AND kind = 0";
+    disk.query_row(count, [], |row| row.get(0)).unwrap()
+}
+
+fn measures(world: &World) -> usize {
+    world.effects.iter().filter(|effect| **effect == Effect::MeasureRoom).count()
+}
+
+fn notifications(world: &mut World) -> Vec<String> {
+    let effects = std::mem::take(&mut world.effects).into_iter();
+    let changes = effects.filter_map(|effect| match effect {
+        Effect::Notification(Change::Show(_, notification)) => Some(notification.title),
+        Effect::Notification(Change::Remove(_)) => Some("removed".to_owned()),
+        _ => None,
+    });
+    changes.collect()
+}
+
+#[test]
+fn a_nearly_full_disk_keeps_new_messages_in_memory() {
+    let mut world = World::online();
+    world.wait(20);
+    world.effects.clear();
+    world.receive(":ben!b@test PRIVMSG #rust :one");
+    world.receive(":ben!b@test PRIVMSG #rust :two");
+    assert_eq!(measures(&world), 1, "one measurement is enough for ten seconds");
+    world.act(|hub, _, now| hub.room(499_000_000, now));
+    world.receive(":ben!b@test PRIVMSG #rust :three");
+    world.wait(1);
+    assert_eq!(notifications(&mut world), ["The disk is nearly full"]);
+    let history = world.history("#rust");
+    assert_eq!(history[history.len() - 3..], ["ben one", "ben two", "ben three"]);
+    assert_eq!(on_the_disk(&world), 2);
+
+    // The measurements go on without a message, and the user hears about it once.
+    world.effects.clear();
+    world.wait(60);
+    assert_eq!(measures(&world), 1);
+    world.act(|hub, _, now| hub.room(510_000_000, now));
+    world.wait(1);
+    assert_eq!(notifications(&mut world), [""; 0]);
+    assert_eq!(on_the_disk(&world), 2);
+    world.act(|hub, _, now| hub.room(560_000_000, now));
+    assert_eq!(notifications(&mut world), ["removed"]);
+    assert_eq!(on_the_disk(&world), 3);
+    world.wait(120);
+    assert_eq!(measures(&world), 0);
+}
+
+#[test]
+fn messages_in_memory_go_to_the_disk_when_halfop_ends() {
+    let mut world = World::online();
+    world.act(|hub, _, now| hub.room(1000, now));
+    world.receive(":ben!b@test PRIVMSG #rust :one");
+    assert_eq!(on_the_disk(&world), 0);
+    world.request(Request::Quit);
+    assert_eq!(on_the_disk(&world), 1);
 }
 
 #[test]

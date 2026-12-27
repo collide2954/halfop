@@ -23,7 +23,7 @@ pub fn notifies(line: &Line, chat: &Chat, is_old: bool, is_muted: bool) -> bool 
     line.kind.is_text() && !line.is_own && !is_old && !is_muted && is_for_user
 }
 
-/// What a notification is about. An empty chat is the network itself.
+/// What a notification is about. An empty chat is the network itself, and an empty network is Halfop.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Subject {
     pub network: String,
@@ -82,6 +82,8 @@ enum News {
     },
     /// The network does not confirm the login.
     Unanswered,
+    /// The disk has no room for new messages.
+    NoRoom,
     Refused {
         cause: Cause,
         reason: String,
@@ -92,7 +94,7 @@ impl News {
     const fn line(&self) -> Option<i64> {
         match self {
             Self::Message { line, .. } => Some(*line),
-            Self::Away { .. } | Self::Unanswered | Self::Refused { .. } => None,
+            Self::Away { .. } | Self::Unanswered | Self::NoRoom | Self::Refused { .. } => None,
         }
     }
 }
@@ -197,6 +199,13 @@ impl Notifications {
         entry.due = Some(now);
     }
 
+    /// New messages stay in memory, because the disk is nearly full.
+    pub fn no_room(&mut self, now: Instant) {
+        let entry = self.entry(Subject::halfop());
+        entry.waiting = Some(News::NoRoom);
+        entry.due = Some(now);
+    }
+
     /// The network waits for a decision of the user.
     pub fn refused(&mut self, network: &str, cause: Cause, reason: &str, now: Instant) {
         let entry = self.entry(Subject::network(network));
@@ -280,6 +289,11 @@ impl Notifications {
 }
 
 impl Subject {
+    /// Halfop itself, without a network.
+    pub const fn halfop() -> Self {
+        Self { network: String::new(), chat: String::new() }
+    }
+
     /// The network itself, without one of its chats.
     pub fn network(name: &str) -> Self {
         Self { network: name.to_owned(), chat: String::new() }
@@ -298,6 +312,11 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
             format!("{network} does not confirm your login"),
             "Your channels wait, because others could see your address there.".to_owned(),
         ),
+        News::NoRoom => (
+            "The disk is nearly full".to_owned(),
+            "Halfop keeps new messages in memory and saves them once there is more room."
+                .to_owned(),
+        ),
         News::Refused { cause, reason } => {
             let title = match cause {
                 Cause::Login => format!("Cannot log in to {network}"),
@@ -310,7 +329,7 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
     let buttons = match news {
         News::Message { .. } => Buttons::Chat,
         News::Unanswered => Buttons::Login,
-        News::Away { .. } | News::Refused { .. } => Buttons::None,
+        News::Away { .. } | News::NoRoom | News::Refused { .. } => Buttons::None,
     };
     Notification { title, body, buttons, has_sound }
 }
