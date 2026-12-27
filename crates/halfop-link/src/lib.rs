@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// It rises with each change that an older program cannot read.
 pub const VERSION: u32 = 3;
 
+/// Halfop counts stored messages up to this number.
+pub const MOST_COUNTED: u64 = 100_000;
+
 /// The socket of the background part, in a folder that only the user can open.
 pub fn socket_path() -> Option<PathBuf> {
     let folder = std::env::var_os("XDG_RUNTIME_DIR").filter(|folder| !folder.is_empty())?;
@@ -55,6 +58,7 @@ pub enum Request {
         settings: NetworkSettings,
         password: Option<Password>,
     },
+    /// Connects a network. A network that is connected leaves and comes back, for example with a new server.
     Connect {
         network: String,
     },
@@ -183,7 +187,8 @@ pub enum Notice {
     /// The answer to [`Request::Settings`].
     Settings {
         settings: NetworkSettings,
-        /// The number of stored messages, for the question before a removal.
+        /// The number of stored messages, for the question before a removal. It is never more than
+        /// [`MOST_COUNTED`], because a longer count would take too long.
         messages: u64,
     },
     /// The settings file has a mistake, or is right again. The last good settings stay in use, and nothing
@@ -294,6 +299,9 @@ pub struct Network {
     /// The account for the login, if there is one.
     pub account: Option<String>,
     pub state: State,
+    /// A network that the user disconnected for a while comes back at this time, in seconds since 1970.
+    #[serde(default)]
+    pub offline_until: Option<i64>,
     pub chats: Vec<Chat>,
 }
 
@@ -308,10 +316,25 @@ pub enum State {
         until: i64,
         reason: String,
     },
-    /// Another attempt needs a change by the user.
+    /// Another attempt needs a decision of the user.
     Refused {
         reason: String,
+        #[serde(default)]
+        cause: Cause,
     },
+}
+
+/// What the user can do about a refusal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cause {
+    /// The login needs another account or password.
+    #[default]
+    Login,
+    /// The network needs another nick.
+    Nick,
+    /// The network does not want the user. Another attempt with the same settings is possible.
+    Ban,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

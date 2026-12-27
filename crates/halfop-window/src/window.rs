@@ -621,7 +621,7 @@ impl Window {
                 let text = gettext("{reason}. Halfop tries again soon.");
                 (text.replace("{reason}", reason), Some(connect))
             }
-            State::Refused { reason } => {
+            State::Refused { reason, .. } => {
                 let text = gettext("The server refused the login: {reason}");
                 // Another attempt with the same password would fail again.
                 (text.replace("{reason}", reason), Some(gettext("Log In…")))

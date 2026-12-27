@@ -2,7 +2,7 @@
 
 mod world;
 
-use halfop_link::{Kind, NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_link::{Cause, Kind, NetworkSettings, Notice, Password, Request, State, VERSION};
 use halfop_service::hub::{ConnectionId, Effect, WindowId};
 use world::{WINDOW, World, network};
 
@@ -43,7 +43,7 @@ fn a_refused_login_waits_for_the_user() {
     world.receive(":irc.test CAP * ACK :sasl");
     world.receive(":irc.test 904 ada :Invalid password");
     let reason = "Invalid password".to_owned();
-    assert_eq!(world.state(), &State::Refused { reason });
+    assert_eq!(world.state(), &State::Refused { reason, cause: Cause::Login });
     assert!(world.effects.contains(&Effect::Close { connection: ConnectionId(2) }));
     assert_eq!(world.hub.next_tick(), None);
 }

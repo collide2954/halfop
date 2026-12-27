@@ -16,7 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use halfop_link::{
-    Chat, Delivery, Kind, Line, Member, Network, Notice, Request, State, VERSION, decode, encode,
+    Cause, Chat, Delivery, Kind, Line, Member, Network, Notice, Request, State, VERSION, decode,
+    encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -67,6 +68,7 @@ fn networks(state: State) -> Vec<Network> {
             nick: "ada".to_owned(),
             account: Some("ada".to_owned()),
             state,
+            offline_until: None,
             chats: vec![
                 chat("", "", 0, 0),
                 chat("#fedora", topic, 0, 0),
@@ -80,6 +82,7 @@ fn networks(state: State) -> Vec<Network> {
             nick: "ada".to_owned(),
             account: Some("ada".to_owned()),
             state: State::Online,
+            offline_until: None,
             chats: vec![chat("", "", 0, 0), chat("#debian", "", 3, 0)],
         },
     ]
@@ -325,7 +328,7 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
 fn problem_scenes(full: &Scene) -> Vec<Scene> {
     let waiting =
         State::Waiting { until: START / 1000, reason: "The server does not answer".to_owned() };
-    let refused = State::Refused { reason: "Invalid password".to_owned() };
+    let refused = State::Refused { reason: "Invalid password".to_owned(), cause: Cause::Login };
     let offline = Scene { members: Vec::new(), looks: BOTH, ..full.clone() };
     vec![
         Scene {

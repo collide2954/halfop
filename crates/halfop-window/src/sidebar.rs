@@ -320,6 +320,7 @@ mod tests {
             nick: "ada".to_owned(),
             account: None,
             state: State::Online,
+            offline_until: None,
             chats: vec![
                 Chat { unread: 9, ..chat("") },
                 Chat { unread: 5, mentions: 2, ..chat("#rust") },

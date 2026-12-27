@@ -277,6 +277,7 @@ mod tests {
         Network {
             name: name.to_owned(),
             state: State::Online,
+            offline_until: None,
             nick: "ada".to_owned(),
             account: None,
             chats,

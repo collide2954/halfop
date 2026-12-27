@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use halfop_irc::{Client, Event, Login, Moment, Output, Settings, is_service};
 use halfop_link::{
-    Chat, Kind, Member, Network, NetworkSettings, Notice, Password, Request, State, VERSION,
+    Cause, Chat, Kind, Member, Network, NetworkSettings, Notice, Password, Request, State, VERSION,
 };
 
 use crate::command::{self, Command};
@@ -602,7 +602,7 @@ impl Hub {
         if network.asker.is_none() {
             self.notifications.login_refused(name, &reason, now.at);
         }
-        network.state = State::Refused { reason };
+        network.state = State::Refused { reason, cause: Cause::Login };
         self.show_network(index);
     }
 
@@ -1153,6 +1153,7 @@ impl NetworkState {
             nick: self.client.nick().to_owned(),
             account: self.settings.account.clone(),
             state: self.state.clone(),
+            offline_until: None,
             chats: self.chats.iter().map(|chat| chat.chat.clone()).collect(),
         }
     }
