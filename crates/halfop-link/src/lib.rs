@@ -248,7 +248,7 @@ pub enum Notice {
         chat: String,
         line: Line,
     },
-    /// A line has another [`Delivery`] than before.
+    /// A line has another [`Delivery`] than before, or its sender deleted it.
     LineChanged {
         network: String,
         chat: String,
@@ -650,6 +650,10 @@ pub enum Kind {
     Service,
     /// Someone offers a file, which Halfop does not take. The text is its name.
     File,
+    /// A message whose text is gone, because its sender or an operator deleted it for everyone.
+    Deleted {
+        by: String,
+    },
     /// The user was not in the channel until the time of the line.
     Absence {
         /// Milliseconds since 1970.

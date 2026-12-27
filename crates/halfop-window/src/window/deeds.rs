@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use halfop_link::{Line, Notice, Request};
+use halfop_link::{Kind, Line, Notice, Request};
 
 use super::Window;
 use crate::dialogs;
@@ -61,8 +61,12 @@ impl Window {
 
     /// A deleted message is no longer among the hits of the search.
     pub(super) fn forget_hit(&self, notice: &Notice) {
-        if let Notice::LineRemoved { line, .. } = notice {
-            self.search.forget(*line);
+        match notice {
+            Notice::LineRemoved { line, .. } => self.search.forget(*line),
+            Notice::LineChanged { line, .. } if matches!(line.kind, Kind::Deleted { .. }) => {
+                self.search.forget(line.id);
+            }
+            _ => {}
         }
     }
 }

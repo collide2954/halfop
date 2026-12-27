@@ -2,7 +2,7 @@
 
 mod world;
 
-use halfop_link::{Delivery, NetworkSettings, Notice, Request, State};
+use halfop_link::{Delivery, Kind, NetworkSettings, Notice, Request, State};
 use halfop_service::hub::Effect;
 use halfop_service::notifications::Change;
 use world::{WINDOW, World, network};
@@ -427,6 +427,30 @@ fn a_deleted_message_goes_from_the_own_history_and_stays_away() {
     world.effects.clear();
     world.request(delete("#rust", line));
     assert_eq!(world.effects, []);
+}
+
+#[test]
+fn a_message_that_its_sender_deletes_leaves_a_line_without_the_text() {
+    let mut world = with_echo();
+    world.receive("@msgid=a :ben!b@test PRIVMSG #rust :ada: a secret");
+    world.receive("@msgid=b :ben!b@test PRIVMSG ada :a private secret");
+    let line = world.line("#rust", "ada: a secret");
+    world.wait(10);
+    world.effects.clear();
+    world.receive(":dana!d@test REDACT #rust a :Spam");
+    assert_eq!((world.chat("#rust").unread, world.chat("#rust").mentions), (0, 0));
+    let is_removal = |effect: &Effect| matches!(effect, Effect::Notification(Change::Remove(_)));
+    assert!(world.effects.iter().any(is_removal), "the notification has the text too");
+    let changed = world.notices().into_iter().find_map(|notice| match notice {
+        Notice::LineChanged { line, .. } => Some(line.clone()),
+        _ => None,
+    });
+    let changed = changed.expect("the window learns of it");
+    assert_eq!((changed.id, changed.text.as_str()), (line, ""));
+    assert_eq!(changed.kind, Kind::Deleted { by: "dana".to_owned() });
+    // In a private chat, the server names the user as the target.
+    world.receive(":ben!b@test REDACT ada b");
+    assert_eq!(world.history("ben"), ["ben "]);
 }
 
 #[test]

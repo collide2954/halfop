@@ -382,6 +382,10 @@ fn note(line: &Line, clock: &Clock) -> String {
         Kind::Topic => {
             fill(gettext("{nick} changed the topic: {topic}")).replace("{topic}", &line.text)
         }
+        Kind::Deleted { by } if *by == line.nick => fill(gettext("{nick} deleted a message")),
+        Kind::Deleted { by } => {
+            fill(gettext("{by} deleted a message from {nick}")).replace("{by}", by)
+        }
         Kind::Absence { since, is_one } => absence(*since, line.time, *is_one, clock),
         Kind::File => {
             let text =
@@ -616,6 +620,8 @@ mod tests {
             line(4, 0, "adam", Kind::Topic, "Hello"),
             line(5, 0, "adam", Kind::Topic, ""),
             line(6, 0, "adam", Kind::File, "notes.pdf"),
+            line(7, 0, "adam", Kind::Deleted { by: "adam".to_owned() }, ""),
+            line(8, 0, "adam", Kind::Deleted { by: "beth".to_owned() }, ""),
             Item::Problem { time: START, text: "Not sent".to_owned() },
         ];
         assert_eq!(
@@ -627,6 +633,8 @@ mod tests {
                 "||adam changed the topic: Hello",
                 "||adam removed the topic",
                 "||adam offers the file notes.pdf. Halfop does not take files directly",
+                "||adam deleted a message",
+                "||beth deleted a message from adam",
                 "||Not sent",
             ]
         );

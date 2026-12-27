@@ -67,6 +67,7 @@ impl Client {
             }),
             "CHGHOST" => self.handle_address(message),
             "PRIVMSG" | "NOTICE" => self.handle_text(message, now),
+            "REDACT" => self.handle_deletion(message),
             "ERROR" if is_ban(last(message)) => self.stop(last(message)),
             "ERROR" => self.event(Event::Server { text: last(message).to_owned() }),
             "FAIL" | "WARN" | "NOTE" => {
@@ -391,6 +392,14 @@ impl Client {
             member.host = message.source.as_ref().and_then(|source| source.host.clone());
         }
         self.show(chat, message, kind, text.to_owned(), now);
+    }
+
+    fn handle_deletion(&mut self, message: &Message) {
+        let (from, target, id) = (message.from(), message.param(0), message.param(1));
+        let is_with_target = self.support.is_channel(target) || self.is_me(from);
+        let chat = if is_with_target { target } else { from };
+        let (chat, id, by) = (chat.to_owned(), id.to_owned(), from.to_owned());
+        self.event(Event::Deleted { chat, id, by });
     }
 
     fn answer_version(&mut self, nick: &str, now: Moment) {

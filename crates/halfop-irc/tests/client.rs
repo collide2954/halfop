@@ -556,6 +556,21 @@ fn a_long_text_becomes_messages_that_the_server_does_not_cut() {
 }
 
 #[test]
+fn a_deletion_belongs_to_the_chat_of_its_message() {
+    let mut world = World::in_channel("draft/message-redaction message-tags echo-message");
+    for (deletion, chat, by) in [
+        (":dana!d@test REDACT #rust a :Spam", "#rust", "dana"),
+        (":ben!b@test REDACT ada a", "ben", "ben"),
+        // The user deleted it with another client.
+        (":ada!~a@home.test REDACT ben a", "ben", "ada"),
+    ] {
+        world.receive(deletion);
+        let [chat, id, by] = [chat, "a", by].map(str::to_owned);
+        assert_eq!(world.events.last(), Some(&Event::Deleted { chat, id, by }), "{deletion}");
+    }
+}
+
+#[test]
 fn messages_from_the_history_are_marked() {
     let mut world = World::in_channel("batch server-time");
     world.receive(":irc.test BATCH +1 chathistory #rust");

@@ -667,6 +667,20 @@ impl Store {
         })
     }
 
+    /// Removes the text of a message that its sender or an operator deleted. The line stays, and says who it was.
+    pub fn delete_for_all(&self, chat: ChatId, message: &str, by: &str) -> Result<Option<Line>> {
+        let kind = Kind::Deleted { by: by.to_owned() };
+        let (number, who) = kind_to_number(&kind);
+        self.database
+            .prepare_cached(
+                "UPDATE line SET kind = ?3, who = ?4, text = '', is_mention = 0
+                 WHERE chat = ?1 AND message = ?2 AND kind IN (0, 1, 2, 11, 12)
+                 RETURNING id, time, nick, kind, who, text, is_own, is_mention, delivery, reason",
+            )?
+            .query_row(params![chat.0, message, number, who], read_line)
+            .optional()
+    }
+
     /// Ends the wait of all messages from the last run of the program. Some of them can be on the server.
     pub fn fail_waiting(&self) -> Result<()> {
         self.database.execute("UPDATE line SET delivery = 3 WHERE delivery = 1", [])?;
@@ -969,6 +983,7 @@ fn kind_to_number(kind: &Kind) -> (i64, Option<Cow<'_, str>>) {
         Kind::Server => (10, None),
         Kind::Service => (11, None),
         Kind::File => (12, None),
+        Kind::Deleted { by } => (15, Some(by.into())),
         Kind::Absence { since, is_one } => {
             (if *is_one { 13 } else { 14 }, Some(since.to_string().into()))
         }
@@ -993,6 +1008,7 @@ fn number_to_kind(number: i64, who: Option<String>) -> Kind {
             let since = who.and_then(|since| since.parse().ok()).unwrap_or_default();
             Kind::Absence { since, is_one: number == 13 }
         }
+        15 => Kind::Deleted { by: who.unwrap_or_default() },
         _ => Kind::Message,
     }
 }
@@ -1329,6 +1345,26 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_is_gone_for_all_leaves_no_text() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.open_chat("Test", "#rust", "#rust", true).unwrap().id;
+        let sent = NewLine { message: Some("m1"), is_mention: true, ..line(1, "ada: a secret") };
+        let id = store.add_line(chat, &sent).unwrap().unwrap().id;
+        assert_eq!(store.unread(chat).unwrap(), (1, 1));
+        let gone = store.delete_for_all(chat, "m1", "dana").unwrap().unwrap();
+        assert_eq!(gone.kind, Kind::Deleted { by: "dana".to_owned() });
+        assert_eq!((gone.id, gone.nick.as_str(), gone.text.as_str()), (id, "ben", ""));
+        assert_eq!(store.unread(chat).unwrap(), (0, 0));
+        assert_eq!(store.lines(chat, None, 10).unwrap(), [gone]);
+        let wanted = vec![halfop_link::Term::Text("secret".to_owned())];
+        let query = halfop_link::Query { wanted, ..halfop_link::Query::default() };
+        assert_eq!(store.search(&query, None, 10).unwrap().hits, []);
+        assert_eq!(store.delete_for_all(chat, "m1", "dana").unwrap(), None);
+        assert_eq!(store.delete_for_all(chat, "m2", "dana").unwrap(), None);
+        assert_eq!(store.add_line(chat, &sent).unwrap(), None, "the server cannot bring it back");
+    }
+
+    #[test]
     fn only_messages_of_others_are_unread() {
         let store = Store::in_memory().unwrap();
         let chat = store.open_chat("Test", "#rust", "#rust", true).unwrap().id;
@@ -1373,6 +1409,7 @@ mod tests {
             Kind::Topic,
             Kind::Server,
             Kind::File,
+            Kind::Deleted { by: "ben".to_owned() },
             Kind::Absence { since: 1_800_000_000_000, is_one: true },
             Kind::Absence { since: 1_800_000_000_000, is_one: false },
         ];

@@ -43,6 +43,12 @@ pub enum Event {
         chat: String,
         line: Line,
     },
+    /// The sender or an operator deleted a message with this ID for everyone.
+    Deleted {
+        chat: String,
+        id: String,
+        by: String,
+    },
     /// The server has this message of the user, with the ID that it gave.
     Sent {
         ticket: i64,

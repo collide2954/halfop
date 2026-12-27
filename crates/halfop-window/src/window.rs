@@ -185,9 +185,7 @@ impl Window {
         let conversation = Self::conversation(&layout, weak, Pane::Chat);
         let clock = Clock { zone: glib::TimeZone::local(), has_24_hours: true };
         let search = Self::search(&layout, clock.clone(), &link, weak);
-        let views = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
-        views.add_named(&conversation.column, Some("chat"));
-        views.add_named(&search.view, Some("search"));
+        let views = view_stack(&conversation, &search);
         views.add_named(&opening::page(), Some("no-chat"));
         let members = Self::members(weak);
         let sender = link.clone();
@@ -1499,6 +1497,14 @@ fn list_and_chat(
     split.set_sidebar(Some(&adw::NavigationPage::new(&list, "Halfop")));
     split.set_content(Some(&adw::NavigationPage::new(chat, &gettext("Chat"))));
     split
+}
+
+/// What stands below the bar of a chat: the chat, or the search in its place.
+fn view_stack(conversation: &Conversation, search: &SearchPage) -> gtk::Stack {
+    let views = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
+    views.add_named(&conversation.column, Some("chat"));
+    views.add_named(&search.view, Some("search"));
+    views
 }
 
 /// The pages of the window, which are one text, the form for the first network, and the chats.

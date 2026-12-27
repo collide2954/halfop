@@ -9,7 +9,7 @@ use crate::client::Client;
 use crate::{Event, Message};
 
 /// The extensions that this client supports.
-const KNOWN: [&str; 17] = [
+const KNOWN: [&str; 18] = [
     "account-notify",
     "account-tag",
     "away-notify",
@@ -17,6 +17,7 @@ const KNOWN: [&str; 17] = [
     "cap-notify",
     "chghost",
     "draft/chathistory",
+    "draft/message-redaction",
     "echo-message",
     "extended-join",
     "invite-notify",

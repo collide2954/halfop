@@ -643,6 +643,7 @@ impl Hub {
                 let kind = kind(&line.kind);
                 self.line(index, &chat, line, kind, now);
             }
+            Event::Deleted { chat, id, by } => self.deleted_for_all(index, &chat, &id, &by),
             Event::Sent { ticket, id } => self.sent(index, ticket, id.as_deref()),
             Event::NotSent { ticket, failure } => self.not_sent(index, ticket, failure, now),
             Event::Server { text } => {

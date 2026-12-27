@@ -305,30 +305,58 @@ impl Hub {
 
     /// Removes a message from the history of the user.
     pub(super) fn delete_message(&mut self, index: usize, chat: &str, line: i64) {
-        let network = &mut self.networks[index];
+        let network = &self.networks[index];
         // The server can still take such a message, or refuse it.
         if network.outgoing.iter().any(|own| own.is(line)) {
             return;
         }
         let folded = network.client.support().fold(chat);
+        let Some(state) = network.chats.iter().find(|chat| chat.folded == folded) else { return };
+        match self.store.delete_message(state.id, line) {
+            Ok(true) => {
+                let (network, chat) = (network.settings.name.clone(), state.chat.name.clone());
+                self.tell(Notice::LineRemoved { network, chat, line });
+                self.count_again(index, &folded, line);
+            }
+            Ok(false) => {}
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// Someone deleted a message for everyone. Its line stays, without the text.
+    pub(super) fn deleted_for_all(&mut self, index: usize, chat: &str, id: &str, by: &str) {
+        let network = &self.networks[index];
+        let folded = network.client.support().fold(chat);
+        let Some(state) = network.chats.iter().find(|chat| chat.folded == folded) else { return };
+        match self.store.delete_for_all(state.id, id, by) {
+            Ok(Some(line)) => {
+                let (network, chat) = (network.settings.name.clone(), state.chat.name.clone());
+                let place = line.id;
+                self.tell(Notice::LineChanged { network, chat, line });
+                self.count_again(index, &folded, place);
+            }
+            Ok(None) => {}
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// Counts the unread messages of a chat after one of its messages has gone, which can also be in a notification.
+    fn count_again(&mut self, index: usize, folded: &str, line: i64) {
+        let network = &mut self.networks[index];
         let Some(state) = network.chats.iter_mut().find(|chat| chat.folded == folded) else {
             return;
         };
-        let is_gone = self.store.delete_message(state.id, line);
-        let is_gone = is_gone.and_then(|is_gone| Ok((is_gone, self.store.unread(state.id)?)));
-        match is_gone {
-            Ok((true, (unread, mentions))) => {
-                let has_changed = unread != state.chat.unread;
+        match self.store.unread(state.id) {
+            Ok((unread, mentions)) => {
+                let has_changed = (unread, mentions) != (state.chat.unread, state.chat.mentions);
                 (state.chat.unread, state.chat.mentions) = (unread, mentions);
                 let (network, chat) = (network.settings.name.clone(), state.chat.clone());
-                let subject = Subject { network: network.clone(), chat: chat.name.clone() };
+                let subject = Subject { network, chat: chat.name.clone() };
                 self.notifications.deleted(&subject, line, chat.count());
-                self.tell(Notice::LineRemoved { network, chat: chat.name.clone(), line });
                 if has_changed {
                     self.tell(Notice::Chat { network: subject.network, chat });
                 }
             }
-            Ok((false, _)) => {}
             Err(error) => self.store_failed(&error),
         }
     }
