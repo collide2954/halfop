@@ -11,6 +11,7 @@ use gtk::{gio, glib};
 use halfop_link::{Network, Preferences, Request, State, WhenClosed};
 
 use super::Window;
+use crate::dialogs;
 
 /// The last requests reach the background part in this time.
 const FAREWELL: Duration = Duration::from_millis(300);
@@ -106,10 +107,11 @@ impl Window {
             return;
         }
         let weak = Rc::downgrade(self);
-        question().choose(Some(&self.frame), gio::Cancellable::NONE, move |answer| {
+        let question = question();
+        question.connect_response(None, move |_, answer| {
             let Some(window) = weak.upgrade() else { return };
             window.asks.set(false);
-            match answer.as_str() {
+            match answer {
                 "stay" => {
                     window.remember_closing(WhenClosed::StayConnected);
                     window.leave();
@@ -121,6 +123,7 @@ impl Window {
                 _ => {}
             }
         });
+        dialogs::ask(&question, &self.frame);
     }
 
     fn remember_closing(&self, when_closed: WhenClosed) {

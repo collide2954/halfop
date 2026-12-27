@@ -1,4 +1,4 @@
-//! Closes the dialogs of a window before its layout changes.
+//! Opens questions, and closes all dialogs of a window before its layout changes.
 //!
 //! A closed dialog fades out for a moment. When the window gets a size with another layout in that time, `libadwaita` uses
 //! the dialog after it is freed.
@@ -8,6 +8,27 @@ use std::iter::successors;
 
 use adw::prelude::*;
 use gtk::glib;
+
+use crate::lists::after_layout;
+
+/// Shows a question. Enter gives its default answer, and without one it closes the question.
+///
+/// In a narrow window, `libadwaita` puts the buttons below each other after it has set the focus. The focus then goes to
+/// the second button, which can be the one that destroys something.
+pub fn ask(question: &adw::AlertDialog, parent: &impl IsA<gtk::Widget>) {
+    if question.default_response().is_none() {
+        question.set_default_response(Some(&question.close_response()));
+    }
+    question.connect_map(|question| {
+        let weak = question.downgrade();
+        after_layout(question, move || {
+            if let Some(button) = weak.upgrade().and_then(|question| question.default_widget()) {
+                button.grab_focus();
+            }
+        });
+    });
+    question.present(Some(parent));
+}
 
 /// Closes all dialogs above the content of a window, and runs something once the last one is gone.
 pub fn close_all(content: &gtk::Widget, run: impl FnOnce() + 'static) {
@@ -90,6 +111,35 @@ mod tests {
                 frames(&window, 1);
             }
             assert!(is_done.get(), "the layout can change now");
+            window.destroy();
+        }
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_question_starts_at_its_default_answer_in_each_width() {
+        screen::start();
+        let cases = [(Some("stay"), "Stay Connected"), (None, "Cancel")];
+        for (width, (default, expected)) in
+            [360, 1000].into_iter().flat_map(|width| cases.map(|case| (width, case)))
+        {
+            let window = adw::ApplicationWindow::builder().content(&gtk::Label::new(None)).build();
+            window.set_default_size(width, 600);
+            window.present();
+            frames(&window, 20);
+            let dialog = adw::AlertDialog::new(Some("Stay Connected?"), Some("Halfop can stay."));
+            for (name, label) in [("no", "Cancel"), ("quit", "Quit"), ("stay", "Stay Connected")] {
+                dialog.add_response(name, label);
+            }
+            dialog.set_close_response("no");
+            let focus = || {
+                frames(&window, 40);
+                let button = GtkWindowExt::focus(&window).and_downcast::<gtk::Button>();
+                button.and_then(|button| button.label()).unwrap()
+            };
+            dialog.set_default_response(default);
+            ask(&dialog, &window);
+            assert_eq!(focus(), expected, "{width}");
             window.destroy();
         }
     }

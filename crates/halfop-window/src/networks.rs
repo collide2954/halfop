@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use halfop_link::{MOST_COUNTED, Network, NetworkSettings, Request};
 
+use crate::dialogs;
 use crate::form;
 use crate::menu::Choice;
 use crate::setup::Setup;
@@ -61,7 +62,8 @@ impl Networks {
         let Some(wish) = self.wish.take() else { return };
         let send = Rc::clone(&self.send);
         if wish == Wish::Remove {
-            question(&settings, messages, move |request| send(request)).present(Some(&self.frame));
+            let question = question(&settings, messages, move |request| send(request));
+            dialogs::ask(&question, &self.frame);
             return;
         }
         let names = networks.iter().map(|network| network.name.clone());

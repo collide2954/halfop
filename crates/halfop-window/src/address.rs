@@ -4,6 +4,8 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
 
+use crate::dialogs;
+
 /// Letters of other alphabets that look like Latin ones: Greek, Cyrillic, Armenian, Coptic, Cherokee and Lisu.
 const TWINS: [(char, char); 10] = [
     ('\u{370}', '\u{3ff}'),
@@ -53,7 +55,7 @@ fn ask(label: &gtk::Label, link: &str, site: &str) {
         let launcher = gtk::UriLauncher::new(&link);
         launcher.launch(window.as_ref(), gio::Cancellable::NONE, |_| ());
     });
-    dialog.present(Some(label));
+    dialogs::ask(&dialog, label);
 }
 
 /// The true site of a link that looks as if it leads to another one.

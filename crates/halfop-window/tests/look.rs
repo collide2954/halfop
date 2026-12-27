@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crate::systemd::Systemd;
 use halfop_link::{
     Cause, Chat, Delivery, Hit, Kind, Line, Member, Mistake, Network, NetworkSettings, Notice,
-    Password, Request, State, VERSION, decode, encode,
+    Password, Preferences, Request, State, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -518,6 +518,7 @@ fn scenes() -> Vec<Scene> {
     };
     let mut scenes = chat_scenes(&full);
     scenes.extend(peek_scenes(&full));
+    scenes.extend(closing_scenes(&full));
     scenes.extend(search_scenes(&full));
     scenes.extend(form_scenes(&full));
     scenes.extend(network_scenes(&full));
@@ -568,6 +569,7 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             ],
             ..full.clone()
         },
+        Scene { name: "notes", looks: BOTH, lines: notes(), ..full.clone() },
         Scene { name: "menu", looks: BOTH, steps: &[&["key", "F10"]], ..full.clone() },
         Scene { name: "jump", looks: BOTH, steps: &[&["key", "ctrl+k"]], ..full.clone() },
         Scene {
@@ -985,6 +987,80 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// The ways out: the question at the first closing, and the menu for all networks at once.
+fn closing_scenes(full: &Scene) -> Vec<Scene> {
+    let mut offline = networks(State::Offline);
+    offline[1].state = State::Offline;
+    let question = Scene {
+        name: "closing",
+        looks: BOTH,
+        steps: &[&["key", "ctrl+w"]],
+        rest: FOCUS_TIME,
+        ..full.clone()
+    };
+    vec![
+        // The same shortcut above the question does not open another one.
+        Scene {
+            name: "closing-narrow",
+            looks: NARROW,
+            steps: &[&["key", "ctrl+w"], &["key", "ctrl+w"]],
+            ..question.clone()
+        },
+        question,
+        Scene {
+            name: "offline-menu",
+            looks: ONE,
+            networks: offline.clone(),
+            steps: &[&["key", "F10"]],
+            ..full.clone()
+        },
+        // The entry has another letter in each state, and the letters after it go to the message field.
+        Scene {
+            name: "offline-ask",
+            looks: ONE,
+            steps: &[&["key", "F10"], &["key", "o"], &["type", "hi"]],
+            asks: vec![Request::GoOffline],
+            ..full.clone()
+        },
+        Scene {
+            name: "online-ask",
+            looks: ONE,
+            networks: offline,
+            steps: &[&["key", "F10"], &["key", "o"], &["type", "hi"]],
+            asks: vec![Request::GoOnline],
+            ..full.clone()
+        },
+    ]
+}
+
+/// Lines that Halfop writes itself: a time without the user, and a file that somebody offers.
+fn notes() -> Vec<Line> {
+    let mut lines = lines();
+    let since = START + 10 * MINUTE;
+    let kinds = [
+        (since, "kevin", Kind::File, "minutes of the meeting.pdf"),
+        (since + 95 * MINUTE, "ada", Kind::Absence { since, is_one: true }, ""),
+        (since + 96 * MINUTE, "beth", Kind::Message, "welcome back"),
+        (
+            since + 300 * MINUTE,
+            "ada",
+            Kind::Absence { since: since + 97 * MINUTE, is_one: false },
+            "",
+        ),
+    ];
+    lines.extend((18..).zip(kinds).map(|(id, (time, nick, kind, text))| Line {
+        id,
+        time,
+        nick: nick.to_owned(),
+        kind,
+        text: text.to_owned(),
+        is_own: nick == "ada",
+        is_mention: false,
+        delivery: Delivery::Sent,
+    }));
+    lines
+}
+
 /// What the window says about a network that is not online, or not in its channels.
 fn connection_scenes(full: &Scene) -> Vec<Scene> {
     let waiting =
@@ -1178,7 +1254,8 @@ fn greet(scene: &Scene) -> Vec<Notice> {
         .map(|(title, text)| Notice::Report { title: title.to_owned(), text: text.to_owned() });
     let mistake = Notice::SettingsFile { mistake: scene.mistake.clone() };
     let networks = Notice::Networks { networks: scene.networks.clone() };
-    [hello, mistake, networks].into_iter().chain(report).collect()
+    let preferences = Notice::Preferences { preferences: Preferences::default() };
+    [hello, mistake, preferences, networks].into_iter().chain(report).collect()
 }
 
 /// Plays the background part in a thread, and again when the window starts it after a crash.

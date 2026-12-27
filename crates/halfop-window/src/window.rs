@@ -589,7 +589,7 @@ impl Window {
                 window.reports.borrow_mut().push((title.clone(), text.clone()));
             }
         });
-        dialog.present(Some(&self.frame));
+        dialogs::ask(&dialog, &self.frame);
     }
 
     /// The form has a small window, and the chats have a large one.
@@ -1403,10 +1403,10 @@ impl Window {
                         window.send(pane, &place, text);
                     }
                 });
-                question.present(Some(&self.frame));
+                dialogs::ask(&question, &self.frame);
             }
             Plan::TooLong(messages) => {
-                sending::refusal(messages).present(Some(&self.frame));
+                dialogs::ask(&sending::refusal(messages), &self.frame);
             }
         }
     }
