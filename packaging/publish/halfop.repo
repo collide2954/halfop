@@ -1,0 +1,9 @@
+# The packages have signatures. The list of packages comes over an encrypted connection, because rpm-ostree does not
+# accept a signature of the list with a key from a web address.
+[halfop]
+name=Halfop
+baseurl=@ADDRESS@/fedora/$releasever/$basearch
+gpgkey=@ADDRESS@/halfop.asc
+gpgcheck=1
+repo_gpgcheck=0
+enabled=1

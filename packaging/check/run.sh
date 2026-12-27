@@ -9,6 +9,7 @@ export HALFOP_LOOK_OUTPUT HALFOP_LOOK=${2:-}
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --no-fail-fast
+cargo test --workspace --test keyring --locked -- --ignored
 GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run --auto-servernum --server-args='-screen 0 1300x900x24' \
   cargo test --workspace --bin halfop --test crash --locked -- --ignored
 # Three programs share the pictures, because most of the time passes with waiting for a window.

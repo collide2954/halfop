@@ -3,5 +3,7 @@
 FROM registry.fedoraproject.org/fedora@sha256:4de6843a213aa8533d273f1de00ab7e71bec7d33c6481b810d63fc07efd3ca83
 RUN dnf --setopt=install_weak_deps=False install -y \
       adwaita-fonts-all adwaita-icon-theme cargo clippy dbus-daemon gcc gettext google-noto-color-emoji-fonts \
-      gtk4-devel ImageMagick libadwaita-devel rustfmt sqlite-devel xdotool xorg-x11-server-Xvfb \
+      gtk4-devel ImageMagick libadwaita-devel llvm oo7-daemon rustfmt sqlite-devel xdotool xorg-x11-server-Xvfb \
       >/tmp/dnf.log 2>&1 || { cat /tmp/dnf.log; exit 1; }
+# Fedora does not have the mutation tests.
+RUN cargo install --quiet --locked --root /usr/local cargo-mutants@27.1.0 && rm -rf /root/.cargo/registry

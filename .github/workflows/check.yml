@@ -22,6 +22,36 @@ jobs:
           name: pictures
           path: pictures
 
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: podman build --tag check --file packaging/check/Containerfile packaging/check
+      - run: podman run --rm --init --volume "$PWD:/source" check /source/packaging/check/coverage.sh 95
+
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: podman build --tag check --file packaging/check/Containerfile packaging/check
+      # A new branch has no earlier state, so its last commit counts.
+      - run: |
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
+          git diff "$BEFORE" HEAD > ../change.diff
+          podman run --rm --init --volume "$PWD:/source" --volume "$PWD/../change.diff:/change.diff:ro" \
+            check /source/packaging/check/mutants.sh /change.diff "$PART/6"
+        env:
+          BEFORE: ${{ github.event.before }}
+          PART: ${{ matrix.part }}
+
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 60

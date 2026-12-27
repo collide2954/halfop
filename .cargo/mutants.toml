@@ -1,0 +1,27 @@
+# Which code the mutation tests change. Tests without a display have to notice each change, so the files that only build
+# parts of the window are not here.
+examine_globs = [
+  "crates/halfop-crash/src/**",
+  "crates/halfop-irc/src/**",
+  "crates/halfop-link/src/**",
+  "crates/halfop-service/src/**",
+  "crates/halfop-window/src/arguments.rs",
+  "crates/halfop-window/src/completion.rs",
+  "crates/halfop-window/src/drafts.rs",
+  "crates/halfop-window/src/model.rs",
+  "crates/halfop-window/src/person.rs",
+  "crates/halfop-window/src/results.rs",
+  "crates/halfop-window/src/rows.rs",
+  "crates/halfop-window/src/search.rs",
+  "crates/halfop-window/src/selection.rs",
+  "crates/halfop-window/src/sidebar/moves.rs",
+  "crates/halfop-window/src/sidebar/order.rs",
+  "crates/halfop-window/src/text.rs",
+  "crates/halfop-window/src/writers.rs",
+]
+# The first functions of the programs start everything else, and the session test runs them.
+exclude_globs = ["**/tests.rs", "**/main.rs"]
+additional_cargo_args = ["--locked"]
+timeout_multiplier = 3.0
+# The value of a constant is a choice, and no test repeats it. Changes inside a function name the function at the end.
+exclude_re = ['(replace|delete) [^\w\s]+( with [^\w\s]+)?$']
