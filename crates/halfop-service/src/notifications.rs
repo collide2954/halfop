@@ -6,9 +6,7 @@ use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
-use halfop_link::{Cause, Chat, Kind, Line};
-
-use crate::settings::NotificationSettings;
+use halfop_link::{Cause, Chat, Kind, Line, NotificationSettings};
 
 /// The time that a window has to report that the user sees a message there.
 const SEEN_TIME: Duration = Duration::from_secs(1);

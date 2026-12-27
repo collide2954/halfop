@@ -33,6 +33,7 @@ use crate::sending::{self, Plan};
 use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
 use crate::status::{self, Action, Problem, StatusBanner, StatusPage};
+use crate::typing;
 
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
@@ -81,6 +82,8 @@ pub struct Window {
     memory: RefCell<Memory>,
     /// The draft in the field goes to the disk soon.
     is_keeping: Cell<bool>,
+    /// The question at the first closing is open.
+    asks: Cell<bool>,
     /// The chats that the user had open, with the latest first.
     last: RefCell<Vec<Place>>,
     /// The current page. There is none before the first answer of the background part.
@@ -244,6 +247,7 @@ impl Window {
             last: RefCell::default(),
             memory: RefCell::new(memory),
             is_keeping: Cell::default(),
+            asks: Cell::default(),
             page: Cell::new(None),
             next_page: Cell::new(None),
             reports: RefCell::default(),
@@ -398,13 +402,8 @@ impl Window {
                 window.keep_draft_soon();
             }
         });
-        let weak = Rc::downgrade(self);
-        self.frame.connect_close_request(move |_| {
-            if let Some(window) = weak.upgrade() {
-                window.keep_draft();
-            }
-            glib::Propagation::Proceed
-        });
+        self.connect_closing();
+        self.connect_typing();
         // A narrow window shows the members above the chat, and a click beside them closes them.
         let weak = Rc::downgrade(self);
         self.side.connect_show_sidebar_notify(move |side| {
@@ -462,6 +461,23 @@ impl Window {
             people.set_active(!people.is_active());
         });
         action("close", |window| window.frame.close());
+    }
+
+    /// Gives letters to the message field, or to the search while it is open.
+    fn connect_typing(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        typing::connect(&self.frame, move || {
+            let window = weak.upgrade()?;
+            let is_visible = window.page.get() == Some(Page::Chats)
+                && (window.split.shows_content() || !window.split.is_collapsed());
+            if !is_visible {
+                None
+            } else if window.header.search.is_active() {
+                window.search.enter()
+            } else {
+                Some(window.conversation.field.enter())
+            }
+        });
     }
 
     /// Follows the setting of the desktop for 12 or 24 hours.
@@ -748,6 +764,7 @@ impl Window {
         self.show_chats();
         self.show_header();
         self.show_status();
+        self.show_offline();
     }
 
     fn show_chats(&self) {
@@ -1324,11 +1341,6 @@ impl Window {
             self.networks.add(&model.networks);
         }
     }
-
-    /// Ends the background part too.
-    pub fn quit(&self) {
-        self.link.send(Request::Quit);
-    }
 }
 
 /// A full disk costs the user nothing but the look of the next start.
@@ -1386,6 +1398,13 @@ fn menu_bar() -> adw::HeaderBar {
     menu.append(Some(&gettext("_Go to a Chat…")), Some("win.jump"));
     menu.append(Some(&gettext("Add a _Network…")), Some("win.add-network"));
     let end = gio::Menu::new();
+    for (label, action) in
+        [(gettext("Go _Offline"), "win.go-offline"), (gettext("Go _Online"), "win.go-online")]
+    {
+        let entry = gio::MenuItem::new(Some(&label), Some(action));
+        entry.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+        end.append_item(&entry);
+    }
     end.append(Some(&gettext("_Quit and Disconnect")), Some("app.quit"));
     menu.append_section(None, &end);
     let button = gtk::MenuButton::builder()
@@ -1440,5 +1459,6 @@ fn add_breakpoints(
     frame.add_breakpoint(narrowest);
 }
 
+mod closing;
 #[cfg(test)]
 mod tests;

@@ -6,7 +6,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use halfop_irc::{Client, Login, Moment, Output};
-use halfop_link::{Cause, NetworkSettings, Notice, Password, State};
+use halfop_link::{Cause, NetworkSettings, Notice, Password, Preferences, State};
 
 use super::absence::Absence;
 use super::encryption::Way;
@@ -278,7 +278,7 @@ impl Hub {
         if !self.file.refresh() {
             return;
         }
-        self.notifications.set_settings(self.file.notifications().clone());
+        self.show_preferences();
         let new = self.file.networks().to_vec();
         for index in (0..self.networks.len()).rev() {
             let name = &self.networks[index].settings.name;
@@ -299,6 +299,20 @@ impl Hub {
             }
         }
         self.tell(Notice::SettingsFile { mistake: self.file.mistake().cloned() });
+    }
+
+    pub(super) fn change_preferences(&mut self, window: WindowId, preferences: Preferences) {
+        if let Err(error) = self.file.set_preferences(preferences) {
+            self.problem(Some(window), None, None, error.to_string());
+        }
+        // After a failure, the window learns that nothing has changed.
+        self.show_preferences();
+    }
+
+    fn show_preferences(&mut self) {
+        let preferences = self.file.preferences().clone();
+        self.notifications.set_settings(preferences.notifications.clone());
+        self.tell(Notice::Preferences { preferences });
     }
 
     fn add_from_file(&mut self, settings: NetworkSettings, now: Moment) {

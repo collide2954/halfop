@@ -219,7 +219,7 @@ impl Hub {
             networks: Vec::new(),
             rules: HashMap::new(),
             windows: Vec::new(),
-            notifications: Notifications::new(file.notifications().clone()),
+            notifications: Notifications::new(file.preferences().notifications.clone()),
             file,
             watches: Vec::new(),
             wishes: Vec::new(),
@@ -282,6 +282,8 @@ impl Hub {
         if let Some(mistake) = self.file.mistake().cloned() {
             self.answer(window, Notice::SettingsFile { mistake: Some(mistake) });
         }
+        let preferences = self.file.preferences().clone();
+        self.answer(window, Notice::Preferences { preferences });
         let networks = self.networks.iter().map(NetworkState::view).collect();
         self.answer(window, Notice::Networks { networks });
         for report in std::mem::take(&mut self.reports) {
@@ -347,6 +349,9 @@ impl Hub {
                 self.effects.push_back(Effect::Search { window, number, query, before, limit });
             }
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
+            Request::ChangePreferences { preferences } => {
+                self.change_preferences(window, preferences);
+            }
             Request::GoOffline => self.go_offline(now),
             Request::GoOnline => self.go_online(now),
             Request::Quit => self.quit(now),

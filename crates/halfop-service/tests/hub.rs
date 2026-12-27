@@ -110,7 +110,9 @@ fn nothing_is_missed_while_no_window_is_open() {
     world.receive(":ben!b@test PRIVMSG ada :two");
     world.effects.clear();
     world.request(Request::Hello { version: VERSION });
-    let [Notice::Hello { .. }, Notice::Networks { networks }] = world.notices()[..] else {
+    let [Notice::Hello { .. }, Notice::Preferences { .. }, Notice::Networks { networks }] =
+        world.notices()[..]
+    else {
         panic!("{:?}", world.effects)
     };
     let unread: Vec<_> =
@@ -322,7 +324,7 @@ fn a_network_can_be_removed() {
         assert!(world.effects.contains(&effect), "{effect:?}");
     }
     world.restart();
-    assert!(matches!(world.notices()[1], Notice::Networks { networks } if networks.is_empty()));
+    assert!(matches!(world.notices()[2], Notice::Networks { networks } if networks.is_empty()));
 }
 
 #[test]

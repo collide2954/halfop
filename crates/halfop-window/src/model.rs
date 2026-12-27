@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use halfop_link::{
-    Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
+    Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Position,
+    Preferences, Request,
 };
 
 use crate::rows::{Clock, Item, Rows, View, is_new};
@@ -130,6 +131,8 @@ pub struct Model {
     pub is_read: bool,
     /// The old and the new name of a network, until the background part has removed the old one.
     pub renamed: Option<(String, String)>,
+    /// The settings that belong to no network, once the background part has sent them.
+    pub preferences: Option<Preferences>,
     /// What is wrong in the settings file.
     pub mistake: Option<Mistake>,
     /// The background part has sent its networks, so an empty list means that there are none.
@@ -252,6 +255,10 @@ impl Model {
                 } else {
                     Background::Current
                 }))
+            }
+            Notice::Preferences { preferences } => {
+                self.preferences = Some(preferences);
+                None
             }
             Notice::Networks { networks } => {
                 self.networks = networks;

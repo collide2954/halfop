@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, mem};
 
-use halfop_link::{Mistake, NetworkSettings, is_nick};
-use serde::Deserialize;
-use toml_edit::{ArrayOfTables, Document, DocumentMut, Item};
+use halfop_link::{
+    Mistake, NetworkSettings, NotificationSettings, Preferences, WindowSettings, is_nick,
+};
+use serde::{Deserialize, Serialize};
+use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Table, TableLike};
 
 #[derive(Debug)]
 pub struct SettingsFile {
@@ -23,7 +25,7 @@ pub struct SettingsFile {
     stamp: Option<Stamp>,
     document: DocumentMut,
     networks: Vec<NetworkSettings>,
-    notifications: NotificationSettings,
+    preferences: Preferences,
     mistake: Option<Mistake>,
 }
 
@@ -40,23 +42,11 @@ struct Good {
 struct Content {
     #[serde(default)]
     network: Vec<NetworkSettings>,
+    // Each part of `Preferences` stands here, because `flatten` loses the lines of mistakes.
+    #[serde(default)]
+    window: WindowSettings,
     #[serde(default)]
     notifications: NotificationSettings,
-}
-
-/// The settings for all notifications.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
-pub struct NotificationSettings {
-    /// Without the text, a notification has only the person and the channel.
-    pub show_text: bool,
-    pub sound: bool,
-}
-
-impl Default for NotificationSettings {
-    fn default() -> Self {
-        Self { show_text: true, sound: false }
-    }
 }
 
 impl SettingsFile {
@@ -69,7 +59,7 @@ impl SettingsFile {
             stamp: None,
             document: DocumentMut::new(),
             networks: Vec::new(),
-            notifications: NotificationSettings::default(),
+            preferences: Preferences::default(),
             mistake: None,
         };
         file.read();
@@ -85,9 +75,9 @@ impl SettingsFile {
         if stamp(&self.path) == self.stamp {
             return false;
         }
-        let before = (self.networks.clone(), self.notifications.clone(), self.mistake.clone());
+        let before = (self.networks.clone(), self.preferences.clone(), self.mistake.clone());
         self.read();
-        before != (self.networks.clone(), self.notifications.clone(), self.mistake.clone())
+        before != (self.networks.clone(), self.preferences.clone(), self.mistake.clone())
     }
 
     /// What is wrong in the file.
@@ -126,8 +116,9 @@ impl SettingsFile {
 
     fn take(&mut self, good: Good) {
         self.document = good.document;
-        self.networks = good.content.network;
-        self.notifications = good.content.notifications;
+        let Content { network, window, notifications } = good.content;
+        self.networks = network;
+        self.preferences = Preferences { window, notifications };
     }
 
     fn save_copy(&self) {
@@ -140,8 +131,26 @@ impl SettingsFile {
         }
     }
 
-    pub const fn notifications(&self) -> &NotificationSettings {
-        &self.notifications
+    pub const fn preferences(&self) -> &Preferences {
+        &self.preferences
+    }
+
+    /// Writes the parts that have changed. The others can still be missing in the file.
+    pub fn set_preferences(&mut self, preferences: Preferences) -> io::Result<()> {
+        self.check_writable()?;
+        let old = to_table(&self.preferences)?;
+        for (part, new) in to_table(&preferences)? {
+            let is_same = old.get(&part).is_some_and(|old| old.to_string() == new.to_string());
+            // The serializer writes each part in one line.
+            let Some(new) = new.into_table().ok().filter(|_| !is_same) else { continue };
+            let place = self.document.entry(&part).or_insert_with(|| Item::Table(Table::new()));
+            let place = place.as_table_like_mut().ok_or_else(|| {
+                io::Error::new(ErrorKind::InvalidData, format!("`{part}` is not a table"))
+            })?;
+            merge(place, new);
+        }
+        self.preferences = preferences;
+        self.write()
     }
 
     pub fn networks(&self) -> &[NetworkSettings] {
@@ -160,10 +169,7 @@ impl SettingsFile {
     /// Replaces the network with this name, which can be another one than in the new settings.
     pub fn change_network(&mut self, name: &str, settings: NetworkSettings) -> io::Result<()> {
         self.check_writable()?;
-        let table = toml_edit::ser::to_document(&settings)
-            .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error.to_string()))?
-            .as_table()
-            .clone();
+        let table = to_table(&settings)?;
         let tables = self
             .document
             .entry("network")
@@ -173,16 +179,7 @@ impl SettingsFile {
         let place = self.networks.iter().position(|network| network.name == name);
         if let Some(index) = place {
             if let Some(old) = tables.get_mut(index) {
-                // The keys of the old table keep their comments.
-                old.retain(|key, _| table.contains_key(key));
-                for (key, item) in table {
-                    let value = old.entry(&key).or_insert(Item::None);
-                    let decor = value.as_value().map(|value| value.decor().clone());
-                    *value = item;
-                    if let (Some(value), Some(decor)) = (value.as_value_mut(), decor) {
-                        *value.decor_mut() = decor;
-                    }
-                }
+                merge(old, table);
             }
             self.networks[index] = settings;
         } else {
@@ -229,6 +226,28 @@ impl SettingsFile {
         self.stamp = stamp(&self.path);
         self.save_copy();
         Ok(())
+    }
+}
+
+fn to_table(settings: &impl Serialize) -> io::Result<Table> {
+    let document = toml_edit::ser::to_document(settings)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error.to_string()))?;
+    Ok(document.as_table().clone())
+}
+
+/// Gives a table new values. The keys that stay keep their comments.
+fn merge(old: &mut dyn TableLike, new: Table) {
+    let keys: Vec<_> = old.iter().map(|(key, _)| key.to_owned()).collect();
+    for key in keys.iter().filter(|key| !new.contains_key(key)) {
+        old.remove(key);
+    }
+    for (key, item) in new {
+        let value = old.entry(&key).or_insert(Item::None);
+        let decor = value.as_value().map(|value| value.decor().clone());
+        *value = item;
+        if let (Some(value), Some(decor)) = (value.as_value_mut(), decor) {
+            *value.decor_mut() = decor;
+        }
     }
 }
 
@@ -297,6 +316,8 @@ fn first_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halfop_link::WhenClosed;
+
     use super::*;
 
     fn open(folder: &tempfile::TempDir) -> SettingsFile {
@@ -346,14 +367,46 @@ mod tests {
     fn notifications_have_defaults_and_stay_after_a_change() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.toml");
-        let file = open(&folder);
-        assert_eq!(*file.notifications(), NotificationSettings { show_text: true, sound: false });
+        let notifications = |show_text| NotificationSettings { show_text, sound: false };
+        assert_eq!(open(&folder).preferences().notifications, notifications(true));
         fs::write(&path, "[notifications]\nshow-text = false # at work\n").unwrap();
         open(&folder).set_network(network("Test")).unwrap();
         let file = open(&folder);
-        assert_eq!(*file.notifications(), NotificationSettings { show_text: false, sound: false });
+        assert_eq!(file.preferences().notifications, notifications(false));
         assert_eq!(file.networks(), [network("Test")]);
         assert!(fs::read_to_string(&path).unwrap().contains("# at work"));
+    }
+
+    #[test]
+    fn a_new_preference_changes_only_its_own_part_of_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        let text = "# Mine\n[window]\n# At home\nwhen-closed = \"quit\" # for now\n";
+        fs::write(&path, text).unwrap();
+        let mut file = open(&folder);
+        let mut preferences = file.preferences().clone();
+        assert_eq!(preferences.window.when_closed, Some(WhenClosed::Quit));
+        preferences.window.when_closed = Some(WhenClosed::StayConnected);
+        file.set_preferences(preferences.clone()).unwrap();
+        let new = text.replace("quit", "stay-connected");
+        assert_eq!(fs::read_to_string(&path).unwrap(), new);
+
+        preferences.notifications.sound = true;
+        file.set_preferences(preferences.clone()).unwrap();
+        let new = format!("{new}\n[notifications]\nshow-text = true\nsound = true\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), new);
+        assert_eq!(*open(&folder).preferences(), preferences);
+
+        // Without an answer, the window asks again.
+        preferences.window.when_closed = None;
+        file.set_preferences(preferences.clone()).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("when-closed"));
+        assert_eq!(*open(&folder).preferences(), preferences);
+        fs::write(&path, "[window]\nwhen-closed = \"maybe\"\n").unwrap();
+        assert!(file.refresh());
+        assert_eq!(file.mistake().unwrap().line, Some(2));
+        file.set_preferences(Preferences::default()).unwrap_err();
+        assert_eq!(*file.preferences(), preferences);
     }
 
     #[test]

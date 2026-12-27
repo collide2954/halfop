@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -77,6 +77,9 @@ pub enum Request {
         network: String,
         #[serde(default)]
         until: Option<i64>,
+    },
+    ChangePreferences {
+        preferences: Preferences,
     },
     /// Leaves all networks until [`Request::GoOnline`].
     GoOffline,
@@ -171,7 +174,11 @@ pub enum Notice {
         #[serde(default)]
         is_replaced: bool,
     },
-    /// All networks with their chats. It follows the greeting.
+    /// The settings that belong to no network. They follow the greeting, and come again after each change.
+    Preferences {
+        preferences: Preferences,
+    },
+    /// All networks with their chats. They follow the preferences.
     Networks {
         networks: Vec<Network>,
     },
@@ -332,6 +339,44 @@ const fn tls_port() -> u16 {
 
 const fn yes() -> bool {
     true
+}
+
+/// The settings that belong to no network. Each part is a table in the settings file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Preferences {
+    pub window: WindowSettings,
+    pub notifications: NotificationSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct WindowSettings {
+    /// What happens when the user closes the window. Without an answer, the window asks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when_closed: Option<WhenClosed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WhenClosed {
+    StayConnected,
+    Quit,
+}
+
+/// The settings for all notifications.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct NotificationSettings {
+    /// Without the text, a notification has only the person and the channel.
+    pub show_text: bool,
+    pub sound: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self { show_text: true, sound: false }
+    }
 }
 
 /// A password on its way to the keyring. Its debug text hides it.

@@ -6,7 +6,8 @@ mod world;
 use std::fs;
 
 use halfop_link::{
-    Cause, Kind, Line, Network, NetworkSettings, Notice, Password, Request, State, VERSION,
+    Cause, Kind, Line, Network, NetworkSettings, Notice, Password, Preferences, Request, State,
+    VERSION, WhenClosed, WindowSettings,
 };
 use halfop_service::hub::Effect;
 use world::{WINDOW, World, network};
@@ -613,4 +614,37 @@ fn all_networks_go_offline_and_return_together() {
     }
     world.request(Request::GoOnline);
     assert_eq!(states(&mut world), "cccc", "nothing else is left to do");
+}
+
+#[test]
+fn an_answer_of_the_user_is_kept_unless_the_file_has_a_mistake() {
+    let mut world = World::online();
+    let last = |world: &mut World| {
+        let preferences = |notice: &Notice| match notice {
+            Notice::Preferences { preferences } => Some(preferences.clone()),
+            _ => None,
+        };
+        let last = world.notices().into_iter().filter_map(preferences).next_back();
+        world.effects.clear();
+        last
+    };
+    let quits = Preferences {
+        window: WindowSettings { when_closed: Some(WhenClosed::Quit) },
+        ..Preferences::default()
+    };
+    world.request(Request::ChangePreferences { preferences: quits.clone() });
+    assert_eq!(last(&mut world), Some(quits.clone()));
+    world.restart();
+    assert_eq!(world.networks().len(), 1);
+    assert_eq!(last(&mut world), Some(quits.clone()), "a new window hears of it");
+
+    let path = world.folder.path().join("settings.toml");
+    let good = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{good}wrong = \n")).unwrap();
+    world.act(|hub, _, now| hub.check_file(now));
+    world.effects.clear();
+    world.request(Request::ChangePreferences { preferences: Preferences::default() });
+    let is_problem = |notice: &&Notice| matches!(notice, Notice::Problem { .. });
+    assert!(world.notices().iter().any(is_problem));
+    assert_eq!(last(&mut world), Some(quits));
 }

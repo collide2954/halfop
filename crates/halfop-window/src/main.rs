@@ -32,11 +32,11 @@ mod setup;
 mod sidebar;
 mod status;
 mod text;
+mod typing;
 mod window;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -66,7 +66,7 @@ fn main() -> glib::ExitCode {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_label_select_on_focus(false);
         }
-        // Both close the window and keep the connections. Only the menu ends the background part.
+        // Both close the window, and the user has decided whether the connections stay.
         app.set_accels_for_action("win.close", &["<Control>w", "<Control>q"]);
         for (action, keys) in [
             ("win.next-chat", "<Alt>Down"),
@@ -104,14 +104,9 @@ fn main() -> glib::ExitCode {
         glib::ExitCode::SUCCESS
     });
     let quit = gio::ActionEntry::builder("quit")
-        .activate(move |app: &adw::Application, _, _| {
-            if let Some(window) = &*current.borrow() {
-                window.quit();
-                window.frame.set_visible(false);
-            }
-            // The request needs a moment to reach the background part.
-            let app = app.clone();
-            glib::timeout_add_local_once(Duration::from_millis(300), move || app.quit());
+        .activate(move |app: &adw::Application, _, _| match &*current.borrow() {
+            Some(window) => window.quit(),
+            None => app.quit(),
         })
         .build();
     app.add_action_entries([quit]);

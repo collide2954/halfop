@@ -49,9 +49,12 @@ cargo build && cargo run --bin halfop
 ## Settings
 
 The window writes `~/.config/halfop/settings.toml`. You can also edit that file, and Halfop reads each change while its
-window is open. Two settings are only in the file so far:
+window is open. These settings are only in the file so far:
 
 ```toml
+[window]
+when-closed = "stay-connected" # or "quit". Without an answer, the window asks
+
 [notifications]
 show-text = false # names the person and the chat, without the message
 sound = true

@@ -102,6 +102,12 @@ impl Field {
         Self { area, nick, view, hint, waiting, count }
     }
 
+    /// Moves the focus to the view that takes the text of the user.
+    pub fn enter(&self) -> gtk::Widget {
+        self.view.grab_focus();
+        self.view.clone().upcast()
+    }
+
     pub fn text(&self) -> String {
         let buffer = self.view.buffer();
         buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).into()

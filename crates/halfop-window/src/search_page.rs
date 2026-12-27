@@ -230,6 +230,14 @@ impl SearchPage {
         self.focus();
     }
 
+    /// Moves the focus to the end of the search text, so that a new letter does not replace it.
+    pub fn enter(&self) -> Option<gtk::Widget> {
+        let text = self.entry.delegate().and_downcast::<gtk::Text>()?;
+        text.grab_focus_without_selecting();
+        text.set_position(-1);
+        Some(text.upcast())
+    }
+
     pub fn focus(&self) {
         self.entry.grab_focus();
         self.entry.select_region(0, -1);
