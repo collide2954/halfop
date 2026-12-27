@@ -8,6 +8,7 @@ use crate::nickserv::ServiceLogin;
 use crate::outbox::Outbox;
 use crate::person::Questions;
 use crate::registration::Registration;
+use crate::typing::OwnTyping;
 use crate::{CaseMapping, Channel, Event, Lines, Message, Settings, Support};
 
 /// A quiet connection gets a question after this time.
@@ -75,8 +76,9 @@ pub struct Client {
     /// The client closed the connection, so the rest from the server does not matter.
     is_over: bool,
     lines: Lines,
-    outbox: Outbox,
-    heard: Option<Instant>,
+    pub(crate) outbox: Outbox,
+    pub(crate) typing: OwnTyping,
+    pub(crate) heard: Option<Instant>,
     asked: Option<Instant>,
 }
 
@@ -105,6 +107,7 @@ impl Client {
             is_over: false,
             lines: Lines::default(),
             outbox: Outbox::default(),
+            typing: OwnTyping::default(),
             heard: None,
             asked: None,
         }
@@ -166,6 +169,7 @@ impl Client {
         self.is_over = false;
         self.lines.clear();
         self.outbox = Outbox::default();
+        self.typing = OwnTyping::default();
         self.heard = None;
         self.asked = None;
     }
@@ -190,6 +194,7 @@ impl Client {
         self.flush(now.at);
         self.check_deliveries(now.at);
         self.check_nickserv(now.at);
+        self.continue_typing(now.at);
         if let Some(asked) = self.asked {
             if now.at.duration_since(asked) >= PATIENCE {
                 self.asked = None;
@@ -219,7 +224,12 @@ impl Client {
             Some(asked) => Some(asked + PATIENCE),
             None => self.heard.map(|heard| heard + QUIET),
         };
-        let others = [self.outbox.next(), self.deliveries.next(), self.service_login.next_tick()];
+        let others = [
+            self.outbox.next(),
+            self.deliveries.next(),
+            self.service_login.next_tick(),
+            self.typing.next(),
+        ];
         others.into_iter().chain([quiet]).flatten().min()
     }
 

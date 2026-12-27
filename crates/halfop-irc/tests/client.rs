@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use halfop_irc::{Client, Event, Failure, Form, Kind, Line, Login, Moment, Output, Settings};
+use halfop_irc::{
+    Client, Event, Failure, Form, Kind, Line, Login, Moment, Output, Settings, Typing,
+};
 
 /// A client with a server that the test plays.
 struct World {
@@ -1082,4 +1084,194 @@ fn a_notice_is_a_message_that_no_program_answers() {
     assert_eq!(world.sent, ["NOTICE #rust :a note"]);
     world.receive(":ada!~a@home.test NOTICE #rust :a note");
     assert_eq!(world.events, [Event::Sent { ticket: 1, id: None }]);
+}
+
+/// A client whose user starts to write.
+fn typing(extensions: &str, support: &str) -> World {
+    let mut world = World::in_channel(extensions);
+    world.receive(&format!(":irc.test 005 ada {support} :are supported"));
+    world.wait(20);
+    world.sent.clear();
+    write(&mut world, "#rust", true);
+    world
+}
+
+fn write(world: &mut World, chat: &str, is_active: bool) {
+    world.act(|client, now| client.set_typing(chat, is_active, now));
+}
+
+/// The notices about typing since the last call, such as `active #rust`.
+fn told(world: &mut World) -> Vec<String> {
+    let sent = std::mem::take(&mut world.sent);
+    let notices = sent.iter().filter_map(|line| line.strip_prefix("@+typing="));
+    notices.map(|line| line.replace(" TAGMSG", "")).collect()
+}
+
+#[test]
+fn others_hear_at_most_every_three_seconds_that_the_user_writes() {
+    let mut world = typing("message-tags", "NETWORK=Test");
+    assert_eq!(world.sent, ["@+typing=active TAGMSG #rust"]);
+    told(&mut world);
+    for second in 1..=9 {
+        world.wait(1);
+        write(&mut world, "#rust", true);
+        assert_eq!(told(&mut world).len(), usize::from(second % 3 == 0), "{second}");
+    }
+    write(&mut world, "ben", true);
+    assert_eq!(told(&mut world), ["active ben"], "each chat for itself");
+
+    // The end waits for its time too, and then goes out by itself.
+    write(&mut world, "ben", false);
+    assert_eq!(told(&mut world), [""; 0]);
+    assert!(world.client.next_tick().unwrap() <= world.now().at + Duration::from_secs(3));
+    world.wait(2);
+    assert_eq!(told(&mut world), [""; 0]);
+    world.wait(1);
+    assert!(told(&mut world).contains(&"done ben".to_owned()));
+    write(&mut world, "ben", false);
+    world.wait(10);
+    assert_eq!(told(&mut world), [""; 0], "nobody has to hear it twice");
+}
+
+#[test]
+fn others_hear_once_of_a_pause() {
+    let mut world = typing("message-tags", "NETWORK=Test");
+    world.wait(2);
+    write(&mut world, "#rust", true);
+    told(&mut world);
+    world.wait(2);
+    assert_eq!(told(&mut world), [""; 0]);
+    assert!(world.client.next_tick().unwrap() <= world.now().at + Duration::from_secs(1));
+    // Others believe the first notice for six seconds, so this one comes before its end.
+    world.wait(1);
+    assert_eq!(told(&mut world), ["paused #rust"]);
+    world.wait(60);
+    assert_eq!(told(&mut world), [""; 0]);
+    write(&mut world, "#rust", true);
+    assert_eq!(told(&mut world), ["active #rust"]);
+    world.wait(3);
+    assert_eq!(told(&mut world), ["paused #rust"]);
+    write(&mut world, "#rust", false);
+    world.wait(3);
+    assert_eq!(told(&mut world), ["done #rust"]);
+}
+
+#[test]
+fn a_refused_notice_never_reaches_the_user() {
+    let refusal = ":irc.test 404 ada #rust :Cannot send to channel";
+    let mut world = typing("message-tags", "NETWORK=Test");
+    world.events.clear();
+    world.receive(refusal);
+    assert_eq!(world.events, []);
+    told(&mut world);
+    for _ in 0..290 {
+        world.wait(1);
+        write(&mut world, "#rust", true);
+    }
+    assert_eq!(told(&mut world), [""; 0], "the server does not want it");
+    world.wait(10);
+    write(&mut world, "#rust", true);
+    assert_eq!(told(&mut world), ["active #rust"], "that can change");
+
+    // A message counts more than a notice.
+    let mut world = typing("message-tags", "NETWORK=Test");
+    world.wait(1);
+    world.act(|client, now| client.say(1, "#rust", "hello", Form::Message, now));
+    world.events.clear();
+    world.receive(refusal);
+    assert!(matches!(world.events[..], [Event::NotSent { ticket: 1, .. }]), "{:?}", world.events);
+    world.events.clear();
+    world.receive(refusal);
+    assert_eq!(world.events, []);
+
+    // Much later, a refusal has another cause.
+    let mut world = typing("message-tags", "NETWORK=Test");
+    world.wait(60);
+    world.receive(":irc.test NOTICE ada :hello");
+    world.events.clear();
+    world.receive(refusal);
+    assert_eq!(world.events.len(), 1);
+}
+
+#[test]
+fn a_service_never_hears_that_the_user_writes() {
+    let mut world = typing("message-tags", "NETWORK=Test");
+    told(&mut world);
+    write(&mut world, "NickServ", true);
+    assert_eq!(told(&mut world), [""; 0]);
+}
+
+#[test]
+fn a_message_is_the_end_of_writing() {
+    let mut world = typing("message-tags", "NETWORK=Test");
+    world.act(|client, now| client.say(1, "#rust", "hello", Form::Message, now));
+    write(&mut world, "#rust", false);
+    world.wait(10);
+    assert_eq!(world.sent, ["@+typing=active TAGMSG #rust", "PRIVMSG #rust hello"]);
+    // The next notice still keeps its distance from the one before.
+    let mut world = typing("message-tags", "NETWORK=Test");
+    world.act(|client, now| client.say(1, "#rust", "hello", Form::Message, now));
+    write(&mut world, "#rust", true);
+    assert_eq!(world.sent.len(), 2);
+    world.wait(3);
+    write(&mut world, "#rust", true);
+    assert_eq!(world.sent.pop().unwrap(), "@+typing=active TAGMSG #rust");
+}
+
+#[test]
+fn a_server_without_typing_never_hears_of_it() {
+    for (extensions, support) in [
+        ("", "NETWORK=Test"),
+        ("message-tags", "CLIENTTAGDENY=*"),
+        ("message-tags", "CLIENTTAGDENY=*,-draft/react"),
+        ("message-tags", "CLIENTTAGDENY=draft/react,typing"),
+    ] {
+        let mut world = typing(extensions, support);
+        write(&mut world, "#rust", false);
+        world.wait(10);
+        assert_eq!(world.sent, [""; 0], "{extensions} {support}");
+    }
+    for support in ["CLIENTTAGDENY=*,-typing", "CLIENTTAGDENY=draft/react", "CLIENTTAGDENY="] {
+        assert_eq!(typing("message-tags", support).sent.len(), 1, "{support}");
+    }
+}
+
+#[test]
+fn a_notice_about_writing_never_delays_a_message() {
+    let mut world = typing("message-tags", "NETWORK=Test");
+    world.sent.clear();
+    world.act(|client, now| {
+        for ticket in 1..=6 {
+            client.say(ticket, "#rust", "text", Form::Message, now);
+        }
+    });
+    world.wait(2);
+    write(&mut world, "ben", true);
+    assert!(world.sent.iter().all(|line| line.starts_with("PRIVMSG")), "{:?}", world.sent);
+}
+
+#[test]
+fn the_client_hears_who_writes() {
+    let mut world = World::in_channel("message-tags echo-message");
+    let mut heard = |line: &str| {
+        world.events.clear();
+        world.receive(line);
+        world.events.pop().map(|event| match event {
+            Event::Typing { chat, nick, typing } => (chat, nick, typing),
+            other => panic!("{other:?}"),
+        })
+    };
+    let is = |chat: &str, typing| Some((chat.to_owned(), "ben".to_owned(), typing));
+    assert_eq!(heard("@+typing=active :ben!b@x TAGMSG #rust"), is("#rust", Typing::Active));
+    assert_eq!(heard("@+typing=paused :ben!b@x TAGMSG @#rust"), is("#rust", Typing::Paused));
+    assert_eq!(heard("@msgid=a;+typing=done :ben!b@x TAGMSG ada"), is("ben", Typing::Done));
+    for line in [
+        "@+typing=active :ada!~a@home.test TAGMSG #rust",
+        "@+typing=other :ben!b@x TAGMSG #rust",
+        "@+draft/react=x :ben!b@x TAGMSG #rust",
+        "@batch=1;+typing=active :ben!b@x TAGMSG #rust",
+        "TAGMSG",
+    ] {
+        assert_eq!(heard(line), None, "{line}");
+    }
 }

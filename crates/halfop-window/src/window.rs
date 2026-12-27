@@ -701,6 +701,7 @@ impl Window {
                     Some(Change::Members) => {
                         self.old.update(|old| Old { has_members: true, ..old });
                     }
+                    Some(Change::Writers) => self.show_writers(),
                     Some(Change::Open(place)) => self.show_wanted(place),
                     Some(Change::Problem(text)) => self.show_problem(&text),
                     Some(Change::Returned { place, text, reason }) => {
@@ -1197,6 +1198,7 @@ impl Window {
         let network = model.network(&place.network);
         let nick = network.map_or("", |network| &network.nick);
         self.conversation.field.set_chat(&field_hint(place), nick);
+        self.show_writers();
         self.header.show_menu(if place.chat.is_empty() {
             network.map(|network| Menu::Network(NetworkMenu::of(network)))
         } else {
@@ -1611,3 +1613,4 @@ mod peek;
 mod people;
 #[cfg(test)]
 mod tests;
+mod writers;

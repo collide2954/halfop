@@ -19,6 +19,7 @@ mod registration;
 mod service;
 mod settings;
 mod support;
+mod typing;
 
 pub use channel::{Channel, Member};
 pub use client::{Client, Moment, Output};
@@ -30,3 +31,4 @@ pub use person::Person;
 pub use service::is_service;
 pub use settings::{Login, Settings};
 pub use support::{CaseMapping, Support};
+pub use typing::Typing;

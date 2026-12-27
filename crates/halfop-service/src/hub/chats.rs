@@ -610,6 +610,7 @@ impl Hub {
     }
 
     pub(super) fn members_changed(&mut self, index: usize, channel: &str, now: Moment) {
+        self.forget_absent_writers(index, channel);
         let network = &self.networks[index];
         let support = network.client.support();
         for watch in &mut self.watches {

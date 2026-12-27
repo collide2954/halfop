@@ -396,6 +396,8 @@ struct Scene {
     problem: Option<&'static str>,
     /// What each search finds.
     hits: Vec<Hit>,
+    /// The people who write in the open chat.
+    writers: &'static [&'static str],
     /// The window changes by itself for so long after the last step.
     rest: Duration,
 }
@@ -586,6 +588,7 @@ fn scenes() -> Vec<Scene> {
         asks: Vec::new(),
         problem: None,
         hits: Vec::new(),
+        writers: &[],
         rest: Duration::from_millis(500),
     };
     let mut scenes = chat_scenes(&full);
@@ -876,6 +879,20 @@ fn writing_scenes(full: &Scene) -> Vec<Scene> {
             name: "commands-mistake",
             looks: ONE,
             steps: &[&["type", "/jion"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "typing",
+            looks: &LOOKS,
+            steps: &OPEN_CHAT,
+            writers: &["adam", "beth"],
+            ..full.clone()
+        },
+        // More names would not fit.
+        Scene {
+            name: "typing-several",
+            looks: ONE,
+            writers: &["adam", "beth", "carl", "dana"],
             ..full.clone()
         },
         // The answer to `/whois` is in the chat of the question.
@@ -1677,7 +1694,10 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 vec![Notice::Newer { network, chat, lines, has_newer }]
             }
             Request::Members { network, chat } => {
-                vec![Notice::Members { network, chat, members: scene.members.clone() }]
+                let nicks = scene.writers.iter().map(|nick| (*nick).to_owned()).collect();
+                let writers =
+                    Notice::Typing { network: network.clone(), chat: chat.clone(), nicks };
+                vec![Notice::Members { network, chat, members: scene.members.clone() }, writers]
             }
             Request::ChangeNetwork { network: old, settings, .. } if scene.problem.is_none() => {
                 let NetworkSettings { name, nick, account, .. } = settings;

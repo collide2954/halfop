@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 
-use crate::Person;
+use crate::{Person, Typing};
 
 /// A change that a program shows or stores.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +50,12 @@ pub enum Event {
         chat: String,
         id: String,
         by: String,
+    },
+    /// Someone writes a message in a chat, or no longer.
+    Typing {
+        chat: String,
+        nick: String,
+        typing: Typing,
     },
     /// The server has this message of the user, with the ID that it gave.
     Sent {

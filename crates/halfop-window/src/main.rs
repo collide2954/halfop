@@ -44,6 +44,7 @@ mod text;
 mod typing;
 mod width;
 mod window;
+mod writers;
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -178,6 +178,9 @@ says that, and the user selects a chat. The search and the message field are not
 
 - The line above the field always has its space, so nothing moves when a text appears in it. It has small gray text, and
   shows a hint such as the keys for a selected message.
+- The line above the field names up to three people who write, and says "several people are typing…" for more of them, or
+  if the names are too long for a phone. The keys for a selected message take its place for as long as they help.
+- Others hear that the user writes only if the user turned that on. They never hear of a command.
 - The list that completes a word is a menu of the library. It stands 6 pixels above the field, with its names above the
   word, and the field keeps the keyboard.
 - It opens by itself after two letters, for at most five people who wrote in the last four hours. `Tab` opens it for

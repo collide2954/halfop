@@ -69,6 +69,7 @@ impl Client {
         } else {
             text
         };
+        self.has_written(chat);
         let command = if form == Form::Notice { "NOTICE" } else { "PRIVMSG" };
         self.push(Some(ticket), &Message::new(command, [chat, text]));
         self.flush(now.at);
@@ -128,6 +129,12 @@ impl Client {
         let failure = Failure::Refused(reason.to_owned());
         self.event(Event::NotSent { ticket: own.ticket, failure });
         true
+    }
+
+    /// When the last message to this chat went out, as far as the client still knows it.
+    pub(crate) fn last_message(&self, chat: &str) -> Option<Instant> {
+        let chat = self.support.fold(chat);
+        self.deliveries.0.iter().filter(|own| own.chat == chat).filter_map(|own| own.sent).max()
     }
 
     pub(crate) fn check_deliveries(&mut self, now: Instant) {

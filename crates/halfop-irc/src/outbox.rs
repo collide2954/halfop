@@ -82,17 +82,20 @@ impl Outbox {
         self.own.len() < count
     }
 
+    /// Takes a free place for a line that nobody misses. The last places stay for the messages of the user.
+    pub fn take_spare(&mut self, now: Instant) -> bool {
+        self.fill(now);
+        let is_empty = self.own.is_empty() && self.joins.is_empty() && self.answers.is_empty();
+        let can_go = is_empty && self.free > BURST / 2;
+        if can_go {
+            self.free -= 1;
+        }
+        can_go
+    }
+
     /// The next line that can go out now.
     pub fn pop(&mut self, now: Instant) -> Option<Entry> {
-        let mut filled = *self.filled.get_or_insert(now);
-        while self.free < BURST && now.duration_since(filled) >= PAUSE {
-            filled += PAUSE;
-            self.free += 1;
-        }
-        if self.free == BURST {
-            filled = now;
-        }
-        self.filled = Some(filled);
+        self.fill(now);
         if self.free == 0 {
             return None;
         }
@@ -102,6 +105,19 @@ impl Outbox {
             .or_else(|| self.answers.pop_front().map(line))?;
         self.free -= 1;
         Some(entry)
+    }
+
+    /// Gives the places back whose time has come.
+    fn fill(&mut self, now: Instant) {
+        let mut filled = *self.filled.get_or_insert(now);
+        while self.free < BURST && now.duration_since(filled) >= PAUSE {
+            filled += PAUSE;
+            self.free += 1;
+        }
+        if self.free == BURST {
+            filled = now;
+        }
+        self.filled = Some(filled);
     }
 
     /// One line for as many channels as it can hold.

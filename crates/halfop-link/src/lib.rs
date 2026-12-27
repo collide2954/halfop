@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -104,6 +104,13 @@ pub enum Request {
         /// The text is no command, although it can start with a slash.
         #[serde(default)]
         is_plain: bool,
+    },
+    /// The user writes a message in this chat, or its text is gone. The background part tells others only if the user
+    /// wants that, and it keeps the times. So the window can send this for each letter.
+    Typing {
+        network: String,
+        chat: String,
+        is_active: bool,
     },
     /// Removes all messages of a chat that still wait.
     StopSending {
@@ -270,6 +277,12 @@ pub enum Notice {
         chat: String,
         line: Line,
     },
+    /// Who writes a message in a chat at this moment, in the order in which they started.
+    Typing {
+        network: String,
+        chat: String,
+        nicks: Vec<String>,
+    },
     /// A line has another [`Delivery`] than before, or its sender deleted it.
     LineChanged {
         network: String,
@@ -418,6 +431,7 @@ const fn yes() -> bool {
 pub struct Preferences {
     pub window: WindowSettings,
     pub notifications: NotificationSettings,
+    pub privacy: PrivacySettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +447,14 @@ pub struct WindowSettings {
 pub enum WhenClosed {
     StayConnected,
     Quit,
+}
+
+/// What other people learn about the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct PrivacySettings {
+    /// Tells other people when the user writes, on networks that support it.
+    pub send_typing: bool,
 }
 
 /// The settings for all notifications.

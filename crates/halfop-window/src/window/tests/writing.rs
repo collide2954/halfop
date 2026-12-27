@@ -1,5 +1,7 @@
 //! Tests of the message field, with the keys of a real keyboard.
 
+use halfop_link::{Preferences, PrivacySettings};
+
 use super::*;
 use crate::model::Pane;
 use crate::screen::{press, type_text};
@@ -212,4 +214,52 @@ fn a_slash_opens_the_list_of_commands() {
     stage.wait_for_rows(&["*/join"]);
     press(&["Tab"]);
     stage.wait_for_text("/join ");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_line_above_the_field_names_who_writes_in_this_chat() {
+    let stage = Stage::for_writing();
+    let above = || stage.window.conversation.field.text_above();
+    let write = |chat: &str, nicks: &[&str]| {
+        stage.tell(Notice::Typing {
+            network: "Test".to_owned(),
+            chat: chat.to_owned(),
+            nicks: nicks.iter().map(|nick| (*nick).to_owned()).collect(),
+        });
+    };
+    write("#gtk", &["carl"]);
+    assert_eq!(above(), "", "that is another chat");
+    write("#fedora", &["adam", "beth"]);
+    assert_eq!(above(), "adam and beth are typing…");
+    write("#fedora", &[]);
+    assert_eq!(above(), "");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn others_hear_only_of_text_from_the_user() {
+    let stage = Stage::for_writing();
+    let heard = || {
+        let typing = |request| match request {
+            Request::Typing { is_active, .. } => Some(is_active),
+            _ => None,
+        };
+        stage.requests.try_iter().filter_map(typing).collect::<Vec<_>>()
+    };
+    stage.write("a");
+    assert_eq!(heard(), [true; 0], "the user does not want it");
+    let privacy = PrivacySettings { send_typing: true };
+    let preferences = Preferences { privacy, ..Preferences::default() };
+    stage.tell(Notice::Preferences { preferences });
+    stage.write("b");
+    assert_eq!(heard(), [true]);
+    press(&["BackSpace", "BackSpace"]);
+    stage.wait_for_text("");
+    assert_eq!(heard(), [true, false]);
+    stage.write("/");
+    assert_eq!(heard(), [false], "a command is not for others");
+    // The draft of another chat is no new text.
+    stage.window.conversation.field.set_text("a draft");
+    assert_eq!(heard(), [true; 0]);
 }

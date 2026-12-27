@@ -10,7 +10,8 @@ use std::time::SystemTime;
 use std::{fs, mem};
 
 use halfop_link::{
-    Mistake, NetworkSettings, NotificationSettings, Preferences, WindowSettings, is_nick,
+    Mistake, NetworkSettings, NotificationSettings, Preferences, PrivacySettings, WindowSettings,
+    is_nick,
 };
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Table, TableLike};
@@ -47,6 +48,8 @@ struct Content {
     window: WindowSettings,
     #[serde(default)]
     notifications: NotificationSettings,
+    #[serde(default)]
+    privacy: PrivacySettings,
 }
 
 impl SettingsFile {
@@ -116,9 +119,9 @@ impl SettingsFile {
 
     fn take(&mut self, good: Good) {
         self.document = good.document;
-        let Content { network, window, notifications } = good.content;
+        let Content { network, window, notifications, privacy } = good.content;
         self.networks = network;
-        self.preferences = Preferences { window, notifications };
+        self.preferences = Preferences { window, notifications, privacy };
     }
 
     fn save_copy(&self) {

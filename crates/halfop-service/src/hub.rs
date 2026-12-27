@@ -26,6 +26,7 @@ mod networks;
 mod people;
 mod room;
 mod speech;
+mod typing;
 mod windows;
 
 pub use chats::{memory_report, repair_report};
@@ -35,6 +36,7 @@ use commands::Question;
 use encryption::Way;
 use people::People;
 use speech::Outgoing;
+use typing::Writer;
 
 /// The name of the program with its version.
 pub const PROGRAM: &str = concat!("Halfop ", env!("CARGO_PKG_VERSION"));
@@ -158,6 +160,7 @@ struct NetworkState {
     talk: Option<Talk>,
     question: Option<Question>,
     people: People,
+    writers: Vec<Writer>,
     /// The window that asked for this attempt. It shows a refusal itself.
     asker: Option<WindowId>,
     /// The attempts since the last good connection.
@@ -299,6 +302,9 @@ impl Hub {
         self.answer(window, Notice::Preferences { preferences });
         let networks = self.networks.iter().map(NetworkState::view).collect();
         self.answer(window, Notice::Networks { networks });
+        for writers in self.all_writers() {
+            self.answer(window, writers);
+        }
         for report in std::mem::take(&mut self.reports) {
             self.answer(window, report);
         }
@@ -384,6 +390,7 @@ impl Hub {
             | Request::ChangePerson { ref network, .. }
             | Request::OpenPerson { ref network, .. }
             | Request::Say { ref network, .. }
+            | Request::Typing { ref network, .. }
             | Request::StopSending { ref network, .. }
             | Request::SendAgain { ref network, .. }
             | Request::Discard { ref network, .. }
@@ -435,6 +442,10 @@ impl Hub {
                 Ok(())
             }
             Request::OpenPerson { nick, .. } => self.open_person(window, index, &nick),
+            Request::Typing { chat, is_active, .. } => {
+                self.set_typing(index, &chat, is_active, now);
+                Ok(())
+            }
             Request::StopSending { chat, .. } => {
                 self.stop_sending(index, &chat);
                 Ok(())
@@ -583,6 +594,7 @@ impl Hub {
                 self.take(index, now);
             }
             self.fail_late(index, now);
+            self.remove_writers(index, |_, writer| writer.end <= now.at);
         }
         self.end_pauses(now);
         self.end_mutes(now);
@@ -600,7 +612,8 @@ impl Hub {
         let networks = self.networks.iter().flat_map(|network| {
             let client = network.connection.and_then(|_| network.client.next_tick());
             let message = network.outgoing.iter().filter_map(Outgoing::end).min();
-            [network.next_attempt, client, message, self.next_return(network)]
+            let writer = network.writers.iter().map(|writer| writer.end).min();
+            [network.next_attempt, client, message, writer, self.next_return(network)]
         });
         let others = [
             self.next_members,
@@ -655,6 +668,7 @@ impl Hub {
                 self.change_chat(index, &channel, |chat| chat.topic = topic);
             }
             Event::Members { channel } => self.members_changed(index, &channel, now),
+            Event::Typing { chat, nick, typing } => self.typing(index, &chat, &nick, typing, now),
             Event::Line { chat, line } if self.is_late_copy(index, &chat, &line) => {}
             Event::Line { chat, line } if self.is_return(index, &chat, &line) => {}
             Event::Line { chat, line } if line.is_service => {
@@ -662,6 +676,9 @@ impl Hub {
             }
             Event::Line { chat, line } => {
                 let kind = kind(&line.kind);
+                if kind.is_text() && !line.is_old {
+                    self.has_written(index, &chat, &line.nick);
+                }
                 self.line(index, &chat, line, kind, now);
             }
             Event::Deleted { chat, id, by } => self.deleted_for_all(index, &chat, &id, &by),

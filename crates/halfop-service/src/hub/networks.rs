@@ -51,6 +51,7 @@ impl Hub {
             talk: None,
             question: None,
             people,
+            writers: Vec::new(),
             asker: None,
             attempts: 0,
             online: None,
@@ -545,6 +546,7 @@ impl Hub {
         self.renew_rule(index, now);
         let heard = self.networks[index].heard.unwrap_or(now.time.as_millisecond());
         self.goes_offline(index, heard);
+        self.remove_writers(index, |_, _| true);
         let network = &mut self.networks[index];
         let reason = if network.way.is_encrypted && !network.settings.tls {
             // The user expects a connection without encryption, and another reason would only confuse.

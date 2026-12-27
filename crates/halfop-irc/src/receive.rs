@@ -66,6 +66,7 @@ impl Client {
                 member.account = account(message.param(0));
             }),
             "CHGHOST" => self.handle_address(message),
+            "TAGMSG" => self.handle_typing(message),
             "PRIVMSG" | "NOTICE" => self.handle_text(message, now),
             "REDACT" => self.handle_deletion(message),
             "ERROR" if is_ban(last(message)) => self.stop(last(message)),
@@ -463,7 +464,7 @@ impl Client {
 
     /// The server refused something in a chat.
     fn handle_refusal(&mut self, code: u16, chat: &str, text: &str) {
-        if code == 442 && self.has_left(chat) {
+        if code == 442 && self.has_left(chat) || self.refuse_typing(code, chat) {
             return;
         }
         let is_join = matches!(code, 403 | 405 | 437 | 471 | 473 | 474 | 475 | 476 | 477 | 489)
@@ -508,7 +509,7 @@ impl Client {
         self.event(Event::Line { chat: chat.to_owned(), line });
     }
 
-    fn is_me(&self, nick: &str) -> bool {
+    pub(crate) fn is_me(&self, nick: &str) -> bool {
         self.support.is_same(nick, &self.nick)
     }
 

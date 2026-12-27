@@ -33,6 +33,10 @@ impl Channel {
         }
     }
 
+    pub fn has(&self, nick: &str, support: &Support) -> bool {
+        self.members.contains_key(&support.fold(nick))
+    }
+
     /// The members by role and then by name.
     pub fn members(&self, support: &Support) -> Vec<&Member> {
         let mut members: Vec<_> = self.members.iter().collect();

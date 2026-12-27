@@ -29,6 +29,8 @@ pub struct Support {
     pub(crate) extended_bans: Option<(String, String)>,
     /// The name of the ban for an account.
     pub(crate) account_ban: Option<String>,
+    /// The tags of clients that the server does not pass on, such as `*` for all of them.
+    pub(crate) denied_tags: Vec<String>,
     /// The length of a line in bytes, with its line break and without its tags.
     pub line_length: usize,
 }
@@ -45,6 +47,7 @@ impl Default for Support {
             most_joins: usize::MAX,
             extended_bans: None,
             account_ban: None,
+            denied_tags: Vec::new(),
             line_length: 512,
         }
     }
@@ -94,6 +97,9 @@ impl Support {
                 }
                 "ACCOUNTEXTBAN" => {
                     self.account_ban = value.split(',').next().map(str::to_owned);
+                }
+                "CLIENTTAGDENY" => {
+                    self.denied_tags = value.split(',').map(str::to_owned).collect();
                 }
                 "LINELEN" => {
                     if let Ok(length) = value.parse::<usize>() {

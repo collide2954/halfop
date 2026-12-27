@@ -122,6 +122,11 @@ impl Suggestions {
         self.shown.borrow().is_some()
     }
 
+    /// Whether the text changes without the user.
+    pub fn is_quiet(&self) -> bool {
+        self.is_quiet.get()
+    }
+
     /// Runs a change of the text that does not come from the user, so it opens no list.
     pub fn without(&self, change: impl FnOnce()) {
         self.is_quiet.set(true);

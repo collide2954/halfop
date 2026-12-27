@@ -1,6 +1,6 @@
 //! The state of the networks, of the open chat and of the chat in the card above it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use halfop_link::{
     Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Person, Position,
@@ -96,6 +96,8 @@ pub enum Change {
     /// The line that the user wants to see is no longer in the history.
     LineGone,
     Members,
+    /// Other people write in a chat, or no longer.
+    Writers,
     /// The user asked for this chat, and it is there now.
     Open(Place),
     /// An error without a chat of its own.
@@ -150,6 +152,8 @@ pub struct Model {
     pub peek: Option<OpenChat>,
     /// The chat in which the user wrote with the field of the card. It counts as read up to each own message.
     pub answered: Option<Place>,
+    /// Who writes in each chat at this moment.
+    pub writers: HashMap<Place, Vec<String>>,
     /// The chats that count as read as soon as their newest lines are known.
     pub marking: Vec<Place>,
     /// What the background part gets after a notice.
@@ -331,6 +335,7 @@ impl Model {
             }
             Notice::Networks { networks } => {
                 self.networks = networks;
+                self.writers.clear();
                 self.is_known = true;
                 self.has_no_last &= !self.networks.is_empty();
                 Some(Change::Networks)
@@ -359,6 +364,10 @@ impl Model {
                 self.open.take_if(|open| open.place == place);
                 self.peek.take_if(|peek| peek.place == place);
                 Some(Change::Sidebar)
+            }
+            Notice::Typing { network, chat, nicks } => {
+                self.writers.insert(Place { network, chat }, nicks);
+                Some(Change::Writers)
             }
             Notice::Line { network, chat, line } => self.add_line(&Place { network, chat }, &line),
             Notice::LineChanged { network, chat, line } => {

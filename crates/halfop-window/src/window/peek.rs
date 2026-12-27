@@ -60,6 +60,12 @@ impl Window {
                 }
             });
             let weak = Rc::downgrade(self);
+            field.connect_written(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.tell_typing(pane);
+                }
+            });
+            let weak = Rc::downgrade(self);
             field.complete_with(move |word, reach| {
                 let Some(window) = weak.upgrade() else { return Vec::new() };
                 let now = glib::real_time() / 1000;
@@ -128,6 +134,7 @@ impl Window {
         self.card.show_chat(place, model.chat(place));
         let nick = model.network(&place.network).map_or("", |network| &network.nick);
         self.card.conversation.field.set_chat(&super::field_hint(place), nick);
+        self.show_writers();
         if !self.card.is_open() {
             self.card.set_open(true);
         }

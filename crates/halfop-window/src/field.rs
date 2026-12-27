@@ -1,6 +1,6 @@
 //! The field for a new message.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -11,6 +11,7 @@ use crate::completion::{Choice, Reach, Word};
 use crate::lists::{after_layout, explain_cut};
 use crate::person;
 use crate::suggestions::Suggestions;
+use crate::writers;
 
 pub struct Field {
     pub area: gtk::Box,
@@ -19,6 +20,9 @@ pub struct Field {
     nick: gtk::Label,
     view: gtk::TextView,
     hint: gtk::Label,
+    /// The two texts for the line above the field. Only one of them is visible.
+    help: RefCell<String>,
+    writers: RefCell<String>,
     /// Completes the word at the cursor.
     suggestions: Rc<Suggestions>,
     /// The number of messages that wait, with a button that stops them.
@@ -120,7 +124,18 @@ impl Field {
             glib::Propagation::Stop
         });
         view.add_controller(keys);
-        Self { area, above, nick, view, hint, suggestions, waiting, count }
+        Self {
+            area,
+            above,
+            nick,
+            view,
+            hint,
+            help: RefCell::default(),
+            writers: RefCell::default(),
+            suggestions,
+            waiting,
+            count,
+        }
     }
 
     /// Moves the focus to the view that takes the text of the user.
@@ -153,6 +168,16 @@ impl Field {
         self.suggestions.set_source(find);
     }
 
+    /// Runs after each change of the text by the user.
+    pub fn connect_written(&self, run: impl Fn() + 'static) {
+        let suggestions = Rc::downgrade(&self.suggestions);
+        self.view.buffer().connect_changed(move |_| {
+            if suggestions.upgrade().is_some_and(|suggestions| !suggestions.is_quiet()) {
+                run();
+            }
+        });
+    }
+
     pub fn connect_changed(&self, run: impl Fn() + 'static) {
         self.view.buffer().connect_changed(move |_| run());
     }
@@ -167,7 +192,19 @@ impl Field {
 
     /// Shows a text above the field for as long as it helps, such as the keys for a selected message.
     pub fn show_hint(&self, hint: Option<&str>) {
-        self.above.set_text(hint.unwrap_or_default());
+        self.help.replace(hint.unwrap_or_default().to_owned());
+        self.show_above();
+    }
+
+    /// Shows who writes a message in this chat. A hint for the user is more important for as long as it is there.
+    pub fn show_writers(&self, nicks: &[String]) {
+        self.writers.replace(writers::text(nicks));
+        self.show_above();
+    }
+
+    fn show_above(&self) {
+        let (help, writers) = (self.help.borrow(), self.writers.borrow());
+        self.above.set_text(if help.is_empty() { &writers } else { &help });
     }
 
     pub fn focus(&self) {
@@ -238,6 +275,16 @@ mod tests {
             assert_eq!((height(), width()), (empty_height, empty_width), "{hint}");
         }
         field.show_hint(None);
+        assert_eq!(field.above.text(), "");
+
+        field.show_hint(Some("Ctrl+R Reply"));
+        field.show_writers(&["adam".to_owned()]);
+        assert_eq!(field.above.text(), "Ctrl+R Reply", "the user needs the keys now");
+        field.show_hint(None);
+        assert_eq!(field.above.text(), "adam is typing…");
+        screen::frames(&window, 2);
+        assert_eq!((height(), width()), (empty_height, empty_width));
+        field.show_writers(&[]);
         assert_eq!(field.above.text(), "");
     }
 
