@@ -13,6 +13,17 @@ use crate::rows::Row;
 
 /// The distance to the end, in pixels, at which the user still reads the newest messages.
 const NEAR: f64 = 24.0;
+/// The number of attempts to reach a row. A second one is necessary only when the window changes during the first.
+const JUMPS: u32 = 5;
+
+/// Where a jump goes.
+#[derive(Clone, Copy, Debug)]
+struct Aim {
+    /// The row that the user wants to see.
+    row: usize,
+    /// The row at the top edge, if the rest does not fit into the window.
+    top: usize,
+}
 
 /// What a conversation reports to its owner.
 pub struct Handlers {
@@ -43,9 +54,10 @@ pub struct Conversation {
     first_new: Cell<i64>,
     /// The list follows new messages.
     follows: Cell<bool>,
-    /// The number of the current jump. A jump needs several frames, and another one can replace it.
+    /// The aim of the current jump. A jump needs several frames, and a hidden chat waits with it.
+    aim: Cell<Option<Aim>>,
+    /// The number of the current jump, because another one can replace it.
     jump: Cell<u32>,
-    is_jumping: Cell<bool>,
     /// A report about other visible messages waits for the next frame.
     is_reporting: Cell<bool>,
     moved: Box<dyn Fn()>,
@@ -110,8 +122,8 @@ impl Conversation {
                 news_text,
                 first_new: Cell::default(),
                 follows: Cell::new(true),
+                aim: Cell::default(),
                 jump: Cell::default(),
-                is_jumping: Cell::default(),
                 is_reporting: Cell::default(),
                 moved,
                 rows: RefCell::default(),
@@ -139,6 +151,15 @@ impl Conversation {
                 adjustment.set_value(adjustment.upper());
             }
         });
+        // A narrow window shows the chat only after a click, so the messages can come before.
+        let weak = Rc::downgrade(self);
+        self.messages.view.connect_map(move |_| {
+            let Some(conversation) = weak.upgrade() else { return };
+            match conversation.aim.get() {
+                Some(aim) => conversation.go_to(aim),
+                None => conversation.report(),
+            }
+        });
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
@@ -157,7 +178,7 @@ impl Conversation {
 
     /// Whether the user reads the newest messages.
     pub fn follows(&self) -> bool {
-        self.follows.get() && !self.is_jumping.get()
+        self.follows.get() && self.aim.get().is_none()
     }
 
     /// The last message that the user can see in full.
@@ -168,7 +189,7 @@ impl Conversation {
     /// Whether the messages above the first one are needed soon.
     pub fn is_near_start(&self) -> bool {
         let adjustment = self.scroll.vadjustment();
-        !self.is_jumping.get() && adjustment.value() < adjustment.page_size()
+        self.aim.get().is_none() && adjustment.value() < adjustment.page_size()
     }
 
     pub fn set_twelve_hours(&self, is_twelve: bool) {
@@ -203,7 +224,7 @@ impl Conversation {
         let start = rows.iter().position(|row| *row == Row::Unread);
         if let Some(start) = start {
             // The message above the line says what the new ones answer.
-            self.go_to(start.saturating_sub(1));
+            self.go_to(Aim { row: start, top: start.saturating_sub(1) });
         }
     }
 
@@ -269,28 +290,40 @@ impl Conversation {
         let is_first = |row: &Row| matches!(row, Row::Message { line, .. } if line.id == first);
         let place = self.rows.borrow().iter().position(is_first);
         if let Some(place) = place {
-            self.go_to(place);
+            self.go_to(Aim { row: place, top: place });
         }
         // The button goes away, so the focus needs another place.
         self.field.focus();
     }
 
-    /// Brings a row to the top edge, or as close to it as the end allows.
-    fn go_to(self: &Rc<Self>, row: usize) {
-        let number = self.start_jump();
-        // From below, a list moves only until the row appears at the top edge.
+    /// Goes to a row, and to the end if everything from this row on fits into the window.
+    fn go_to(self: &Rc<Self>, aim: Aim) {
+        self.stop_jump();
+        self.aim.set(Some(aim));
         self.scroll.set_opacity(0.0);
+        if self.messages.view.is_mapped() {
+            self.jump(aim, JUMPS);
+        }
+    }
+
+    fn jump(self: &Rc<Self>, aim: Aim, tries: u32) {
+        // From below, a list moves only until the row appears at the top edge.
         self.scroll_to_end();
-        let weak = Rc::downgrade(self);
-        after_layout(&self.messages.view, move || {
-            let Some(conversation) = weak.upgrade().filter(|this| this.jump.get() == number) else {
+        self.after_step(move |conversation| {
+            if conversation.fits_from(aim.row) {
+                conversation.go_to_end();
                 return;
-            };
-            let row = u32::try_from(row).unwrap_or(u32::MAX).min(conversation.messages.len() - 1);
-            conversation.messages.view.scroll_to(row, gtk::ListScrollFlags::NONE, None);
-            after_layout(&conversation.messages.view, move || {
-                if let Some(conversation) = weak.upgrade().filter(|this| this.jump.get() == number)
-                {
+            }
+            let last = conversation.messages.len().saturating_sub(1);
+            let top = u32::try_from(aim.top).unwrap_or(u32::MAX).min(last);
+            conversation.messages.view.scroll_to(top, gtk::ListScrollFlags::NONE, None);
+            conversation.after_step(move |conversation| {
+                if conversation.fits_from(aim.row) {
+                    conversation.go_to_end();
+                } else if tries > 1 && !conversation.is_at_top(aim.top) {
+                    // The window has another size now, but the list keeps the row where it was.
+                    conversation.jump(aim, tries - 1);
+                } else {
                     conversation.stop_jump();
                     conversation.scrolled();
                 }
@@ -298,21 +331,36 @@ impl Conversation {
         });
     }
 
-    /// Until the jump ends, a movement of the list does not come from the user.
-    fn start_jump(&self) -> u32 {
-        self.stop_jump();
-        self.is_jumping.set(true);
-        self.jump.get()
+    /// Continues a jump after the next layout, unless another one replaced it or the chat is hidden.
+    fn after_step(self: &Rc<Self>, run: impl FnOnce(&Rc<Self>) + 'static) {
+        let number = self.jump.get();
+        let weak = Rc::downgrade(self);
+        after_layout(&self.messages.view, move || {
+            let current = weak.upgrade().filter(|this| this.jump.get() == number);
+            if let Some(conversation) = current.filter(|this| this.messages.view.is_mapped()) {
+                run(&conversation);
+            }
+        });
+    }
+
+    /// Whether a row is still visible when the list is at its end.
+    fn fits_from(&self, row: usize) -> bool {
+        self.messages.top_of(row, &self.scroll).is_some_and(|top| top >= self.to_end())
+    }
+
+    fn is_at_top(&self, row: usize) -> bool {
+        self.messages.top_of(row, &self.scroll).is_some_and(|top| top.abs() <= NEAR)
     }
 
     fn stop_jump(&self) {
         self.jump.set(self.jump.get().wrapping_add(1));
-        self.is_jumping.set(false);
+        self.aim.set(None);
         self.scroll.set_opacity(1.0);
     }
 
     fn scrolled(self: &Rc<Self>) {
-        if self.is_jumping.get() {
+        // Until a jump ends, a movement of the list does not come from the user.
+        if self.aim.get().is_some() {
             return;
         }
         self.follows.set(self.to_end() <= NEAR);
@@ -328,8 +376,8 @@ impl Conversation {
         after_layout(&self.messages.view, move || {
             if let Some(conversation) = weak.upgrade() {
                 conversation.is_reporting.set(false);
-                // The user sees nothing during a jump, and its end reports again.
-                if !conversation.is_jumping.get() {
+                // The user sees nothing in a hidden chat and during a jump. Both report again at their end.
+                if conversation.messages.view.is_mapped() && conversation.aim.get().is_none() {
                     (conversation.moved)();
                 }
             }
@@ -340,6 +388,7 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::time::{Duration, Instant};
 
     use halfop_link::{Delivery, Kind, Line};
 
@@ -353,23 +402,33 @@ mod tests {
         conversation: Rc<Conversation>,
         layout: Layout,
         items: Vec<Item>,
+        /// How often the conversation reported other visible messages.
+        reports: Rc<Cell<u32>>,
+    }
+
+    impl Drop for Talk {
+        fn drop(&mut self) {
+            self.window.destroy();
+        }
     }
 
     impl Talk {
         fn new(count: usize) -> Self {
             screen::start();
             let layout = Layout::default();
+            let reports = Rc::new(Cell::new(0));
+            let counted = Rc::clone(&reports);
             let handlers = Handlers {
                 open_people: Box::new(|_| ()),
                 send: Box::new(|| ()),
                 settle: Box::new(|_, _| ()),
                 stop: Box::new(|| ()),
-                moved: Box::new(|| ()),
+                moved: Box::new(move || counted.set(counted.get() + 1)),
             };
             let conversation = Conversation::new(&layout, handlers);
             let window = gtk::Window::builder().child(&conversation.column).build();
-            let mut talk = Self { window, conversation, layout, items: Vec::new() };
-            talk.resize(700, 500);
+            let mut talk = Self { window, conversation, layout, items: Vec::new(), reports };
+            talk.window.set_default_size(700, 500);
             talk.window.present();
             for _ in 0..count {
                 talk.add("ben", "text");
@@ -379,13 +438,22 @@ mod tests {
             talk
         }
 
-        fn resize(&self, width: i32, height: i32) {
-            self.window.set_default_size(width, height);
+        /// The display decides when the window gets its new size.
+        fn wait_for_width(&self, width: i32) {
+            let end = Instant::now() + Duration::from_secs(30);
+            while self.window.width() != width {
+                assert!(Instant::now() < end, "the window stays {} wide", self.window.width());
+                frames(&self.window, 1);
+            }
         }
 
         fn rows(&self) -> Vec<Row> {
+            self.rows_since(None)
+        }
+
+        fn rows_since(&self, seen: Option<i64>) -> Vec<Row> {
             let clock = Clock { zone: glib::TimeZone::utc(), has_24_hours: true };
-            rows(&self.items, None, &HashSet::new(), &clock)
+            rows(&self.items, seen, &HashSet::new(), &clock)
         }
 
         fn add(&mut self, nick: &str, text: &str) {
@@ -462,7 +530,6 @@ mod tests {
             talk.say("ben", "after a lost connection");
             frames(&talk.window, 2);
             talk.assert_end(2, "many rows at once");
-            talk.window.destroy();
         }
     }
 
@@ -477,13 +544,11 @@ mod tests {
             [(700, 300, false), (400, 300, true), (900, 600, false), (900, 500, false)]
         {
             talk.layout.set_narrow(is_narrow);
-            talk.resize(width, height);
-            // The display needs a moment for the new size.
-            frames(&talk.window, 5);
-            assert_eq!(talk.window.width(), width);
-            talk.assert_end(2, &format!("{width} × {height}"));
+            talk.window.set_default_size(width, height);
+            talk.assert_end(3, "while the size changes");
+            talk.wait_for_width(width);
+            talk.assert_end(3, &format!("{width} × {height}"));
         }
-        talk.window.destroy();
     }
 
     #[gtk::test]
@@ -507,6 +572,71 @@ mod tests {
         talk.assert_end(1, "the End key");
         talk.say("ben", "text");
         talk.assert_end(2, "after the way back");
-        talk.window.destroy();
+    }
+
+    /// A new window can get its size while the chat opens, and a narrow one shows the chat only after a click.
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_chat_opens_at_the_first_new_message_while_the_window_changes() {
+        // In the narrow window, everything after line 11 fits, and what comes after line 5 does not.
+        for (seen, fits) in [(5, false), (11, true)] {
+            // After how many frames the window becomes narrow, and after how many more the rows do.
+            for (wait, delay) in (0..5).flat_map(|wait| (0..2).map(move |delay| (wait, delay))) {
+                for hides in [false, true] {
+                    let mut talk = Talk::new(0);
+                    talk.window.set_default_size(1000, 680);
+                    talk.wait_for_width(1000);
+                    for index in 0..16 {
+                        let text = if index % 3 == 0 { LONG } else { "text" };
+                        talk.add(["ben", "carl"][index % 2], text);
+                    }
+                    let rows = talk.rows_since(Some(seen));
+                    let mark = rows.iter().position(|row| *row == Row::Unread).unwrap();
+                    talk.conversation.open(&rows);
+                    frames(&talk.window, wait);
+                    talk.window.set_default_size(360, 680);
+                    talk.conversation.column.set_visible(!hides);
+                    frames(&talk.window, delay);
+                    talk.layout.set_narrow(true);
+                    talk.conversation.column.set_visible(true);
+                    talk.wait_for_width(360);
+                    frames(&talk.window, 16);
+                    let talk = &talk.conversation;
+                    let is_at_end = talk.to_end() < 1.0;
+                    let place = format!(
+                        "seen {seen}, narrow after {wait} and {delay} frames, hidden: {hides}: {} pixels are below",
+                        talk.to_end()
+                    );
+                    assert!(is_at_end || (!fits && talk.is_at_top(mark - 1)), "{place}");
+                    assert!(talk.aim.get().is_none() && talk.follows() == is_at_end, "{place}");
+                }
+            }
+        }
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_hidden_chat_opens_and_counts_as_read_once_it_is_visible() {
+        let mut talk = Talk::new(0);
+        let page = gtk::Stack::new();
+        talk.window.set_child(gtk::Widget::NONE);
+        page.add_named(&gtk::Label::new(Some("The list of chats")), Some("list"));
+        page.add_named(&talk.conversation.column, Some("chat"));
+        talk.window.set_child(Some(&page));
+        frames(&talk.window, 3);
+        talk.reports.set(0);
+        for _ in 0..100 {
+            talk.add("ben", "text");
+        }
+        let rows = talk.rows_since(Some(40));
+        talk.conversation.open(&rows);
+        talk.conversation.report();
+        frames(&talk.window, 10);
+        assert_eq!(talk.reports.get(), 0, "nobody sees the chat");
+        page.set_visible_child_name("chat");
+        frames(&talk.window, 10);
+        assert!(talk.reports.get() > 0);
+        let mark = rows.iter().position(|row| *row == Row::Unread).unwrap();
+        assert!(talk.conversation.is_at_top(mark - 1) && !talk.conversation.follows());
     }
 }

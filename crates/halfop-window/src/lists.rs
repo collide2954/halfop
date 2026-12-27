@@ -61,6 +61,15 @@ impl List {
         self.items.borrow().iter().filter_map(glib::WeakRef::upgrade).filter_map(visible).max()
     }
 
+    /// The distance from the top of an area around the list to a row, while GTK has made the row.
+    pub fn top_of(&self, row: usize, area: &impl IsA<gtk::Widget>) -> Option<f64> {
+        let items = self.items.borrow();
+        let mut items = items.iter().filter_map(glib::WeakRef::upgrade);
+        let item = items.find(|item| usize::try_from(item.position()) == Ok(row))?;
+        let row = item.child().filter(WidgetExt::is_mapped)?;
+        Some(f64::from(row.compute_bounds(area)?.y()))
+    }
+
     /// Shows the new values, and leaves the rows alone that stay the same.
     pub fn show<T: Clone + PartialEq + 'static>(&self, new: &[T]) {
         let old: Vec<T> = self
