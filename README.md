@@ -37,6 +37,14 @@ sudo dnf install ./packages/halfop-2*.x86_64.rpm
 rpm-ostree install ./packages/halfop-2*.x86_64.rpm
 ```
 
+### Without a package
+
+The window starts the other program from its own folder, so build both before you run it:
+
+```sh
+cargo build && cargo run --bin halfop
+```
+
 ## Tests
 
 Each push builds the package, installs it in a container of both systems, and uses it there with a real IRC server. The
