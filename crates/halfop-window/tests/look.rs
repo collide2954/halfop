@@ -327,6 +327,8 @@ struct Scene {
     problem: Option<&'static str>,
     /// What each search finds.
     hits: Vec<Hit>,
+    /// The window changes by itself for so long after the last step.
+    rest: Duration,
 }
 
 /// The form suggests the name of the user, which is different on each computer. The keys go from the network to the
@@ -397,6 +399,9 @@ const REPORT: (&str, &str) = (
 
 const OPEN_SEARCH: &[&str] = &["key", "ctrl+f"];
 
+/// The time until a message that the user wanted to see looks like the others again.
+const ATTENTION: Duration = Duration::from_secs(3);
+
 /// The mouse pointer far away from everything that it could change.
 const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
 const NARROW: &[Look] = &[PHONE];
@@ -423,6 +428,7 @@ fn scenes() -> Vec<Scene> {
         asks: Vec::new(),
         problem: None,
         hits: Vec::new(),
+        rest: Duration::from_millis(500),
     };
     let mut scenes = chat_scenes(&full);
     scenes.extend(search_scenes(&full));
@@ -519,6 +525,9 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
 /// The search in one chat and in all chats.
 fn search_scenes(full: &Scene) -> Vec<Scene> {
     let found = Scene { hits: hits(), ..full.clone() };
+    let talk = long_talk(700, None);
+    let hit =
+        Hit { network: "Libera.Chat".to_owned(), chat: "#gtk".to_owned(), line: talk[300].clone() };
     vec![
         Scene { name: "search", looks: &LOOKS, steps: &[OPEN_SEARCH], ..full.clone() },
         Scene {
@@ -554,6 +563,16 @@ fn search_scenes(full: &Scene) -> Vec<Scene> {
             name: "search-date",
             looks: ONE,
             steps: &[OPEN_SEARCH, &["type", "before:24.12.2026 mesa"]],
+            ..full.clone()
+        },
+        // A hit opens its chat at this message, and the button leads back to the newest ones.
+        Scene {
+            name: "search-opened",
+            looks: BOTH,
+            lines: talk,
+            hits: vec![hit],
+            steps: &[OPEN_SEARCH, &["type", "kernel"], &["key", "Down"], &["key", "Return"]],
+            rest: ATTENTION,
             ..full.clone()
         },
         // Escape leaves the search, and the text of the message is still there.
@@ -892,12 +911,13 @@ fn open_scenes(full: &Scene) -> Vec<Scene> {
         lines: long_talk(60, None),
         arguments: &["--open", "Libera.Chat", "#gtk", "25"],
         looks: ONE,
+        rest: ATTENTION,
         ..full.clone()
     };
     vec![
         // The narrow window shows the chat, and not the list.
         Scene { name: "open-narrow", looks: NARROW, ..open.clone() },
-        // The window loads older lines until the message is there.
+        // The window loads only the part of the chat with the message.
         Scene {
             name: "open-old",
             lines: long_talk(700, None),
@@ -977,6 +997,8 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 | Request::Members { .. }
                 | Request::Seen { .. }
                 | Request::Search { .. }
+                | Request::Around { .. }
+                | Request::Newer { .. }
         );
         if !is_usual {
             talk.asks.lock().unwrap().push(request.clone());
@@ -989,6 +1011,22 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 let start = lines.len().saturating_sub(usize::try_from(limit).unwrap());
                 let lines = lines.split_off(start);
                 vec![Notice::History { network, chat, lines, has_more: start > 0 }]
+            }
+            Request::Around { network, chat, line, limit } => {
+                let place = scene.lines.iter().position(|other| other.id == line).unwrap();
+                let half = usize::try_from(limit / 2).unwrap();
+                let (start, end) = (place.saturating_sub(half), place + half + 1);
+                let has_newer = end < scene.lines.len();
+                let lines = scene.lines[start..end.min(scene.lines.len())].to_vec();
+                let has_older = start > 0;
+                vec![Notice::Around { network, chat, line, lines, has_older, has_newer }]
+            }
+            Request::Newer { network, chat, after, limit } => {
+                let newer = scene.lines.iter().filter(|line| line.position() > after);
+                let lines: Vec<_> = newer.take(usize::try_from(limit).unwrap()).cloned().collect();
+                let has_newer =
+                    lines.last().map(|line| line.id) != scene.lines.last().map(|line| line.id);
+                vec![Notice::Newer { network, chat, lines, has_newer }]
             }
             Request::Members { network, chat } => {
                 vec![Notice::Members { network, chat, members: scene.members.clone() }]
@@ -1191,7 +1229,7 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
         }
     }
     // The window can still grow until here.
-    wait_until_still(shown, picture, Duration::from_millis(500));
+    wait_until_still(shown, picture, scene.rest);
     if scene.has_own_size {
         // Without a compositor, a frame of 5 pixels takes a part of the size that the window has chosen.
         let [width, height, ..] = area(display, &window);
