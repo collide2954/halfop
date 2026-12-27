@@ -57,6 +57,8 @@ pub struct OpenChat {
     new: Option<i64>,
     /// The last line that was visible since then.
     reached: i64,
+    /// The user made the lines from this one on new again. Until they move in the chat, nothing here counts as read.
+    unseen: Option<i64>,
     /// The rows of people whose names are visible.
     opened: HashSet<i64>,
     pub members: Vec<Member>,
@@ -274,8 +276,25 @@ impl Model {
 
     /// Reports the visible lines of the open chat as read. Those in the card stay unread.
     pub fn see(&mut self) -> Option<Request> {
-        let open = self.open.as_ref()?;
+        let open = self.open.as_ref().filter(|open| open.unseen.is_none())?;
         self.see_up_to(&open.place.clone(), open.reached)
+    }
+
+    /// Makes a line of a chat and those after it new again.
+    pub fn unsee(&mut self, place: &Place, line: i64) -> Request {
+        for pane in Pane::ALL {
+            if let Some(open) = self.pane_mut(pane).filter(|open| open.place == *place) {
+                open.unsee(line);
+            }
+        }
+        let networks = self.networks.iter_mut().filter(|network| network.name == place.network);
+        let mut chats = networks.flat_map(|network| &mut network.chats);
+        if let Some(chat) = chats.find(|chat| chat.name == place.chat) {
+            // The answer confirms it, with the number of unread messages.
+            chat.seen = chat.seen.min(line - 1);
+        }
+        let Place { network, chat } = place.clone();
+        Request::Unsee { network, chat, line }
     }
 
     /// Reports the lines of a chat as read up to this one.
@@ -432,6 +451,7 @@ impl Model {
                 open.change(open.items.len());
             } else {
                 open.mark([line], is_read && pane == Pane::Chat);
+                open.unseen.take_if(|_| line.is_own);
                 open.add(line.clone());
             }
             change = Some(Change::Lines);
@@ -573,6 +593,7 @@ impl OpenChat {
             seen: chat.seen,
             new: None,
             reached: chat.seen,
+            unseen: None,
             place,
             items: Vec::new(),
             changed: None,
@@ -610,10 +631,24 @@ impl OpenChat {
 
     /// Takes note of the last line that counts as read. A chat without the word "New" gets it only below this line.
     fn read(&mut self, line: i64) {
+        self.unseen = None;
         self.reached = self.reached.max(line);
         if self.new.is_none() {
             self.seen = self.seen.max(line);
         }
+    }
+
+    /// Puts the word "New" above a line, and waits until the user reads on.
+    fn unsee(&mut self, line: i64) {
+        self.seen = line - 1;
+        self.reached = self.seen;
+        (self.new, self.unseen) = (Some(line), Some(line));
+        self.change(0);
+    }
+
+    /// The user moves in the chat, so the visible lines count as read again.
+    pub const fn go_on(&mut self) {
+        self.unseen = None;
     }
 
     /// The number of messages that the server does not have yet.
@@ -1135,6 +1170,40 @@ mod tests {
         model.is_read = true;
         new_line(&mut model, line(11, 11));
         assert_eq!(model.peek.as_ref().unwrap().new, Some(11), "it stays unread too");
+    }
+
+    #[test]
+    fn a_line_that_is_new_again_waits_for_the_user() {
+        let mut model = model();
+        model.open(rust(), None);
+        answer(&mut model, (8..=12).map(|id| line(id, id)).collect(), false);
+        model.is_read = true;
+        let reach = |model: &mut Model| {
+            model.open.as_mut().unwrap().reach(None);
+            model.see()
+        };
+        assert_eq!(reach(&mut model), Some(seen(12)));
+        let Place { network, chat } = rust();
+        assert_eq!(model.unsee(&rust(), 9), Request::Unsee { network, chat, line: 9 });
+        let open = model.open.as_ref().unwrap();
+        assert_eq!((open.seen, open.new), (8, Some(9)));
+        assert_eq!(model.chat(&rust()).unwrap().seen, 8);
+        // The user still looks at these lines, and more come.
+        assert_eq!(reach(&mut model), None);
+        new_line(&mut model, line(13, 13));
+        assert_eq!(reach(&mut model), None);
+        model.open.as_mut().unwrap().go_on();
+        assert_eq!(reach(&mut model), Some(seen(13)));
+        assert_eq!(model.open.as_ref().unwrap().new, Some(9), "the word stays at its place");
+        // An answer of the user says that they read the rest.
+        model.unsee(&rust(), 12);
+        new_line(&mut model, Line { is_own: true, ..line(14, 14) });
+        assert_eq!(reach(&mut model), Some(seen(14)));
+        // "Mark as Read" counts too.
+        model.unsee(&rust(), 12);
+        model.networks[0].chats.iter_mut().for_each(|chat| chat.unread = 2);
+        assert_eq!(model.mark_as_read(&rust()), Some(seen(14)));
+        assert_eq!(reach(&mut model), None);
     }
 
     #[test]

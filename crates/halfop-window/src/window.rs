@@ -382,6 +382,8 @@ impl Window {
                     window.act(pane, deed, &lines);
                 }
             }),
+            // The card of a person comes next.
+            person: Box::new(|_| ()),
         };
         Conversation::new(layout, handlers)
     }
@@ -1343,6 +1345,9 @@ impl Window {
         let is_seen = pane == Pane::Chat && self.can_read_chat();
         let mut model = self.model.borrow_mut();
         let Some(open) = model.pane_mut(pane) else { return };
+        if conversation.take_scroll() {
+            open.go_on();
+        }
         if conversation.follows() || last.is_some() {
             open.reach(last);
         }

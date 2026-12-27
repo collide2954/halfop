@@ -7,6 +7,7 @@ long press on a touchscreen.
 |:--|:--|
 | Copy | Copies the text of the message, or the part of it that you selected |
 | Copy Link | Copies the address of the link |
+| Mark as Unread from Here | Makes this message and those after it new again. The open chat stays unread until you scroll, write or leave it. |
 | Delete… | Removes the message from your history, after a question. All others keep theirs. |
 | Private Chat | Opens a chat with the person who wrote the message |
 

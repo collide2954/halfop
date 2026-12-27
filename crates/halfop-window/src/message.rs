@@ -13,6 +13,8 @@ use crate::text;
 pub enum Deed {
     Copy,
     CopyLink,
+    /// Makes the message and those after it new again.
+    Unsee,
     /// Removes the message from the own history.
     Delete,
     /// Opens the private chat with the person.
@@ -20,13 +22,14 @@ pub enum Deed {
 }
 
 impl Deed {
-    pub const ALL: [Self; 4] = [Self::Copy, Self::CopyLink, Self::Delete, Self::Talk];
+    pub const ALL: [Self; 5] = [Self::Copy, Self::CopyLink, Self::Unsee, Self::Delete, Self::Talk];
 
     /// The name of its action.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Copy => "copy",
             Self::CopyLink => "copy-link",
+            Self::Unsee => "unsee",
             Self::Delete => "delete",
             Self::Talk => "talk",
         }
@@ -36,6 +39,7 @@ impl Deed {
         match self {
             Self::Copy => gettext("_Copy"),
             Self::CopyLink => gettext("Copy _Link"),
+            Self::Unsee => gettext("Mark as _Unread from Here"),
             Self::Delete => gettext("_Delete…"),
             Self::Talk => gettext("_Private Chat"),
         }
@@ -53,10 +57,15 @@ impl Deed {
     const fn part(self) -> usize {
         match self {
             Self::Copy | Self::CopyLink => 0,
-            Self::Delete => 1,
+            Self::Unsee | Self::Delete => 1,
             Self::Talk => 2,
         }
     }
+}
+
+/// Whether a person sent the message. Only the name of a server has a dot.
+pub fn is_from_person(line: &Line) -> bool {
+    line.kind != Kind::Service && !line.nick.contains('.')
 }
 
 /// What is possible with these messages of a chat.
@@ -66,13 +75,15 @@ pub fn deeds(lines: &[Line], chat: &Chat, has_link: bool) -> Vec<Deed> {
     if has_link {
         deeds.push(Deed::CopyLink);
     }
+    // Notices of services and own messages never count as unread.
+    if line.id <= chat.seen && line.kind.is_text() && !line.is_own {
+        deeds.push(Deed::Unsee);
+    }
     // A message without the confirmation of the server has buttons of its own.
     if line.delivery == Delivery::Sent {
         deeds.push(Deed::Delete);
     }
-    // Only the name of a server has a dot.
-    let is_person = line.kind != Kind::Service && !line.is_own && !line.nick.contains('.');
-    if chat.is_channel && is_person {
+    if chat.is_channel && is_from_person(line) && !line.is_own {
         deeds.push(Deed::Talk);
     }
     deeds
@@ -177,11 +188,17 @@ mod tests {
         assert_eq!(of(ben.clone(), "ben"), [Deed::Copy, Deed::Delete], "the chat is private");
         let link = deeds(std::slice::from_ref(&ben), &chat("ben"), true);
         assert_eq!(link, [Deed::Copy, Deed::CopyLink, Deed::Delete]);
+        let of_ben = ben.clone();
         assert_eq!(deeds(&[ben.clone(), ben], &chat("#rust"), false), [Deed::Copy]);
         let own = line("ada", Kind::Message, "hello");
         assert_eq!(of(own.clone(), "#rust"), [Deed::Copy, Deed::Delete]);
         for delivery in [Delivery::Waiting, Delivery::Failed { reason: "Muted".to_owned() }] {
             assert_eq!(of(Line { delivery, ..own.clone() }, "#rust"), [Deed::Copy]);
+        }
+        let read = Chat { seen: 1, ..chat("ben") };
+        assert_eq!(deeds(&[of_ben], &read, false), [Deed::Copy, Deed::Unsee, Deed::Delete]);
+        for never_new in [own, line("ChanServ", Kind::Service, "Welcome")] {
+            assert_eq!(deeds(&[never_new], &read, false), [Deed::Copy, Deed::Delete]);
         }
         let service = line("ChanServ", Kind::Service, "Welcome");
         assert_eq!(of(service, "#rust"), [Deed::Copy, Deed::Delete]);

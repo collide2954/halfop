@@ -13,7 +13,7 @@ use halfop_link::{Delivery, Kind, Line, Member, Position};
 use crate::color::{self, Theme};
 use crate::rows::{self, Row};
 use crate::selection::Selection;
-use crate::{address, person, text};
+use crate::{address, message, person, text};
 
 /// A list whose rows are values. Only the changed rows are drawn again.
 #[derive(Clone)]
@@ -111,6 +111,14 @@ impl List {
     /// The row of a message, while GTK has made it.
     pub fn row_of(&self, id: i64) -> Option<gtk::Widget> {
         self.visible_messages().into_iter().find(|(_, line)| line.id == id).map(|(row, _)| row)
+    }
+
+    /// The person whose nick is at a point of the view.
+    pub fn person_at(&self, x: f64, y: f64) -> Option<String> {
+        let label = self.view.pick(x, y, gtk::PickFlags::DEFAULT).and_downcast::<gtk::Label>()?;
+        let is_nick = label.has_css_class("nick") && !label.text().is_empty();
+        let (line, is_there) = self.message_at(y)?;
+        (is_nick && is_there && message::is_from_person(&line)).then_some(line.nick)
     }
 
     /// The addresses at a point of the view. Outside of all texts, there are none.

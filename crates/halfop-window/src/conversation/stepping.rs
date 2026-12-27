@@ -11,7 +11,7 @@ use halfop_link::Line;
 use super::Conversation;
 use crate::announce::announce;
 use crate::lists::Way;
-use crate::message::Deed;
+use crate::message::{self, Deed};
 use crate::selection::Selection;
 use crate::{text, typing};
 
@@ -56,7 +56,15 @@ impl Conversation {
             Key::Up | Key::KP_Up if is_arrow => self.step(Way::Back, extends),
             Key::Down | Key::KP_Down if is_arrow => self.step(Way::On, extends),
             // The user cannot mean the text in the field, which would go to everyone.
-            Key::Return | Key::KP_Enter => self.unselect(),
+            Key::Return | Key::KP_Enter => {
+                let selected = self.messages.selected();
+                self.unselect();
+                if let [line] = &selected[..]
+                    && message::is_from_person(line)
+                {
+                    (self.person)(line.nick.clone());
+                }
+            }
             Key::space | Key::BackSpace | Key::Tab => {
                 self.unselect();
                 return false;
@@ -225,6 +233,7 @@ mod tests {
             assert_eq!(talk.marked(), [0; 0], "{key:?}");
             assert!(!talk.press_key(Key::Up, NONE), "{key:?} ends the way through the messages");
         }
+        assert_eq!(talk.people.take(), ["ben"], "Enter is about the person");
     }
 
     #[gtk::test]

@@ -55,6 +55,8 @@ pub struct Handlers {
     pub deeds: Deeds,
     /// The user wants to do this with messages.
     pub act: Box<dyn Fn(Deed, Vec<Line>)>,
+    /// The user wants to know more about the person with this nick.
+    pub person: Box<dyn Fn(String)>,
 }
 
 /// The new messages below the visible ones.
@@ -92,17 +94,21 @@ pub struct Conversation {
     target: Cell<Option<i64>>,
     /// The number of the current jump, because another one can replace it.
     jump: Cell<u32>,
+    /// The user moved the messages after [`Conversation::wait_for_scroll`].
+    is_scrolled: Cell<bool>,
     /// A report about other visible messages waits for the next frame.
     is_reporting: Cell<bool>,
     moved: Box<dyn Fn()>,
     go_on: Box<dyn Fn()>,
     deeds: Deeds,
     act: Box<dyn Fn(Deed, Vec<Line>)>,
+    person: Box<dyn Fn(String)>,
 }
 
 impl Conversation {
     pub fn new(layout: &Layout, handlers: Handlers) -> Rc<Self> {
-        let Handlers { open_people, send, settle, stop, moved, go_on, deeds, act } = handlers;
+        let Handlers { open_people, send, settle, stop, moved, go_on, deeds, act, person } =
+            handlers;
         let conversation = Rc::new_cyclic(|weak: &Weak<Self>| {
             let messages = lists::messages(layout, open_people, settle);
             // A short conversation stands directly above the field, as a long one does.
@@ -163,11 +169,13 @@ impl Conversation {
                 aim: Cell::default(),
                 target: Cell::default(),
                 jump: Cell::default(),
+                is_scrolled: Cell::default(),
                 is_reporting: Cell::default(),
                 moved,
                 go_on,
                 deeds,
                 act,
+                person,
             }
         });
         conversation.connect();
@@ -474,8 +482,25 @@ impl Conversation {
         if self.aim.get().is_some() {
             return;
         }
-        self.follows.set(self.has_end.get() && self.to_end() <= NEAR);
+        let follows = self.has_end.get() && self.to_end() <= NEAR;
+        // A list that follows the newest message moves without the user.
+        if !(self.follows.replace(follows) && follows) {
+            self.is_scrolled.set(true);
+        }
         self.report();
+    }
+
+    /// Forgets how the user moved the messages until now. The rows can still move because of their new heights.
+    pub fn wait_for_scroll(self: &Rc<Self>) {
+        self.after_step(|conversation| {
+            conversation.is_scrolled.set(false);
+            conversation.report();
+        });
+    }
+
+    /// Whether the user moved the messages since the last question.
+    pub fn take_scroll(&self) -> bool {
+        self.is_scrolled.take()
     }
 
     /// Says which messages are visible. The rows have their places only after the next layout.
@@ -523,6 +548,8 @@ mod tests {
         wishes: Rc<Cell<u32>>,
         /// What the user wanted to do with which messages.
         pub(super) acts: Rc<RefCell<Acts>>,
+        /// About whom the user wanted to know more.
+        pub(super) people: Rc<RefCell<Vec<String>>>,
     }
 
     impl Drop for Talk {
@@ -541,6 +568,8 @@ mod tests {
             let asked = Rc::clone(&wishes);
             let acts = Rc::new(RefCell::new(Vec::new()));
             let known = Rc::clone(&acts);
+            let people = Rc::new(RefCell::new(Vec::new()));
+            let met = Rc::clone(&people);
             let handlers = Handlers {
                 open_people: Box::new(|_| ()),
                 send: Box::new(|| ()),
@@ -553,11 +582,20 @@ mod tests {
                     let ids = lines.iter().map(|line| line.id).collect();
                     known.borrow_mut().push((deed, ids));
                 }),
+                person: Box::new(move |nick| met.borrow_mut().push(nick)),
             };
             let conversation = Conversation::new(&layout, handlers);
             let window = gtk::Window::builder().child(&conversation.column).build();
-            let mut talk =
-                Self { window, conversation, layout, items: Vec::new(), reports, wishes, acts };
+            let mut talk = Self {
+                window,
+                conversation,
+                layout,
+                items: Vec::new(),
+                reports,
+                wishes,
+                acts,
+                people,
+            };
             talk.window.set_default_size(700, 500);
             talk.window.present();
             for _ in 0..count {
@@ -600,7 +638,7 @@ mod tests {
             }));
         }
 
-        fn say(&mut self, nick: &str, text: &str) {
+        pub(super) fn say(&mut self, nick: &str, text: &str) {
             self.add(nick, text);
             self.conversation.show(0, &self.rows(), true);
         }

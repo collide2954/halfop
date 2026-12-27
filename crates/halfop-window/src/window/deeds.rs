@@ -27,9 +27,19 @@ impl Window {
             }
             // The conversation knows which link it is.
             Deed::CopyLink => {}
+            Deed::Unsee => self.unsee(pane, &place, line.id),
             Deed::Delete => self.delete(pane, place, line),
             Deed::Talk => self.talk_to(place.network, &line.nick),
         }
+    }
+
+    fn unsee(&self, pane: Pane, place: &Place, line: i64) {
+        let request = self.model.borrow_mut().unsee(place, line);
+        self.link.send(request);
+        self.fill_rows(pane);
+        let (conversation, rows) = self.talk(pane);
+        conversation.show_in_place(rows.borrow().list());
+        conversation.wait_for_scroll();
     }
 
     fn delete(self: &Rc<Self>, pane: Pane, place: Place, line: &Line) {

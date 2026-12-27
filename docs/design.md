@@ -134,6 +134,7 @@ says that, and the user selects a chat. The search and the message field are not
 - A message is gray while its menu or a question about it is open, so it is clear which one it is.
 - A pointer that goes from one message to another one selects both, with all between them. Inside one message it selects
   letters.
+- "Mark as Unread from Here" moves the word "New". The open chat counts as read again only after the user has moved in it.
 - Rows about people who came and left are not part of a selection.
 - The keyboard goes through the messages while the focus stays in the field, so the next letter is part of a new message.
   The line above the field has the keys.

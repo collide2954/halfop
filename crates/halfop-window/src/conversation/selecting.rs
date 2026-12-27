@@ -33,6 +33,8 @@ pub struct Selecting {
     target: RefCell<Target>,
     /// The message at which the pointer went down.
     start: Cell<Option<Position>>,
+    /// The person on whose nick it went down.
+    person: RefCell<Option<String>>,
     /// The height of the pointer in the view. The list moves while it is outside.
     pointer: Cell<f64>,
     pull: RefCell<Option<gtk::TickCallbackId>>,
@@ -48,6 +50,7 @@ impl Selecting {
             popup: Popup::new(parent),
             target: RefCell::default(),
             start: Cell::default(),
+            person: RefCell::default(),
             pointer: Cell::default(),
             pull: RefCell::default(),
             is_for_menu: Cell::default(),
@@ -84,27 +87,49 @@ impl Conversation {
         let is_first = button.is_some_and(|button| button.button() == gdk::BUTTON_PRIMARY);
         match event.event_type() {
             gdk::EventType::ButtonPress if is_first => {
-                self.unselect();
-                let line = self.height_of(event).and_then(|y| self.messages.message_at(y));
-                self.selecting.start.set(line.map(|(line, _)| line.position()));
+                self.start_at(self.point_of(event));
                 false
             }
-            gdk::EventType::MotionNotify => self.height_of(event).is_some_and(|y| self.drag_to(y)),
+            gdk::EventType::MotionNotify => {
+                self.point_of(event).is_some_and(|(_, y)| self.drag_to(y))
+            }
             gdk::EventType::ButtonRelease if is_first => {
-                self.end_drag();
+                self.end_at(self.point_of(event));
                 false
             }
             _ => false,
         }
     }
 
-    /// The height of an event in the list, whose events come with their place in the window.
-    fn height_of(&self, event: &gdk::Event) -> Option<f64> {
+    fn start_at(&self, point: Option<(f64, f64)>) {
+        self.unselect();
+        let line = point.and_then(|(_, y)| self.messages.message_at(y));
+        self.selecting.start.set(line.map(|(line, _)| line.position()));
+        self.selecting.person.replace(self.person_at(point));
+    }
+
+    /// Ends the way of the pointer. Without one, it was a click, which can be on a nick.
+    fn end_at(&self, point: Option<(f64, f64)>) {
+        self.end_drag();
+        let person = self.selecting.person.take();
+        let there = self.person_at(point).filter(|_| self.messages.selection().is_none());
+        if let Some(person) = there.filter(|there| Some(there) == person.as_ref()) {
+            (self.person)(person);
+        }
+    }
+
+    fn person_at(&self, point: Option<(f64, f64)>) -> Option<String> {
+        point.and_then(|(x, y)| self.messages.person_at(x, y))
+    }
+
+    /// The point of an event in the list, whose events come with their place in the window.
+    fn point_of(&self, event: &gdk::Event) -> Option<(f64, f64)> {
         let (native, (x, y)) = (self.messages.view.native()?, event.position()?);
         let (left, top) = native.surface_transform();
         #[expect(clippy::cast_possible_truncation, reason = "no screen is that large")]
         let place = gtk::graphene::Point::new((x - left) as f32, (y - top) as f32);
-        Some(native.compute_point(&self.messages.view, &place)?.y().into())
+        let point = native.compute_point(&self.messages.view, &place)?;
+        Some((point.x().into(), point.y().into()))
     }
 
     /// Follows the pointer to a height in the view, and says whether whole messages are selected now.
@@ -262,7 +287,7 @@ impl Conversation {
         let text = match deed {
             Deed::Copy => target.text,
             Deed::CopyLink => target.link,
-            Deed::Delete | Deed::Talk => None,
+            Deed::Unsee | Deed::Delete | Deed::Talk => None,
         };
         match text {
             Some(text) => self.column.clipboard().set_text(&text),
@@ -361,6 +386,37 @@ mod tests {
         assert_eq!((talk.selected(), talk.marked()), (Vec::new(), Vec::new()));
         assert!(!conversation.take_key(gdk::Key::Escape, NONE), "the key has other uses");
         assert!(!conversation.take_key(gdk::Key::c, CONTROL));
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_click_on_a_nick_is_about_its_person() {
+        let mut talk = Talk::new(6);
+        talk.say("irc.example.net", "a message of the server");
+        frames(&talk.window, 5);
+        let conversation = &talk.conversation;
+        // Only the first message of a person has the nick beside it.
+        let nick = |id: i64| {
+            let list = &conversation.messages;
+            let line = list.row_of(id).and_then(|row| row.first_child()).unwrap();
+            let nick = line.last_child().and_then(|body| body.first_child()).unwrap();
+            let bounds = nick.compute_bounds(&list.view).unwrap();
+            Some((f64::from(bounds.x()) + 5.0, f64::from(bounds.y() + bounds.height() / 2.0)))
+        };
+        let click = |start, end| {
+            conversation.start_at(start);
+            conversation.end_at(end);
+            talk.people.take()
+        };
+        assert_eq!(click(nick(1), nick(1)), ["ben"]);
+        assert_eq!(click(nick(2), nick(2)), [""; 0], "no nick is there");
+        assert_eq!(click(nick(1), nick(2)), [""; 0]);
+        assert_eq!(click(nick(7), nick(7)), [""; 0], "a server is not a person");
+        conversation.start_at(nick(1));
+        conversation.drag_to(talk.middle_of(2));
+        conversation.drag_to(talk.middle_of(1));
+        conversation.end_at(nick(1));
+        assert_eq!(talk.people.take(), [""; 0], "the user selected messages");
     }
 
     #[gtk::test]

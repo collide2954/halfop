@@ -65,6 +65,38 @@ fn a_message_is_deleted_only_after_a_question() {
 
 #[gtk::test]
 #[ignore = "needs a display"]
+fn a_message_that_is_new_again_waits_until_the_user_scrolls() {
+    let seen = |stage: &Stage| {
+        let line = |request| match request {
+            Request::Seen { line, .. } => Some(line),
+            _ => None,
+        };
+        stage.requests.try_iter().filter_map(line).last()
+    };
+    let stage = Stage::new();
+    stage.answer((SEEN - 99..=SEEN).map(|id| line(id, Kind::Message)).collect(), false);
+    frames(&stage.window.frame, 20);
+    stage.requests.try_iter().count();
+    for from in [SEEN - 3, SEEN - 60] {
+        stage.act(Deed::Unsee, [from]);
+        let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
+        assert_eq!(stage.sent(), [Request::Unsee { network, chat, line: from }]);
+        assert_eq!(stage.first_new(), Some(from));
+        assert!(stage.window.conversation.shows_end(), "the messages keep their place");
+        frames(&stage.window.frame, 20);
+        assert_eq!(seen(&stage), None);
+    }
+    stage.say(SEEN + 1);
+    frames(&stage.window.frame, 20);
+    assert_eq!(seen(&stage), None, "the list follows the new message, not the user");
+    let list = find::<gtk::ScrolledWindow>(stage.window.conversation.column.upcast_ref()).unwrap();
+    list.vadjustment().set_value(list.vadjustment().value() - 40.0);
+    frames(&stage.window.frame, 20);
+    assert!(seen(&stage).is_some_and(|line| line > SEEN - 9));
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
 fn a_private_chat_opens_from_a_message_also_beside_a_draft() {
     let stage = Stage::with_messages();
     stage.window.conversation.field.set_text("a draft");
