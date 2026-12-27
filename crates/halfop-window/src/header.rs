@@ -1,7 +1,7 @@
 //! The bar above a chat, with its name and its topic.
 
 use adw::prelude::*;
-use gettextrs::gettext;
+use gettextrs::{gettext, ngettext};
 
 use crate::text;
 
@@ -10,6 +10,7 @@ pub struct Header {
     pub bar: adw::HeaderBar,
     /// Shows or hides the members.
     pub people: gtk::ToggleButton,
+    count: adw::ButtonContent,
     name: gtk::Label,
     topic: gtk::MenuButton,
     topic_line: gtk::Label,
@@ -38,20 +39,31 @@ impl Header {
             .tooltip_text(gettext("Show the whole topic"))
             .popover(&gtk::Popover::builder().child(&full_topic).build())
             .build();
+        let count =
+            adw::ButtonContent::builder().icon_name("system-users-symbolic").label("0").build();
         let people = gtk::ToggleButton::builder()
-            .icon_name("system-users-symbolic")
-            .active(true)
+            .child(&count)
+            .css_classes(["flat", "people"])
             .visible(false)
             .tooltip_text(gettext("Members (F9)"))
             .build();
-        people.update_property(&[gtk::accessible::Property::Label(&gettext("Members"))]);
         let bar = adw::HeaderBar::builder().show_title(false).build();
         let content = gtk::Box::builder().spacing(6).margin_start(18).build();
         content.append(&name);
         content.append(&topic);
         bar.pack_start(&content);
         bar.pack_end(&people);
-        Self { bar, people, name, topic, topic_line, full_topic }
+        Self { bar, people, count, name, topic, topic_line, full_topic }
+    }
+
+    /// Shows how many people are there. A place without people has no button for them.
+    pub fn show_people(&self, count: usize) {
+        let text = count.to_string();
+        let number = u32::try_from(count).unwrap_or(u32::MAX);
+        let spoken = ngettext("%d member", "%d members", number).replace("%d", &text);
+        self.people.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+        self.count.set_label(&text);
+        self.people.set_visible(count > 0);
     }
 
     pub fn show(&self, name: &str, topic: &str) {

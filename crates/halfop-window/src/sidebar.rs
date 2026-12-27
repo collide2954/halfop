@@ -98,7 +98,7 @@ impl ChatRow {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         let offline = image("network-offline-symbolic", &gettext("Not connected"));
-        let count = gtk::Label::builder().valign(gtk::Align::Center).build();
+        let count = gtk::Label::builder().valign(gtk::Align::Center).css_classes(["count"]).build();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         content.append(&sign);
         content.append(&person);
@@ -128,11 +128,10 @@ impl ChatRow {
         self.sign.set_text(sign);
         self.name.set_text(if is_network { &network.name } else { name });
         self.offline.set_visible(is_network && !is_online);
-        // A private message is for the user, as a mention is.
-        let needs_user = chat.mentions > 0 || !chat.is_channel;
-        self.count.set_css_classes(if needs_user { &["count", "mention"] } else { &["count"] });
-        self.count.set_visible(is_unread);
-        self.count.set_text(&chat.unread.to_string());
+        // Only a message for the user has a number. Each private message is one, as a mention is.
+        let count = if chat.is_channel { chat.mentions } else { chat.unread };
+        self.count.set_visible(is_unread && count > 0);
+        self.count.set_text(&count.to_string());
         let mut spoken = if is_network { &network.name } else { &chat.name }.clone();
         if is_unread {
             let unread = ngettext("%d new message", "%d new messages", chat.unread);

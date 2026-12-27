@@ -22,8 +22,9 @@ A conversation has one left edge. Nicks, days, the message field and the line fo
 side. The texts of the messages start in a second column, and the times stand at the right. The message field starts with
 the nick of the user, and the text follows directly.
 
-A conversation is at most 900 pixels wide, because longer lines are hard to read. A short one stands at the bottom, directly
-above the message field.
+A conversation has the full width of its area. A short one stands at the bottom, directly above the message field.
+
+A row in the list of chats is 24 pixels high, because a person can have more than 40 channels.
 
 ## Text
 
@@ -40,7 +41,9 @@ above the message field.
 - The window is gray. Color belongs to people, and to the one accent color of the desktop.
 - The accent marks what needs the user, such as a mention, the start of new messages, a link, or the main button of a
   form.
-- A count stands in a pill. The pill is gray, or it has the accent if the messages are for the user.
+- Only messages for the user have a number in the list of chats, in a pill with the accent. Another unread channel has a
+  bold name and no number.
+- The nick of the user has the accent, in the conversation and in the message field.
 - Text has two grays: `--text`, and `--quiet` for times, topics and events. No text is transparent, because its
   contrast would change with its background.
 - Text has a contrast of at least 4.5:1 on its own background, which can be the tint of a mention. With the high
@@ -50,7 +53,7 @@ above the message field.
 ## Areas
 
 - One line of 1 pixel divides two areas. There are no shadows or gradients around content.
-- A gray shape is a place to write, a selected row, a count, or a line that needs the user. Its corners are as round as
+- A gray shape is a place to write, a selected row, or a line that needs the user. Its corners are as round as
   those of a field in `libadwaita`, and the corners of a mention are smaller.
 - A control is there only when it works. Each problem comes with the action that solves it.
 - Nothing moves when a field or a row appears. A window with a form grows with it.
@@ -65,7 +68,7 @@ Each area has a design for each of its states.
 | Window | The form for a network | Nothing for one second, then "Starting…" | The reason and one button, in a small window |
 | List of chats | Not possible | Networks at once, chats when they are known | The names are gray, and the network has an icon |
 | Messages | "No messages yet" in the middle | Nothing, because the answer takes less than a frame | The messages stay, and one line above them has the reason and one button |
-| Members | The area and its button are hidden | The last list | The area and its button are hidden |
+| Members | The area is hidden until the user opens it, and its button is there only with people | The last list | The area and its button are hidden |
 | Form | The button is off until the form is complete | The button is off, and the form stays readable | The reason is under the fields |
 
 ## Motion

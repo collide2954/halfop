@@ -21,6 +21,7 @@
 .line.mention { border-radius: 6px; background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
 .line link, .full-topic link { color: var(--accent-color); }
 .nick { min-width: 7em; font-weight: 600; }
+.own { color: var(--accent-color); }
 .narrow .nick { min-width: 5em; }
 .time { font-size: 0.82em; font-feature-settings: "tnum"; }
 
@@ -40,21 +41,20 @@
 
 .status { margin: 6px 12px; }
 .action { min-height: 0; padding: 0 6px; font-weight: 600; color: var(--accent-color); }
-.topic > button { font-weight: normal; }
+.topic > button, .people > button label { font-weight: normal; }
 .form dropdown > button { font-weight: normal; }
 .form checkbutton { padding: 3px 0; }
 
-/* The rows keep the shape that they have in other apps, and are a little lower. */
-.chats > row { min-height: 30px; padding: 0 12px; }
-.chats > row.network { min-height: 24px; margin-top: 12px; font-size: 0.82em; font-weight: 600; }
+/* The rows keep the shape that they have in other apps. They are lower, because a person can have many channels. */
+.chats > row { min-height: 24px; margin-bottom: 0; padding: 0 12px; }
+.chats > row.network { margin-top: 12px; font-size: 0.82em; font-weight: 600; }
 .chats > row.network:first-child { margin-top: 0; }
 /* The gray of a selected row is too close to the quiet text. */
 .chats > row:selected .quiet { color: var(--text); }
 .sign { min-width: 16px; }
 .unread { font-weight: 600; }
-.count { padding: 1px 6px; border-radius: 9px; font-size: 0.82em; font-weight: 600; font-feature-settings: "tnum"; }
-.count { background: color-mix(in srgb, currentColor var(--raised), transparent); }
-.count.mention { color: white; background: color-mix(in srgb, var(--accent-bg-color) var(--pill), black); }
+.count { padding: 0 6px; border-radius: 9px; font-size: 0.82em; font-weight: 600; font-feature-settings: "tnum"; }
+.count { color: white; background: color-mix(in srgb, var(--accent-bg-color) var(--pill), black); }
 
 .members { background: none; padding: 6px 0; }
 .members > row { min-height: 0; padding: 0 18px; }

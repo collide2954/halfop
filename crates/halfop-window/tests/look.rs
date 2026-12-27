@@ -70,7 +70,7 @@ fn networks(state: State) -> Vec<Network> {
                 chat("", "", 0, 0),
                 chat("#fedora", topic, 0, 0),
                 chat("#gtk", "", 0, 0),
-                chat("#rust", "", 128, 0),
+                chat("#rust", "", 128, 2),
                 chat("beth", "", 1, 1),
             ],
         },
@@ -244,6 +244,12 @@ fn scenes() -> Vec<Scene> {
                 &["mousemove", "100", "87", "click", "1", "mousemove", "1200", "800"],
                 &["key", "F9"],
             ],
+            ..full.clone()
+        },
+        Scene {
+            name: "members",
+            looks: both,
+            steps: &[&["key", "F9"], &["mousemove", "1200", "800"]],
             ..full.clone()
         },
         Scene { name: "menu", looks: both, steps: &[&["key", "F10"]], ..full.clone() },

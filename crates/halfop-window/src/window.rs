@@ -21,8 +21,6 @@ use crate::sidebar::Sidebar;
 use crate::status::Status;
 
 /// The distance to the end, in pixels, at which the user still reads the newest messages.
-/// The widest conversation. Longer lines are hard to read.
-const CHAT_WIDTH: i32 = 900;
 const NEAR: f64 = 24.0;
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
@@ -598,8 +596,7 @@ impl Window {
         let model = self.model.borrow();
         let members = model.open.as_ref().map_or(&[][..], |open| &open.members);
         self.members.show(members);
-        // An area without people would be an empty column.
-        self.header.people.set_visible(!members.is_empty());
+        self.header.show_people(members.len());
         self.show_side();
     }
 
@@ -669,17 +666,12 @@ fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 /// The scrolled messages. A short conversation stands directly above the field, as a long one does.
 fn conversation(messages: &gtk::ListView) -> gtk::ScrolledWindow {
-    let clamp = adw::ClampScrollable::builder()
-        .maximum_size(CHAT_WIDTH)
-        .tightening_threshold(CHAT_WIDTH)
-        .child(messages)
-        .build();
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .vexpand(true)
         .valign(gtk::Align::End)
-        .child(&clamp)
+        .child(messages)
         .build()
 }
 
@@ -689,22 +681,15 @@ fn chat_column(
     empty: &gtk::Label,
     field: &gtk::Box,
 ) -> gtk::Box {
-    let clamp = |child: &gtk::Box| {
-        adw::Clamp::builder()
-            .maximum_size(CHAT_WIDTH)
-            .tightening_threshold(CHAT_WIDTH)
-            .child(child)
-            .build()
-    };
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["conversation"])
         .build();
-    column.append(&clamp(status));
+    column.append(status);
     let middle = gtk::Overlay::builder().vexpand(true).child(messages).build();
     middle.add_overlay(empty);
     column.append(&middle);
-    column.append(&clamp(field));
+    column.append(field);
     column
 }
 

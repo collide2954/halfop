@@ -79,7 +79,7 @@ impl Field {
     /// Names the field, and shows the nick that writes in it.
     pub fn set_chat(&self, hint: &str, nick: &str) {
         self.nick.set_text(nick);
-        self.nick.set_css_classes(&["nick", &person::class(nick)]);
+        self.nick.set_css_classes(&["nick", person::OWN]);
         self.hint.set_text(hint);
         self.view.update_property(&[gtk::accessible::Property::Label(hint)]);
     }

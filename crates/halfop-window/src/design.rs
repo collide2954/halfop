@@ -204,16 +204,69 @@ fn text_is_readable_on_gray_fields() {
             let contrast = contrast(parts(text), field);
             assert!(contrast >= least[index], "{text} on {field:.2?}: {contrast:.2}");
         }
-        // The library makes a selected row, and a count stands on it.
+        // The library makes a selected row, which is darker below the mouse pointer.
         let sidebar = if index % 2 == 0 { LIGHT[2] } else { DARK[2] };
-        let contrast = contrast(parts(&texts[index]), raised(sidebar, &texts[index], 0.2));
-        assert!(contrast >= least[index], "a count on a selected row: {contrast:.2}");
+        let contrast = contrast(parts(&texts[index]), raised(sidebar, &texts[index], 0.13));
+        assert!(contrast >= least[index], "a selected row: {contrast:.2}");
     }
     assert!(STYLE.contains(".chats > row:selected .quiet { color: var(--text); }"));
 }
 
+/// An accent color as the library uses it for text: the same hue with a limit for its lightness in `Oklab`.
+fn accent_text(accent: &str, is_dark: bool) -> Parts {
+    let linear = parts(accent).map(|value| {
+        if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+    });
+    let sum = |weights: Parts, values: Parts| weights.iter().zip(values).map(|(a, b)| a * b).sum();
+    let cones = [
+        [0.412_221, 0.536_333, 0.051_446],
+        [0.211_903, 0.680_700, 0.107_397],
+        [0.088_302, 0.281_719, 0.629_979],
+    ]
+    .map(|weights| f64::cbrt(sum(weights, linear)));
+    let lightness: f64 = sum([0.210_454, 0.793_618, -0.004_072], cones);
+    let a: f64 = sum([1.977_998, -2.428_592, 0.450_594], cones);
+    let b: f64 = sum([0.025_904, 0.782_772, -0.808_676], cones);
+    let lightness = if is_dark { lightness.max(0.85) } else { lightness.min(0.5) };
+    let cones = [
+        0.396_338_f64.mul_add(a, 0.215_804_f64.mul_add(b, lightness)),
+        (-0.105_561_f64).mul_add(a, (-0.063_854_f64).mul_add(b, lightness)),
+        (-0.089_484_f64).mul_add(a, (-1.291_486_f64).mul_add(b, lightness)),
+    ]
+    .map(|value| value.powi(3));
+    [
+        [4.076_742, -3.307_712, 0.230_970],
+        [-1.268_438, 2.609_757, -0.341_319],
+        [-0.004_196, -0.703_419, 1.707_615],
+    ]
+    .map(|weights| {
+        let value: f64 = f64::clamp(sum(weights, cones), 0.0, 1.0);
+        if value <= 0.003_130_8 {
+            value * 12.92
+        } else {
+            1.055_f64.mul_add(value.powf(1.0 / 2.4), -0.055)
+        }
+    })
+}
+
 #[test]
-fn a_count_of_mentions_is_readable_in_each_accent() {
+fn the_nick_of_the_user_and_links_are_readable_in_each_accent() {
+    // The color of the library for the usual blue is `#0461be`.
+    let blue = accent_text("3584e4", false).map(|value| (value * 255.0).round());
+    assert_eq!(blue, [4.0, 97.0, 190.0]);
+    for accent in ACCENTS {
+        for (is_dark, gray, field) in [(false, LIGHT[0], fields()[0]), (true, DARK[0], fields()[1])]
+        {
+            for background in [parts(gray), field] {
+                let contrast = contrast(accent_text(accent, is_dark), background);
+                assert!(contrast >= 4.5, "{accent} on {background:.2?}: {contrast:.2}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_count_is_readable_in_each_accent() {
     for (part, least) in percents("--pill").into_iter().zip([4.5, 7.0]) {
         for accent in ACCENTS {
             let contrast = contrast([1.0; 3], parts(accent).map(|value| value * part));

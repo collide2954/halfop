@@ -14,6 +14,9 @@ pub fn class(nick: &str) -> String {
     format!("person-{}", (hash ^ (hash >> 16)) % COLORS)
 }
 
+/// The style of the nick of the user, which has the accent color as a mention does.
+pub const OWN: &str = "own";
+
 #[cfg(test)]
 mod tests {
     use super::*;

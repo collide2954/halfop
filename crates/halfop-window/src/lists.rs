@@ -186,7 +186,11 @@ fn bind_line(line: &gtk::Widget, value: &Row) -> String {
         Row::Message { time, exact_time, nick: shown_nick, line: message } => {
             show_time(time, exact_time);
             nick.set_text(shown_nick);
-            nick.add_css_class(&person::class(&message.nick));
+            if message.is_own {
+                nick.add_css_class(person::OWN);
+            } else {
+                nick.add_css_class(&person::class(&message.nick));
+            }
             if !shown_nick.is_empty() {
                 line.add_css_class("start");
             }
