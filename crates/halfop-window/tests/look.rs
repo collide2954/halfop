@@ -489,10 +489,12 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     tool(&["windowfocus", &window]);
     tool(&["mousemove", "1200", "800"]);
     for step in scene.steps {
-        thread::sleep(Duration::from_millis(400));
+        // On a busy computer, a key can arrive before the click that it depends on.
+        wait_until_still(display, &window, picture, Duration::from_millis(300));
         tool(step);
     }
-    wait_until_still(display, &window, picture);
+    // The window can still grow until here.
+    wait_until_still(display, &window, picture, Duration::from_millis(500));
     let _ = program.0.kill();
     let mut messages = String::new();
     program.0.stderr.take().unwrap().read_to_string(&mut messages).unwrap();
@@ -505,10 +507,9 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     assert!(warnings.is_empty(), "{warnings:#?}");
 }
 
-/// Takes pictures until two of them are equal.
-fn wait_until_still(display: &str, window: &str, picture: &Path) {
-    // The window can still grow until here.
-    thread::sleep(Duration::from_millis(500));
+/// Takes pictures until two of them are equal. The first one comes after a pause.
+fn wait_until_still(display: &str, window: &str, picture: &Path, pause: Duration) {
+    thread::sleep(pause);
     // A menu has a window of its own above this one, so the picture shows the display behind the frame.
     let text = output(Command::new("xdotool").env("DISPLAY", display).args([
         "getwindowgeometry",
