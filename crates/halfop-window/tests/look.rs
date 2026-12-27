@@ -399,6 +399,9 @@ const REPORT: (&str, &str) = (
 
 const OPEN_SEARCH: &[&str] = &["key", "ctrl+f"];
 
+/// The time after a key until the frame around the focus goes away by itself.
+const FOCUS_TIME: Duration = Duration::from_secs(4);
+
 /// The time until a message that the user wanted to see looks like the others again.
 const ATTENTION: Duration = Duration::from_secs(3);
 
@@ -821,7 +824,13 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[&TO_END, &["mousemove", "470", "607", "click", "1"], &AWAY],
             ..full.clone()
         },
-        Scene { name: "question", steps: &LONG_TEXT, looks: BOTH, ..full.clone() },
+        Scene {
+            name: "question",
+            steps: &LONG_TEXT,
+            looks: BOTH,
+            rest: FOCUS_TIME,
+            ..full.clone()
+        },
         Scene { name: "refused", networks: networks(refused), looks: ONE, ..offline.clone() },
         // The button leads to the nick in the form of the network.
         Scene {
