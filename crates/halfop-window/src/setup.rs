@@ -10,7 +10,14 @@ use halfop_link::{NetworkSettings, Password, Request, is_nick};
 use crate::form::{Fields, Form, entry, password_entry, switch, text};
 
 /// The networks of the list. The last entry of the form is any other server.
-const KNOWN: [(&str, &str); 2] = [("Libera.Chat", "irc.libera.chat"), ("OFTC", "irc.oftc.net")];
+const KNOWN: [(&str, &str); 6] = [
+    ("Libera.Chat", "irc.libera.chat"),
+    ("OFTC", "irc.oftc.net"),
+    ("hackint", "irc.hackint.org"),
+    ("EsperNet", "irc.esper.net"),
+    ("Snoonet", "irc.snoonet.org"),
+    ("Rizon", "irc.rizon.net"),
+];
 const TLS_PORT: u16 = 6697;
 const PLAIN_PORT: u16 = 6667;
 
