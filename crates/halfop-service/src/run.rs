@@ -1,6 +1,6 @@
 //! Connects the hub with the servers, the windows and the system.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
@@ -19,7 +19,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
 use crate::connection::{self, Address};
-use crate::desktop;
+use crate::desktop::{self, SleepLock};
 use crate::hub::{ConnectionId, Effect, Hub, WindowId, memory_report, repair_report};
 use crate::notification_server;
 use crate::notifications::{Change, Click, Subject};
@@ -34,6 +34,8 @@ const LINE_LIMIT: u64 = 1024 * 1024;
 const FILE_PAUSE: Duration = Duration::from_secs(2);
 /// The time for the goodbye to all servers.
 const GOODBYE_LIMIT: Duration = Duration::from_secs(2);
+/// The same before a sleep. The system itself waits for five seconds.
+const SLEEP_LIMIT: Duration = Duration::from_secs(4);
 
 /// Something that happened outside the hub.
 #[derive(Debug)]
@@ -48,6 +50,8 @@ pub enum Input {
     Password(ConnectionId, Result<Option<Password>, String>),
     /// Something that the user asked for did not work.
     Problem(String),
+    /// The computer goes to sleep once the lock is gone.
+    Sleep(Option<SleepLock>),
     /// The computer woke up.
     Wake,
     /// The connection of the computer to the internet came back or went away.
@@ -119,6 +123,8 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
         sender,
         windows: HashMap::new(),
         connections: HashMap::new(),
+        open: HashSet::new(),
+        sleep: None,
         searches: HashMap::new(),
         exits: false,
     };
@@ -211,6 +217,10 @@ struct Runtime {
     sender: UnboundedSender<Input>,
     windows: HashMap<WindowId, UnboundedSender<String>>,
     connections: HashMap<ConnectionId, UnboundedSender<Vec<u8>>>,
+    /// The connections that have not ended. The hub no longer uses some of them.
+    open: HashSet<ConnectionId>,
+    /// The system waits with its sleep for this lock, at most until this time.
+    sleep: Option<(SleepLock, Instant)>,
     /// The last search of each window.
     searches: HashMap<WindowId, InterruptHandle>,
     exits: bool,
@@ -230,19 +240,15 @@ impl Runtime {
         self.apply();
         while !self.exits {
             let next = self.hub.next_tick().map(Instant::from_std);
-            let tick = async {
-                match next {
-                    Some(next) => sleep_until(next).await,
-                    None => std::future::pending().await,
-                }
-            };
+            let end_of_lock = self.sleep.as_ref().map(|(_, end)| *end);
             tokio::select! {
                 Some(input) = inputs.recv() => self.handle(input),
                 window = listener.accept() => {
                     last_window += 1;
                     self.add_window(WindowId(last_window), window?.0);
                 }
-                () = tick => self.hub.tick(Moment::now()),
+                () = wait_until(next) => self.hub.tick(Moment::now()),
+                () = wait_until(end_of_lock) => self.sleep = None,
                 _ = file_check.tick(), if self.hub.follows_file() => {
                     self.hub.check_file(Moment::now());
                 }
@@ -250,6 +256,9 @@ impl Runtime {
                 _ = interrupt.recv() => self.quit(),
             }
             self.apply();
+            if self.open.is_empty() {
+                self.sleep = None;
+            }
         }
         self.say_goodbye(inputs).await;
         Ok(())
@@ -280,11 +289,19 @@ impl Runtime {
             Input::Received(connection, bytes) => self.hub.received(connection, &bytes, now),
             Input::Disconnected(connection, reason) => {
                 self.connections.remove(&connection);
+                self.open.remove(&connection);
                 self.hub.disconnected(connection, reason, now);
             }
             Input::Password(connection, answer) => self.hub.password(connection, answer, now),
             Input::Problem(text) => self.hub.problem(None, None, None, text),
-            Input::Wake => self.hub.wake(now),
+            Input::Sleep(lock) => {
+                self.sleep = lock.map(|lock| (lock, Instant::now() + SLEEP_LIMIT));
+                self.hub.sleep(now);
+            }
+            Input::Wake => {
+                self.sleep = None;
+                self.hub.wake(now);
+            }
             Input::Online(is_online) => self.hub.set_online(is_online, now),
             Input::Clicked(subject, click) => self.hub.clicked(subject, click, now),
         }
@@ -301,6 +318,7 @@ impl Runtime {
                     let address = Address { host, port, tls };
                     let sender = connection::open(connection, address, self.sender.clone());
                     self.connections.insert(connection, sender);
+                    self.open.insert(connection);
                 }
                 Effect::Send { connection, bytes } => {
                     if let Some(sender) = self.connections.get(&connection) {
@@ -442,19 +460,27 @@ impl Runtime {
     }
 
     /// Waits until each server has the goodbye, or for a short time.
-    async fn say_goodbye(self, mut inputs: UnboundedReceiver<Input>) {
-        let mut open = self.connections.len();
+    async fn say_goodbye(mut self, mut inputs: UnboundedReceiver<Input>) {
         drop(self.connections);
         let _ = timeout(GOODBYE_LIMIT, async {
-            while open > 0 {
+            while !self.open.is_empty() {
                 match inputs.recv().await {
-                    Some(Input::Disconnected(..)) => open -= 1,
+                    Some(Input::Disconnected(connection, _)) => {
+                        self.open.remove(&connection);
+                    }
                     Some(_) => {}
                     None => break,
                 }
             }
         })
         .await;
+    }
+}
+
+async fn wait_until(time: Option<Instant>) {
+    match time {
+        Some(time) => sleep_until(time).await,
+        None => std::future::pending().await,
     }
 }
 

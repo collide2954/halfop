@@ -186,6 +186,49 @@ fn a_computer_that_wakes_up_connects_at_once() {
 }
 
 #[test]
+fn a_computer_that_goes_to_sleep_says_goodbye_and_returns() {
+    let mut world = World::online();
+    world.effects.clear();
+    world.act(|hub, _, now| hub.sleep(now));
+    assert_eq!(world.sent(), ["QUIT"]);
+    let close = Effect::Close { connection: world.connection };
+    assert!(world.effects.contains(&close));
+    assert!(matches!(world.state(), State::Waiting { .. }));
+    // The hours of the sleep are not in the clock for pauses.
+    world.effects.clear();
+    world.act(|hub, _, now| hub.wake(now));
+    world.accept();
+    assert!(world.sent().contains(&"JOIN #rust".to_owned()));
+
+    // The user keeps a network offline over the night.
+    world.request(Request::Disconnect { network: "Test".to_owned(), until: None });
+    world.effects.clear();
+    world.act(|hub, _, now| hub.sleep(now));
+    world.act(|hub, _, now| hub.wake(now));
+    assert_eq!(world.effects, []);
+}
+
+#[test]
+fn a_computer_that_does_not_sleep_after_all_connects_again() {
+    let mut world = World::online();
+    world.act(|hub, _, now| hub.sleep(now));
+    assert!(world.wait_for_connection() <= 31);
+}
+
+#[test]
+fn an_unsent_message_never_goes_out_after_a_sleep() {
+    let mut world = World::online();
+    world.lose();
+    world.say("#rust", "good night");
+    world.act(|hub, _, now| hub.sleep(now));
+    world.act(|hub, _, now| hub.wake(now));
+    world.effects.clear();
+    world.accept();
+    assert!(!world.sent().iter().any(|line| line.contains("good night")));
+    assert_eq!(world.own_lines("#rust"), ["f (The computer went to sleep) good night"]);
+}
+
+#[test]
 fn an_event_of_an_old_connection_means_nothing() {
     let mut world = World::online();
     let old = world.connection;

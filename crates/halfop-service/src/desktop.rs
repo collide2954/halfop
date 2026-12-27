@@ -6,7 +6,7 @@ use std::process::Stdio;
 use futures_util::StreamExt as _;
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
-use zbus::{Connection, OwnedObjectPath, Variant, proxy};
+use zbus::{Connection, OwnedFd, OwnedObjectPath, Variant, proxy};
 
 use crate::notifications::Subject;
 use crate::run::Input;
@@ -23,6 +23,7 @@ const CONNECTED: u32 = 70;
     default_path = "/org/freedesktop/login1"
 )]
 trait Login {
+    fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::Result<OwnedFd>;
     #[zbus(signal)]
     fn prepare_for_sleep(&self, starts: bool) -> zbus::Result<()>;
 }
@@ -66,7 +67,20 @@ trait Systemd {
     ) -> zbus::Result<OwnedObjectPath>;
 }
 
-/// Reports when the computer wakes up, and when its network goes away or returns.
+/// The system waits a few seconds with its sleep until each of these is gone.
+#[derive(Debug)]
+pub struct SleepLock(#[expect(dead_code, reason = "the system sees that it is open")] OwnedFd);
+
+impl SleepLock {
+    async fn take(login: &LoginProxy<'_>) -> Option<Self> {
+        let lock = login.inhibit("sleep", "Halfop", "Leaves the networks", "delay").await;
+        lock.map(Self)
+            .inspect_err(|error| tracing::warn!(%error, "the computer will not wait for a goodbye"))
+            .ok()
+    }
+}
+
+/// Reports when the computer goes to sleep or wakes up, and when its network goes away or returns.
 pub async fn watch(inputs: UnboundedSender<Input>) {
     if let Err(error) = follow(&inputs).await {
         // Without these signals, a dead connection is found by its silence.
@@ -80,6 +94,7 @@ async fn follow(inputs: &UnboundedSender<Input>) -> zbus::Result<()> {
     let network = NetworkManagerProxy::new(&system).await?;
     let mut sleeps = login.receive_prepare_for_sleep().await?;
     let mut states = network.receive_state_changed().await?;
+    let mut lock = SleepLock::take(&login).await;
     // Without NetworkManager, the computer counts as online.
     if network.state().await.is_ok_and(|state| state != CONNECTED) {
         let _ = inputs.send(Input::Online(false));
@@ -88,9 +103,11 @@ async fn follow(inputs: &UnboundedSender<Input>) -> zbus::Result<()> {
         let input = tokio::select! {
             Some(sleep) = sleeps.next() => {
                 if sleep.args()?.starts {
-                    continue;
+                    Input::Sleep(lock.take())
+                } else {
+                    lock = SleepLock::take(&login).await;
+                    Input::Wake
                 }
-                Input::Wake
             }
             Some(state) = states.next() => Input::Online(state.args()?.state == CONNECTED),
             else => return Ok(()),

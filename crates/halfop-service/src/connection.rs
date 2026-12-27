@@ -126,13 +126,18 @@ async fn talk(
             writer.write_all(&bytes).await?;
             writer.flush().await?;
         }
-        // The hub closed the connection. The server can still answer to the goodbye.
+        // The hub closed the connection.
         let _ = timeout(GOODBYE_LIMIT, writer.shutdown()).await;
         Ok(())
     };
+    tokio::pin!(read);
     tokio::select! {
-        result = read => result,
-        result = write => result,
+        result = &mut read => result,
+        result = write => {
+            // The server closes the connection too. An earlier end here can destroy the goodbye on its way.
+            let _ = timeout(GOODBYE_LIMIT, read).await;
+            result
+        }
     }
 }
 

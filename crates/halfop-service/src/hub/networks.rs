@@ -14,6 +14,9 @@ use super::{
 use crate::notifications::Subject;
 use crate::settings;
 
+/// After this time awake, the computer did not go to sleep.
+const SLEEP_TIME: Duration = Duration::from_secs(30);
+
 impl Hub {
     pub(super) fn new_network(&self, settings: NetworkSettings) -> rusqlite::Result<NetworkState> {
         let mut client = Client::new(client_settings(&settings, None));
@@ -486,6 +489,30 @@ impl Hub {
         self.notifications.set_online(is_online, now.at);
         if is_online {
             self.wake(now);
+        }
+    }
+
+    /// The computer goes to sleep. The servers hear a goodbye, because the others would otherwise see the
+    /// user for some more minutes.
+    pub fn sleep(&mut self, now: Moment) {
+        self.now = now;
+        tracing::info!("The computer goes to sleep");
+        for index in 0..self.networks.len() {
+            let network = &self.networks[index];
+            if network.connection.is_none() && network.next_attempt.is_none() {
+                continue;
+            }
+            self.disconnect(index, now);
+            // An answer from yesterday does not fit into the conversation of today.
+            let reason = "The computer went to sleep";
+            self.fail_waiting(index, reason);
+            let network = &mut self.networks[index];
+            network.attempts = 0;
+            // The computer can also stay awake, and then nothing else brings the network back.
+            network.next_attempt = Some(now.at + SLEEP_TIME);
+            let until = now.time.as_second() + SLEEP_TIME.as_secs().cast_signed();
+            network.state = State::Waiting { until, reason: reason.to_owned() };
+            self.show_network(index);
         }
     }
 
