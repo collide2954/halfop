@@ -1,6 +1,6 @@
 //! The messages of a chat, with the field below them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -61,8 +61,6 @@ pub struct Conversation {
     /// A report about other visible messages waits for the next frame.
     is_reporting: Cell<bool>,
     moved: Box<dyn Fn()>,
-    /// The visible rows, in which the button finds its message.
-    rows: RefCell<Vec<Row>>,
 }
 
 impl Conversation {
@@ -126,7 +124,6 @@ impl Conversation {
                 jump: Cell::default(),
                 is_reporting: Cell::default(),
                 moved,
-                rows: RefCell::default(),
             }
         });
         conversation.connect();
@@ -215,15 +212,14 @@ impl Conversation {
     pub fn clear(&self) {
         self.stop_jump();
         self.follows.set(true);
-        self.show(&[], false);
+        self.show(0, &[], false);
         self.show_news(0, 0, false);
     }
 
-    /// Shows the rows. An answer with an empty list is ready too.
-    pub fn show(&self, rows: &[Row], is_ready: bool) {
-        self.messages.show(rows);
-        self.rows.replace(rows.to_vec());
-        self.empty.set_visible(is_ready && rows.is_empty());
+    /// Shows the rows after the first ones, which stay. An answer with an empty list is ready too.
+    pub fn show(&self, stay: usize, rows: &[Row], is_ready: bool) {
+        self.messages.show(stay, rows);
+        self.empty.set_visible(is_ready && self.messages.len() == 0);
         if self.follows() {
             self.scroll_to_end();
         }
@@ -231,7 +227,7 @@ impl Conversation {
 
     /// Shows the first rows of a chat, from the start of the new messages.
     pub fn open(self: &Rc<Self>, rows: &[Row]) {
-        self.show(rows, true);
+        self.show(0, rows, true);
         let start = rows.iter().position(|row| *row == Row::Unread);
         if let Some(start) = start {
             // The message above the line says what the new ones answer.
@@ -243,7 +239,7 @@ impl Conversation {
     pub fn show_older(self: &Rc<Self>, rows: &[Row]) {
         let adjustment = self.scroll.vadjustment();
         let from_end = adjustment.upper() - adjustment.value();
-        self.show(rows, true);
+        self.show(0, rows, true);
         let weak = Rc::downgrade(self);
         after_layout(&self.messages.view, move || {
             if let Some(conversation) = weak.upgrade() {
@@ -258,7 +254,7 @@ impl Conversation {
     /// Shows rows with another height at the same place.
     pub fn show_in_place(&self, rows: &[Row]) {
         let follows = self.follows.replace(false);
-        self.show(rows, true);
+        self.show(0, rows, true);
         self.follows.set(follows);
     }
 
@@ -307,7 +303,7 @@ impl Conversation {
 
     fn row_of(&self, id: i64) -> Option<usize> {
         let is_it = |row: &Row| matches!(row, Row::Message { line, .. } if line.id == id);
-        self.rows.borrow().iter().position(is_it)
+        self.messages.position(is_it)
     }
 
     fn go_to_news(self: &Rc<Self>) {
@@ -494,7 +490,7 @@ mod tests {
 
         fn say(&mut self, nick: &str, text: &str) {
             self.add(nick, text);
-            self.conversation.show(&self.rows(), true);
+            self.conversation.show(0, &self.rows(), true);
         }
 
         fn last(&self) -> i64 {
@@ -613,6 +609,74 @@ mod tests {
             talk.conversation.go_to_line(1000);
             frames(&talk.window, 10);
             assert!((place.value() - before).abs() < 1.0, "an unknown line changes nothing");
+        }
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn changed_lines_keep_the_place_of_the_visible_ones() {
+        let mut talk = Talk::new(300);
+        let adjustment = talk.conversation.scroll.vadjustment();
+        adjustment.set_value(adjustment.upper() / 2.0);
+        frames(&talk.window, 2);
+        let top_of =
+            |talk: &Talk, row| talk.conversation.messages.top_of(row, &talk.conversation.scroll);
+        // The row in the middle of the window.
+        let is_there = |row: &usize| top_of(&talk, *row).is_some_and(|top| top > 200.0);
+        let row = (0..300).find(is_there).unwrap();
+        let top = top_of(&talk, row).unwrap();
+        // The row of a line is one further down, below the day.
+        for lines in [row - 1..row, row - 5..row - 2, row..row + 1, row - 60..row + 40, 0..299] {
+            for item in &mut talk.items[lines.clone()] {
+                let Item::Line(line) = item else { continue };
+                line.is_mention = !line.is_mention;
+            }
+            talk.conversation.show(0, &talk.rows(), true);
+            for frame in 1..4 {
+                frames(&talk.window, 1);
+                let moved = top_of(&talk, row).unwrap_or(f64::MAX) - top;
+                assert!(moved.abs() < 1.0, "{lines:?} moved it by {moved} in frame {frame}");
+            }
+        }
+        assert!(!talk.conversation.follows());
+    }
+
+    /// The server confirms the waiting messages, and these are the last ones.
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn the_end_stays_visible_when_the_last_lines_change() {
+        for count in [1, 2, 26, 100] {
+            for nicks in [["ben", "ben"], ["ben", "carl"]] {
+                let mut talk = Talk::new(0);
+                for index in 0..300 {
+                    talk.add(nicks[index % 2], "text");
+                }
+                talk.conversation.show(0, &talk.rows(), true);
+                talk.assert_end(3, "at the start");
+                for (delivery, text) in [
+                    (Delivery::Waiting, "text"),
+                    (Delivery::Sent, "text"),
+                    (Delivery::Failed { reason: "Muted".to_owned() }, "text"),
+                    (Delivery::Sent, LONG),
+                    (Delivery::Sent, "text"),
+                ] {
+                    let start = talk.items.len() - count;
+                    for item in &mut talk.items[start..] {
+                        let Item::Line(line) = item else { continue };
+                        line.delivery = delivery.clone();
+                        text.clone_into(&mut line.text);
+                    }
+                    talk.conversation.show(0, &talk.rows(), true);
+                    let case = format!("{count} lines of {nicks:?} are {delivery:?}");
+                    if matches!(delivery, Delivery::Failed { .. }) {
+                        // The row with the reason is the last one.
+                        frames(&talk.window, 3);
+                        assert!(talk.conversation.to_end().abs() < 1.0, "{case}");
+                    } else {
+                        talk.assert_end(3, &case);
+                    }
+                }
+            }
         }
     }
 

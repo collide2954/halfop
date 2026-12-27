@@ -79,6 +79,14 @@ impl Clock {
             .map_or_default(|text| text.trim().to_owned())
     }
 
+    /// Numbers of the day and of the minute, which are cheaper to compare than their texts.
+    fn day_and_minute(&self, time: i64) -> (i64, i64) {
+        let seconds = time.div_euclid(1000);
+        let interval = self.zone.find_interval(glib::TimeType::Universal, seconds);
+        let seconds = seconds + i64::from(self.zone.offset(interval));
+        (seconds.div_euclid(24 * 60 * 60), seconds.div_euclid(60))
+    }
+
     pub fn minute(&self, time: i64) -> String {
         self.format(time, if self.has_24_hours { "%H:%M" } else { "%l:%M %p" })
     }
@@ -93,103 +101,152 @@ impl Clock {
     }
 }
 
-/// The rows for the items, which are in the order of their time.
-///
-/// `seen` is the last line that the user saw before the word "New". `opened` has the rows of people
-/// whose names the user wants to see.
-pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Clock) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(items.len());
-    let (mut day, mut minute) = (String::new(), String::new());
-    // The person and the time of the last nick that is visible.
-    let mut writer: Option<(&str, i64)> = None;
-    let mut needs_mark = seen.is_some();
-    let mut unsent = Vec::new();
-    let mut rest = items;
-    while let Some(item) = rest.first() {
-        let people = rest.iter().map_while(as_people).collect::<Vec<_>>();
-        let time = item.time();
-        let this_day = clock.day(time);
-        if this_day != day {
-            rows.push(Row::Day(this_day.clone()));
-            day = this_day;
-            minute.clear();
-            writer = None;
+/// How the user sees the rows of a chat.
+#[derive(Clone, Copy, Debug)]
+pub struct View<'a> {
+    /// The last line that the user saw before the word "New".
+    pub seen: Option<i64>,
+    /// The rows of people whose names the user wants to see.
+    pub opened: &'a HashSet<i64>,
+    pub clock: &'a Clock,
+}
+
+/// The rows of a chat. A new line needs the same work in a long chat as in a short one.
+#[derive(Debug, Default)]
+pub struct Rows {
+    list: Vec<Row>,
+    /// The places from which the work can go on. No row belongs to items on both sides of such a place.
+    starts: Vec<Start>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Start {
+    item: usize,
+    row: usize,
+    state: State,
+}
+
+/// What the rows above a place mean for the next one.
+#[derive(Clone, Copy, Debug, Default)]
+struct State {
+    day: Option<i64>,
+    minute: Option<i64>,
+    /// The item with the last nick that is visible.
+    writer: Option<usize>,
+    /// The first of the messages directly above that did not arrive and that have no row about it yet.
+    unsent: Option<usize>,
+    has_mark: bool,
+}
+
+impl Rows {
+    pub fn list(&self) -> &[Row] {
+        &self.list
+    }
+
+    /// Follows a change of the items, which are in the order of their time. All items before `first` are as they were.
+    /// Returns the number of rows that stay at the top.
+    pub fn update(&mut self, items: &[Item], first: usize, view: View<'_>) -> usize {
+        // The item before the change can share a row with it.
+        let above = self.starts.partition_point(|start| start.item < first).saturating_sub(1);
+        let start = self.starts.get(above).copied().unwrap_or_default();
+        self.starts.truncate(above);
+        self.list.truncate(start.row);
+        let (mut place, mut state) = (start.item, start.state);
+        while place < items.len() {
+            if state.unsent.is_none() {
+                self.starts.push(Start { item: place, row: self.list.len(), state });
+            }
+            place = self.add(items, place, &mut state, view);
         }
-        if let (true, Some(seen), Item::Line(line)) = (needs_mark, seen, item)
+        start.row
+    }
+
+    /// Adds the rows for one item, or for several that share a row. Returns the place after them.
+    fn add(&mut self, items: &[Item], place: usize, state: &mut State, view: View<'_>) -> usize {
+        let item = &items[place];
+        let time = item.time();
+        let (day, minute) = view.clock.day_and_minute(time);
+        if state.day != Some(day) {
+            self.list.push(Row::Day(view.clock.day(time)));
+            state.day = Some(day);
+            state.minute = None;
+            state.writer = None;
+        }
+        if let (false, Some(seen), Item::Line(line)) = (state.has_mark, view.seen, item)
             && is_new(line, seen)
         {
-            rows.push(Row::Unread);
-            needs_mark = false;
-            writer = None;
+            self.list.push(Row::Unread);
+            state.has_mark = true;
+            state.writer = None;
         }
-        let this_minute = clock.minute(time);
-        let shown_time = if this_minute == minute { String::new() } else { this_minute.clone() };
-        minute = this_minute;
-        let exact_time = clock.exact(time);
-        let is_start = !matches!(rows.last(), Some(Row::People { .. } | Row::Note { .. }));
+        let is_same_minute = state.minute.replace(minute) == Some(minute);
+        let shown_time = if is_same_minute { String::new() } else { view.clock.minute(time) };
+        let exact_time = view.clock.exact(time);
+        let is_start = !matches!(self.list.last(), Some(Row::People { .. } | Row::Note { .. }));
+        let is_here = |line: &&Line| view.clock.day_and_minute(line.time).0 == day;
         // A row of people ends with its day.
         let people: Vec<_> =
-            people.into_iter().take_while(|line| clock.day(line.time) == day).collect();
-        if let Some(first) = people.first() {
-            rest = &rest[people.len()..];
-            writer = None;
-            let text = if opened.contains(&first.id) { names(&people) } else { summary(&people) };
-            rows.push(Row::People {
-                time: shown_time,
-                exact_time,
-                text,
-                first: first.id,
-                is_start,
-            });
-            continue;
-        }
-        rest = &rest[1..];
-        match item {
+            items[place..].iter().map_while(as_people).take_while(is_here).collect();
+        let (text, is_problem) = match item {
             Item::Line(line) if line.kind.is_text() || line.kind == Kind::Service => {
-                let is_same = writer
-                    .is_some_and(|(nick, start)| nick == line.nick && time - start < NICK_PAUSE);
-                // An action reads as a sentence, so it always has its nick.
-                let nick = if is_same && line.kind != Kind::Action {
-                    String::new()
-                } else {
-                    writer = Some((&line.nick, time));
-                    line.nick.clone()
-                };
-                rows.push(Row::Message { time: shown_time, exact_time, nick, line: line.clone() });
-                let Some(failed) = failure(item) else { continue };
-                unsent.push(line.id);
-                // Messages with the same reason share one row.
-                if rest.first().and_then(failure) != Some(failed) {
-                    writer = None;
-                    let lines = std::mem::take(&mut unsent);
-                    rows.push(Row::Unsent { text: not_sent(lines.len(), failed), lines });
-                }
+                self.add_message(items, place, state, (shown_time, exact_time));
+                return place + 1;
             }
-            Item::Line(line) => {
-                writer = None;
-                let text = note(line);
-                rows.push(Row::Note {
+            Item::Line(line) if !people.is_empty() => {
+                let is_open = view.opened.contains(&line.id);
+                let text = if is_open { names(&people) } else { summary(&people) };
+                self.list.push(Row::People {
                     time: shown_time,
                     exact_time,
                     text,
-                    is_problem: false,
+                    first: line.id,
                     is_start,
                 });
+                state.writer = None;
+                return place + people.len();
             }
-            Item::Problem { text, .. } => {
-                writer = None;
-                let text = text.clone();
-                rows.push(Row::Note {
-                    time: shown_time,
-                    exact_time,
-                    text,
-                    is_problem: true,
-                    is_start,
-                });
-            }
+            Item::Line(line) => (note(line), false),
+            Item::Problem { text, .. } => (text.clone(), true),
+        };
+        self.list.push(Row::Note { time: shown_time, exact_time, text, is_problem, is_start });
+        state.writer = None;
+        place + 1
+    }
+
+    fn add_message(
+        &mut self,
+        items: &[Item],
+        place: usize,
+        state: &mut State,
+        (time, exact_time): (String, String),
+    ) {
+        let Item::Line(line) = &items[place] else { return };
+        let is_same = state.writer.is_some_and(|writer| match &items[writer] {
+            Item::Line(first) => first.nick == line.nick && line.time - first.time < NICK_PAUSE,
+            Item::Problem { .. } => false,
+        });
+        // An action reads as a sentence, so it always has its nick.
+        let nick = if is_same && line.kind != Kind::Action {
+            String::new()
+        } else {
+            state.writer = Some(place);
+            line.nick.clone()
+        };
+        self.list.push(Row::Message { time, exact_time, nick, line: line.clone() });
+        let Some(failed) = failure(&items[place]) else { return };
+        let first = *state.unsent.get_or_insert(place);
+        // Messages with the same reason share one row.
+        if items.get(place + 1).and_then(failure) != Some(failed) {
+            state.unsent = None;
+            state.writer = None;
+            let id = |item: &Item| match item {
+                Item::Line(line) => Some(line.id),
+                Item::Problem { .. } => None,
+            };
+            let lines: Vec<_> = items[first..=place].iter().filter_map(id).collect();
+            self.list.push(Row::Unsent { text: not_sent(lines.len(), failed), lines });
         }
     }
-    rows
 }
 
 /// Whether the word "New" belongs above a line, if it is the first such line after the last one that the user saw.
@@ -236,16 +293,17 @@ const fn as_people(item: &Item) -> Option<&Line> {
 /// The people who joined, who left and who have a new nick. A person who joins twice in a row counts once.
 fn split<'a>(people: &[&'a Line]) -> (Vec<&'a Line>, Vec<&'a Line>, Vec<&'a Line>) {
     let (mut joined, mut left, mut renamed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut known_joined, mut known_left) = (HashSet::new(), HashSet::new());
     for line in people {
-        let group: &mut Vec<&Line> = match line.kind {
-            Kind::Join => &mut joined,
+        let (group, known): (&mut Vec<&Line>, _) = match line.kind {
+            Kind::Join => (&mut joined, &mut known_joined),
             Kind::Nick => {
                 renamed.push(*line);
                 continue;
             }
-            _ => &mut left,
+            _ => (&mut left, &mut known_left),
         };
-        if group.iter().all(|other| other.nick != line.nick) {
+        if known.insert(line.nick.as_str()) {
             group.push(*line);
         }
     }
@@ -305,12 +363,28 @@ fn note(line: &Line) -> String {
     }
 }
 
-/// The part of a list that changed: where it starts, how many old rows go, and the new ones.
-pub fn change<'a, T: PartialEq>(old: &[T], new: &'a [T]) -> (usize, usize, &'a [T]) {
-    let start = old.iter().zip(new).take_while(|(old, new)| old == new).count();
-    let (old, new) = (&old[start..], &new[start..]);
-    let end = old.iter().rev().zip(new.iter().rev()).take_while(|(old, new)| old == new).count();
-    (start, old.len() - end, &new[..new.len() - end])
+/// The part of a list with `count` values that changed: where it starts, how many old values go, and the new ones.
+/// `is_same` compares the old value at a place with a new one.
+pub fn change<T>(
+    count: usize,
+    new: &[T],
+    is_same: impl Fn(usize, &T) -> bool,
+) -> (usize, usize, &[T]) {
+    let start = new.iter().take(count).enumerate().take_while(|(place, new)| is_same(*place, new));
+    let start = start.count();
+    let (old, new) = (count - start, &new[start..]);
+    let end =
+        new.iter().rev().take(old).zip(1..).take_while(|(new, back)| is_same(count - back, new));
+    let end = end.count();
+    (start, old - end, &new[..new.len() - end])
+}
+
+/// All rows for the items.
+#[cfg(test)]
+pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Clock) -> Vec<Row> {
+    let mut rows = Rows::default();
+    rows.update(items, 0, View { seen, opened, clock });
+    rows.list
 }
 
 #[cfg(test)]
@@ -515,11 +589,14 @@ mod tests {
 
     #[test]
     fn only_the_changed_part_of_a_list_is_replaced() {
-        assert_eq!(change(&[1, 2, 3], &[1, 2, 3, 4]), (3, 0, &[4][..]));
-        assert_eq!(change(&[3, 4], &[1, 2, 3, 4]), (0, 0, &[1, 2][..]));
-        assert_eq!(change(&[1, 2, 3], &[1, 5, 3]), (1, 1, &[5][..]));
-        assert_eq!(change(&[1, 1], &[1]), (1, 1, &[][..]));
-        assert_eq!(change::<i32>(&[], &[]), (0, 0, &[][..]));
+        fn part<'a>(old: &[i32], new: &'a [i32]) -> (usize, usize, &'a [i32]) {
+            change(old.len(), new, |place, new| old[place] == *new)
+        }
+        assert_eq!(part(&[1, 2, 3], &[1, 2, 3, 4]), (3, 0, &[4][..]));
+        assert_eq!(part(&[3, 4], &[1, 2, 3, 4]), (0, 0, &[1, 2][..]));
+        assert_eq!(part(&[1, 2, 3], &[1, 5, 3]), (1, 1, &[5][..]));
+        assert_eq!(part(&[1, 1], &[1]), (1, 1, &[][..]));
+        assert_eq!(part(&[], &[]), (0, 0, &[][..]));
     }
 
     #[test]
@@ -536,5 +613,82 @@ mod tests {
             row => panic!("{row:?}"),
         });
         assert_eq!(nicks.collect::<Vec<_>>(), ["adam", "ChanServ", ""]);
+    }
+
+    #[test]
+    fn a_new_line_leaves_the_rows_of_a_long_chat_alone() {
+        let (opened, clock) = (HashSet::new(), clock());
+        let view = View { seen: None, opened: &opened, clock: &clock };
+        let mut items: Vec<_> = (0..10_000).map(|id| message(id, id * 10_000, "ben")).collect();
+        let mut rows = Rows::default();
+        rows.update(&items, 0, view);
+        for id in 10_000..12_000 {
+            items.push(message(id, id * 10_000, "ben"));
+            let count = rows.list.len();
+            let kept = rows.update(&items, items.len() - 1, view);
+            assert!(count - kept <= 2, "{} rows are new", rows.list.len() - kept);
+        }
+    }
+
+    /// A small generator, so that each run of the test has the same numbers.
+    fn numbers() -> impl FnMut(usize) -> usize {
+        let mut state = 7_u32;
+        move |limit| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % limit
+        }
+    }
+
+    #[test]
+    fn an_update_gives_the_same_rows_as_a_new_start() {
+        let (opened, clock) = (HashSet::from([3, 40]), clock());
+        let mut next = numbers();
+        for _ in 0..200 {
+            let view = View { seen: Some(20), opened: &opened, clock: &clock };
+            let mut items = Vec::new();
+            let mut rows = Rows::default();
+            for id in 0..60 {
+                let kind = [Kind::Message, Kind::Join, Kind::Quit, Kind::Topic, Kind::Action];
+                let time = i64::try_from(items.len()).unwrap() * 5 * 60 * MINUTE / 60;
+                let nick = ["ben", "carl"][next(2)];
+                let item = line(id, time, nick, kind[next(7).saturating_sub(2)].clone(), "text");
+                let Item::Line(line) = item else { unreachable!() };
+                let delivery = match next(5) {
+                    0 => Delivery::Failed { reason: ["Muted", "Away"][next(2)].to_owned() },
+                    1 => Delivery::Unconfirmed,
+                    _ => Delivery::Sent,
+                };
+                let line = Line { delivery, ..line };
+                let first = match next(6) {
+                    // A line changes, another one goes, and one comes late.
+                    0 if !items.is_empty() => {
+                        let place = next(items.len());
+                        let Item::Line(old) = &items[place] else { unreachable!() };
+                        items[place] = Item::Line(Line { id: old.id, time: old.time, ..line });
+                        place
+                    }
+                    1 if !items.is_empty() => {
+                        let place = next(items.len());
+                        items.remove(place);
+                        place
+                    }
+                    2 if !items.is_empty() => {
+                        let place = next(items.len());
+                        items.insert(place, Item::Line(Line { time: items[place].time(), ..line }));
+                        place
+                    }
+                    _ => {
+                        items.push(Item::Line(line));
+                        items.len() - 1
+                    }
+                };
+                let before = rows.list.clone();
+                let kept = rows.update(&items, first, view);
+                assert_eq!(rows.list, super::rows(&items, view.seen, &opened, &clock));
+                assert_eq!(rows.list[..kept], before[..kept]);
+            }
+        }
     }
 }

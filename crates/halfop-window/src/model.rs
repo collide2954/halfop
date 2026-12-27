@@ -6,7 +6,7 @@ use halfop_link::{
     Chat, Delivery, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
 };
 
-use crate::rows::{Item, is_new};
+use crate::rows::{Clock, Item, Rows, View, is_new};
 
 /// The number of lines in one request.
 const PAGE: u32 = 200;
@@ -25,6 +25,8 @@ pub struct Place {
 pub struct OpenChat {
     pub place: Place,
     pub items: Vec<Item>,
+    /// The first item that the rows do not show as it is now.
+    changed: usize,
     /// The last line that the user saw before the word "New". A chat without this word moves it on.
     pub seen: i64,
     /// A line that has the word "New" above it or further up. The word stays there until the user leaves the chat.
@@ -32,7 +34,7 @@ pub struct OpenChat {
     /// The last line that was visible since then.
     reached: i64,
     /// The rows of people whose names are visible.
-    pub opened: HashSet<i64>,
+    opened: HashSet<i64>,
     pub members: Vec<Member>,
     pub has_more: bool,
     /// An answer with lines is on its way.
@@ -148,6 +150,7 @@ impl Model {
             reached: chat.seen,
             place,
             items: Vec::new(),
+            changed: 0,
             opened: HashSet::new(),
             members: Vec::new(),
             has_more: false,
@@ -238,7 +241,9 @@ impl Model {
             }
             Notice::LineRemoved { network, chat, line } => {
                 let open = self.opened(&network, &chat)?;
-                open.items.retain(|item| !matches!(item, Item::Line(old) if old.id == line));
+                let place = open.place_of(line)?;
+                open.items.remove(place);
+                open.change(place);
                 Some(Change::Lines)
             }
             Notice::Returned { network, chat, text, reason } => {
@@ -254,14 +259,7 @@ impl Model {
             }
             Notice::Report { title, text } => Some(Change::Report { title, text }),
             Notice::History { network, chat, lines, has_more } => {
-                let open = self.opened(&network, &chat)?;
-                // Without a line, the next answer would be the same.
-                open.has_more = has_more && !lines.is_empty();
-                open.is_loading = false;
-                let is_first = !std::mem::replace(&mut open.is_ready, true);
-                open.mark(&lines, false);
-                open.items.splice(0..0, lines.into_iter().map(Item::Line));
-                Some(if is_first { Change::FirstLines } else { Change::OlderLines })
+                Some(self.opened(&network, &chat)?.add_older(lines, has_more))
             }
             Notice::Members { network, chat, members } => {
                 self.opened(&network, &chat)?.members = members;
@@ -276,6 +274,7 @@ impl Model {
                 if let (Some(network), Some(chat)) = (network, chat)
                     && let Some(open) = self.opened(&network, &chat)
                 {
+                    open.change(open.items.len());
                     open.items.push(Item::Problem { time: now, text });
                     return Some(Change::Lines);
                 }
@@ -364,12 +363,12 @@ impl OpenChat {
 
     /// Shows the new state of a line, if the chat has it.
     fn replace(&mut self, line: Line) -> bool {
-        let mut lines = self.items.iter_mut().filter_map(|item| match item {
-            Item::Line(old) => Some(old),
-            Item::Problem { .. } => None,
-        });
-        let old = lines.find(|old| old.id == line.id);
-        old.map(|old| *old = line).is_some()
+        let place = self.place_of(line.id);
+        if let Some(place) = place {
+            self.items[place] = Item::Line(line);
+            self.change(place);
+        }
+        place.is_some()
     }
 
     /// Adds a line at its time. A server can send old lines late.
@@ -381,6 +380,46 @@ impl OpenChat {
         };
         let place = self.items.iter().rposition(is_before).map_or(0, |place| place + 1);
         self.items.insert(place, Item::Line(line));
+        self.change(place);
+    }
+
+    /// Adds an answer with lines above the known ones.
+    fn add_older(&mut self, lines: Vec<Line>, has_more: bool) -> Change {
+        // Without a line, the next answer would be the same.
+        self.has_more = has_more && !lines.is_empty();
+        self.is_loading = false;
+        self.mark(&lines, false);
+        self.items.splice(0..0, lines.into_iter().map(Item::Line));
+        self.change(0);
+        if std::mem::replace(&mut self.is_ready, true) {
+            Change::OlderLines
+        } else {
+            Change::FirstLines
+        }
+    }
+
+    /// The changed lines are mostly at the end.
+    fn place_of(&self, line: i64) -> Option<usize> {
+        self.items.iter().rposition(|item| matches!(item, Item::Line(other) if other.id == line))
+    }
+
+    /// Takes note of an item that is another one now, or at another place.
+    pub fn change(&mut self, place: usize) {
+        self.changed = self.changed.min(place);
+    }
+
+    /// Shows the names of the people whose row starts with a line, or hides them again.
+    pub fn toggle_people(&mut self, first: i64) {
+        if !self.opened.remove(&first) {
+            self.opened.insert(first);
+        }
+        self.change(self.place_of(first).unwrap_or_default());
+    }
+
+    /// Brings the rows up to date, and returns the number of rows that stay at the top.
+    pub fn fill(&mut self, rows: &mut Rows, clock: &Clock) -> usize {
+        let first = std::mem::replace(&mut self.changed, self.items.len());
+        rows.update(&self.items, first, View { seen: Some(self.seen), opened: &self.opened, clock })
     }
 }
 

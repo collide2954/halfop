@@ -1,12 +1,13 @@
 //! Tests of the whole window, which play the background part.
 
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc;
 
 use halfop_link::{Chat, Delivery, Kind, Line, Member, Network};
 use tempfile::TempDir;
 
 use super::*;
+use crate::rows::Row;
 use crate::screen::{self, frames};
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -15,7 +16,7 @@ const SEEN: i64 = 10_000;
 
 struct Stage {
     window: Rc<Window>,
-    requests: Receiver<Request>,
+    requests: mpsc::Receiver<Request>,
     folder: TempDir,
 }
 
@@ -35,6 +36,11 @@ fn chat(name: &str) -> Chat {
         mentions: 0,
         seen: 0,
     }
+}
+
+fn find<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<W> {
+    let mut children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
+    widget.clone().downcast().ok().or_else(|| children.find_map(|child| find(&child)))
 }
 
 fn line(id: i64, kind: Kind) -> Line {
@@ -77,6 +83,7 @@ impl Stage {
 
     fn tell(&self, notice: Notice) {
         self.window.handle(Event::Notice(notice));
+        self.window.refresh();
     }
 
     fn wait(&self, what: &str, is_done: impl Fn(&Window) -> bool) {
@@ -114,14 +121,35 @@ impl Stage {
     }
 
     fn say(&self, id: i64) {
-        let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
-        self.tell(Notice::Line { network, chat, line: line(id, Kind::Message) });
+        self.tell(Self::message(id));
         frames(&self.window.frame, 3);
+    }
+
+    fn message(id: i64) -> Notice {
+        let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
+        Notice::Line { network, chat, line: line(id, Kind::Message) }
+    }
+
+    /// Sends notices as fast as the background part can, and returns the number of times that the list changed.
+    fn flood(&self, notices: impl Iterator<Item = Notice>) -> u32 {
+        let (sender, events) = async_channel::unbounded();
+        notices.for_each(|notice| sender.try_send(Event::Notice(notice)).unwrap());
+        let list = find::<gtk::ListView>(self.window.conversation.column.upcast_ref()).unwrap();
+        let count = Rc::new(Cell::new(0));
+        let changes = Rc::clone(&count);
+        let model = list.model().unwrap();
+        let handler = model.connect_items_changed(move |_, _, _, _| changes.set(changes.get() + 1));
+        glib::spawn_future_local(Window::follow(Rc::downgrade(&self.window), events));
+        self.wait("the events", |_| sender.is_empty());
+        frames(&self.window.frame, 5);
+        model.disconnect(handler);
+        count.get()
     }
 
     /// The message below the line "New".
     fn first_new(&self) -> Option<i64> {
-        let rows = self.window.rows();
+        let rows = self.window.rows.borrow();
+        let rows = rows.list();
         let place = rows.iter().position(|row| *row == Row::Unread)?;
         rows[place..].iter().find_map(|row| match row {
             Row::Message { line, .. } => Some(line.id),
@@ -210,12 +238,35 @@ fn folded_people_do_not_hide_what_came_before() {
             let start = first.max(before - i64::from(limit));
             stage.answer((start..before).map(history).collect(), start > first);
         }
-        let rows = stage.window.rows();
-        let count = rows.iter().filter(|row| matches!(row, Row::Message { .. })).count();
+        let rows = stage.window.rows.borrow();
+        let count = rows.list().iter().filter(|row| matches!(row, Row::Message { .. })).count();
         if count == 60 {
             break;
         }
         assert!(Instant::now() < end, "{requests} requests, and {count} messages are there");
     }
     assert!(requests <= 5, "{requests} requests");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn many_messages_at_once_need_few_updates() {
+    let stage = Stage::new();
+    stage.answer((SEEN - 999..=SEEN).map(|id| line(id, Kind::Message)).collect(), false);
+    frames(&stage.window.frame, 5);
+    let updates = stage.flood((SEEN + 1..=SEEN + 2_000).map(Stage::message));
+    // A computer of this test can be slow, but it takes more than four messages together.
+    assert!(updates <= 500, "{updates} updates");
+    let last = |window: &Window| window.conversation.last_visible() == Some(SEEN + 2_000);
+    stage.wait("the last message", last);
+
+    // The server has the waiting messages now.
+    let sent = |id| {
+        let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
+        let line = Line { is_own: true, ..line(id, Kind::Message) };
+        Notice::LineChanged { network, chat, line }
+    };
+    let updates = stage.flood((SEEN + 1_901..=SEEN + 2_000).map(sent));
+    assert!(updates <= 25, "{updates} updates");
+    stage.wait("the last message", last);
 }

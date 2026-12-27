@@ -15,14 +15,17 @@ use crate::rows::{self, Row};
 use crate::{address, person, text};
 
 /// A list whose rows are values. Only the changed rows are drawn again.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct List {
     pub view: gtk::ListView,
     store: gio::ListStore,
     /// The rows that GTK has made for messages. It uses each of them for many values.
     items: Items,
+    /// Fills one of these rows with its value.
+    fill: Option<Fill>,
 }
 
+type Fill = Rc<dyn Fn(&gtk::ListItem)>;
 type Items = Rc<RefCell<Vec<glib::WeakRef<gtk::ListItem>>>>;
 
 impl List {
@@ -34,7 +37,7 @@ impl List {
         );
         view.add_css_class(class);
         view.update_property(&[gtk::accessible::Property::Label(label)]);
-        Self { view, store, items: Rc::default() }
+        Self { view, store, items: Rc::default(), fill: None }
     }
 
     pub fn len(&self) -> u32 {
@@ -61,6 +64,12 @@ impl List {
         self.items.borrow().iter().filter_map(glib::WeakRef::upgrade).filter_map(visible).max()
     }
 
+    /// The place of the first row that has a property.
+    pub fn position<T: 'static>(&self, has: impl Fn(&T) -> bool) -> Option<usize> {
+        let mut rows = self.store.iter::<BoxedAnyObject>();
+        rows.position(|row| row.is_ok_and(|row| has(&row.borrow::<T>())))
+    }
+
     /// The distance from the top of an area around the list to a row, while GTK has made the row.
     pub fn top_of(&self, row: usize, area: &impl IsA<gtk::Widget>) -> Option<f64> {
         let items = self.items.borrow();
@@ -70,21 +79,39 @@ impl List {
         Some(f64::from(row.compute_bounds(area)?.y()))
     }
 
-    /// Shows the new values, and leaves the rows alone that stay the same.
-    pub fn show<T: Clone + PartialEq + 'static>(&self, new: &[T]) {
-        let old: Vec<T> = self
-            .store
-            .iter::<BoxedAnyObject>()
-            .flatten()
-            .map(|object| object.borrow::<T>().clone())
-            .collect();
-        let (start, removed, added) = rows::change(&old, new);
-        if removed == 0 && added.is_empty() {
-            return;
-        }
-        let added: Vec<_> = added.iter().cloned().map(BoxedAnyObject::new).collect();
+    /// Shows the new values after the first ones, which stay. Of the others, it leaves the rows alone that are the same.
+    pub fn show<T: Clone + PartialEq + 'static>(&self, stay: usize, new: &[T]) {
         let number = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
-        self.store.splice(number(start), number(removed), &added);
+        let is_same = |place: usize, new: &T| {
+            let old = self.store.item(number(stay + place)).and_downcast::<BoxedAnyObject>();
+            old.is_some_and(|old| *old.borrow::<T>() == *new)
+        };
+        let count = self.store.iter::<glib::Object>().len().saturating_sub(stay);
+        let (start, removed, added) = rows::change(count, new, is_same);
+        // A list that gets other rows for all visible ones can lose its place, so a row takes its new value if it can.
+        let kept = if self.fill.is_some() { removed.min(added.len()) } else { 0 };
+        let (start, removed) = (stay + start + kept, removed - kept);
+        let (changed, added) = added.split_at(kept);
+        self.replace(number(start - kept), changed);
+        if removed > 0 || !added.is_empty() {
+            let added: Vec<_> = added.iter().cloned().map(BoxedAnyObject::new).collect();
+            self.store.splice(number(start), number(removed), &added);
+        }
+    }
+
+    /// Gives new values to the rows from a place on.
+    fn replace<T: Clone + 'static>(&self, start: u32, new: &[T]) {
+        let mut end = start;
+        for (place, new) in (start..).zip(new) {
+            if let Some(object) = self.store.item(place).and_downcast::<BoxedAnyObject>() {
+                object.replace(new.clone());
+            }
+            end = place + 1;
+        }
+        let Some(fill) = &self.fill else { return };
+        let items = self.items.borrow();
+        let made = items.iter().filter_map(glib::WeakRef::upgrade);
+        made.filter(|item| (start..end).contains(&item.position())).for_each(|item| fill(&item));
     }
 }
 
@@ -227,7 +254,7 @@ pub fn messages(
     });
     let layout = layout.clone();
     let settle: Rc<dyn Fn(Settle, Vec<i64>)> = Rc::new(settle);
-    let show = Rc::new(move |item: &gtk::ListItem| {
+    let fill: Fill = Rc::new(move |item: &gtk::ListItem| {
         let (Some(object), Some(row)) =
             (item.item().and_downcast::<BoxedAnyObject>(), item.child().and_downcast::<gtk::Box>())
         else {
@@ -239,7 +266,7 @@ pub fn messages(
             add_buttons(&row, text, lines, &settle);
         }
     });
-    let bound = Rc::clone(&show);
+    let (bound, colored) = (Rc::clone(&fill), Rc::clone(&fill));
     factory.connect_bind(move |_, item| {
         if let Some(item) = item.downcast_ref() {
             bound(item);
@@ -250,10 +277,10 @@ pub fn messages(
     color::connect_changed(move || {
         let Some(items) = shown.upgrade() else { return };
         for item in items.borrow().iter().filter_map(glib::WeakRef::upgrade) {
-            show(&item);
+            colored(&item);
         }
     });
-    List { items, ..List::new(&factory, "messages", &gettext("Messages")) }
+    List { items, fill: Some(fill), ..List::new(&factory, "messages", &gettext("Messages")) }
 }
 
 /// Few messages have a problem, so only their rows get these widgets.
@@ -488,7 +515,7 @@ pub const fn arrow(is_folded: bool) -> &'static str {
 }
 
 /// The list of the people in a channel.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Members {
     pub view: gtk::ListView,
     list: List,
@@ -496,7 +523,7 @@ pub struct Members {
 
 impl Members {
     pub fn show(&self, members: &[Member], own_nick: &str, folded: &BTreeSet<String>) {
-        self.list.show(&member_rows(members, own_nick, folded));
+        self.list.show(0, &member_rows(members, own_nick, folded));
     }
 }
 

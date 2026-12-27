@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
+use async_channel::Receiver;
 use gettextrs::gettext;
 use gtk::{gio, glib};
 use halfop_link::{Network, Notice, Request, State};
@@ -26,7 +27,7 @@ use crate::menu::{self, Choice, NetworkMenu};
 use crate::mistake::{self, Details};
 use crate::model::{Background, Change, Model, OpenChat, Place};
 use crate::networks::Networks;
-use crate::rows::{Clock, Row, rows};
+use crate::rows::{Clock, Rows};
 use crate::sending::{self, Plan};
 use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
@@ -40,6 +41,10 @@ const RESTART_LIMIT: Duration = Duration::from_secs(8);
 const DRAFT_PAUSE: Duration = Duration::from_secs(1);
 /// How long the window offers a new connection after a change, in seconds.
 const RECONNECT_TIME: u32 = 15;
+/// How long the window works on events before it lets the display draw, and how long it waits for that. Without a wait,
+/// a busy chat would leave no time for a click.
+const WORK: Duration = Duration::from_millis(8);
+const WORK_PAUSE: Duration = Duration::from_millis(4);
 /// The number of chats that a jump offers in the order of their use.
 const MOST_CHATS: usize = 20;
 
@@ -47,6 +52,9 @@ pub struct Window {
     pub frame: adw::ApplicationWindow,
     link: Link,
     model: RefCell<Model>,
+    /// The rows of the open chat.
+    rows: RefCell<Rows>,
+    old: Cell<Old>,
     clock: RefCell<Clock>,
     toasts: adw::ToastOverlay,
     pages: gtk::Stack,
@@ -86,6 +94,14 @@ pub struct Window {
     wanted_line: Cell<Option<i64>>,
 }
 
+/// The parts of the window that do not show the last events yet.
+#[derive(Clone, Copy, Debug, Default)]
+struct Old {
+    has_chats: bool,
+    has_members: bool,
+    has_lines: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Blank,
@@ -97,14 +113,39 @@ impl Window {
     pub fn new(app: &adw::Application) -> Rc<Self> {
         let (events, receiver) = async_channel::unbounded();
         let window = Self::with(app, Link::open(events), Memory::of_user());
-        let weak = Rc::downgrade(&window);
-        glib::spawn_future_local(async move {
-            while let Ok(event) = receiver.recv().await {
-                let Some(window) = weak.upgrade() else { break };
+        glib::spawn_future_local(Self::follow(Rc::downgrade(&window), receiver));
+        window
+    }
+
+    /// Follows the background part. In a busy chat, many events wait here, and the window shows them together.
+    async fn follow(window: Weak<Self>, events: Receiver<Event>) {
+        while let Ok(event) = events.recv().await {
+            let Some(window) = window.upgrade() else { break };
+            let start = Instant::now();
+            window.handle(event);
+            while start.elapsed() < WORK
+                && let Ok(event) = events.try_recv()
+            {
                 window.handle(event);
             }
-        });
-        window
+            window.refresh();
+            drop(window);
+            glib::timeout_future(WORK_PAUSE).await;
+        }
+    }
+
+    /// Shows what the last events changed.
+    fn refresh(self: &Rc<Self>) {
+        let old = self.old.take();
+        if old.has_chats {
+            self.show_sidebar();
+        }
+        if old.has_members {
+            self.show_members();
+        }
+        if old.has_lines {
+            self.show_lines();
+        }
     }
 
     fn with(app: &adw::Application, link: Link, memory: Memory) -> Rc<Self> {
@@ -170,6 +211,8 @@ impl Window {
             frame,
             link,
             model: RefCell::default(),
+            rows: RefCell::default(),
+            old: Cell::default(),
             clock: RefCell::new(Clock { zone: glib::TimeZone::local(), has_24_hours: true }),
             toasts,
             pages,
@@ -377,6 +420,10 @@ impl Window {
             let has_24_hours = settings.string("clock-format") != "12h";
             window.clock.borrow_mut().has_24_hours = has_24_hours;
             window.conversation.set_twelve_hours(!has_24_hours);
+            // Each row has a time.
+            if let Some(open) = &mut window.model.borrow_mut().open {
+                open.change(0);
+            }
             window.show_lines();
             window.show_status();
         };
@@ -472,6 +519,10 @@ impl Window {
     fn handle(self: &Rc<Self>, event: Event) {
         match event {
             Event::Notice(notice) => {
+                // Older lines keep the place of the visible ones, so these have to be there first.
+                if matches!(notice, Notice::History { .. }) {
+                    self.refresh();
+                }
                 self.forget_drafts(&notice);
                 let now = glib::real_time() / 1000;
                 let is_read = self.frame.is_active() && self.conversation.shows_end();
@@ -487,19 +538,27 @@ impl Window {
                         self.show_sidebar();
                     }
                     Some(Change::Network { name, old }) => self.show_network(&name, old.as_deref()),
-                    Some(Change::Sidebar) => self.show_sidebar(),
+                    Some(Change::Sidebar) => {
+                        self.old.update(|old| Old { has_chats: true, ..old });
+                    }
                     Some(Change::FirstLines) => {
                         self.show_waiting();
-                        self.conversation.open(&self.rows());
+                        self.fill_rows();
+                        self.conversation.open(self.rows.borrow().list());
                         self.conversation.report();
                         self.follow_line();
                     }
-                    Some(Change::Lines) => self.show_lines(),
+                    Some(Change::Lines) => {
+                        self.old.update(|old| Old { has_lines: true, ..old });
+                    }
                     Some(Change::OlderLines) => {
-                        self.conversation.show_older(&self.rows());
+                        self.fill_rows();
+                        self.conversation.show_older(self.rows.borrow().list());
                         self.follow_line();
                     }
-                    Some(Change::Members) => self.show_members(),
+                    Some(Change::Members) => {
+                        self.old.update(|old| Old { has_members: true, ..old });
+                    }
                     Some(Change::Open(place)) => {
                         // A person who writes stays where they are.
                         if self.conversation.field.text().trim().is_empty() {
@@ -743,6 +802,7 @@ impl Window {
         for request in requests {
             self.link.send(request);
         }
+        self.rows.take();
         self.conversation.clear();
         self.show_members();
         self.show_chats();
@@ -965,11 +1025,15 @@ impl Window {
         }
     }
 
-    fn rows(&self) -> Vec<Row> {
-        let model = self.model.borrow();
-        model.open.as_ref().map_or_else(Vec::new, |open| {
-            rows(&open.items, Some(open.seen), &open.opened, &self.clock.borrow())
-        })
+    /// Brings the rows of the open chat up to date, and returns the number of rows that stay at the top.
+    fn fill_rows(&self) -> usize {
+        let mut model = self.model.borrow_mut();
+        let mut rows = self.rows.borrow_mut();
+        let Some(open) = &mut model.open else {
+            *rows = Rows::default();
+            return 0;
+        };
+        open.fill(&mut rows, &self.clock.borrow())
     }
 
     fn show_waiting(&self) {
@@ -979,7 +1043,8 @@ impl Window {
 
     fn show_lines(&self) {
         let is_ready = self.model.borrow().open.as_ref().is_some_and(|open| open.is_ready);
-        self.conversation.show(&self.rows(), is_ready);
+        let stay = self.fill_rows();
+        self.conversation.show(stay, &self.rows.borrow().list()[stay..], is_ready);
         self.show_waiting();
         self.conversation.report();
     }
@@ -1019,12 +1084,11 @@ impl Window {
     }
 
     fn toggle_people(&self, first: i64) {
-        if let Some(open) = &mut self.model.borrow_mut().open
-            && !open.opened.remove(&first)
-        {
-            open.opened.insert(first);
+        if let Some(open) = &mut self.model.borrow_mut().open {
+            open.toggle_people(first);
         }
-        self.conversation.show_in_place(&self.rows());
+        self.fill_rows();
+        self.conversation.show_in_place(self.rows.borrow().list());
     }
 
     fn show_members(&self) {
