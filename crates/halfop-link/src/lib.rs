@@ -45,6 +45,12 @@ pub enum Request {
     Connect {
         network: String,
     },
+    /// Connects with another account or password after the server refused the login.
+    LogIn {
+        network: String,
+        account: String,
+        password: Password,
+    },
     Disconnect {
         network: String,
     },
@@ -57,13 +63,13 @@ pub enum Request {
         network: String,
         chat: String,
     },
-    /// Sends a text, or runs a command such as `/me waves`.
+    /// Sends a message, or runs a command such as `/me waves`.
     Say {
         network: String,
         chat: String,
         text: String,
     },
-    /// Asks for the newest lines, or for those before a line.
+    /// Requests the newest lines, or for those before a line.
     History {
         network: String,
         chat: String,
@@ -188,6 +194,8 @@ impl Debug for Password {
 pub struct Network {
     pub name: String,
     pub nick: String,
+    /// The account for the login, if there is one.
+    pub account: Option<String>,
     pub state: State,
     pub chats: Vec<Chat>,
 }
@@ -220,7 +228,7 @@ pub struct Chat {
     pub topic: String,
     /// The number of messages that the user has not seen.
     pub unread: u32,
-    /// How many of these mention the user.
+    /// The number of these that mention the user.
     pub mentions: u32,
     /// The last line that the user has seen.
     pub seen: i64,
@@ -269,7 +277,7 @@ pub enum Kind {
     },
     Mode,
     Topic,
-    /// A text of the server on the page of the network.
+    /// A notice from the server on the page of the network.
     Server,
 }
 

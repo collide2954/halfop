@@ -218,6 +218,9 @@ impl Hub {
                     self.connect(index, now);
                 }
             }
+            Request::LogIn { network, account, password } => {
+                self.log_in(window, &network, account, password, now);
+            }
             Request::Disconnect { network } => {
                 if let Some(index) = self.find(&network) {
                     self.disconnect(index, now);
@@ -318,6 +321,31 @@ impl Hub {
         self.connect(index, now);
     }
 
+    /// Keeps the new login, and connects with it.
+    fn log_in(
+        &mut self,
+        window: WindowId,
+        name: &str,
+        account: String,
+        password: Password,
+        now: Moment,
+    ) {
+        let Some(index) = self.find(name) else { return };
+        let settings =
+            NetworkSettings { account: Some(account), ..self.networks[index].settings.clone() };
+        if let Err(error) = self.file.set_network(settings.clone()) {
+            self.problem(Some(window), Some(name), None, error.to_string());
+            return;
+        }
+        self.networks[index].settings = settings;
+        self.effects.push_back(Effect::StorePassword { network: name.to_owned(), password });
+        if self.networks[index].connection.is_some() {
+            self.disconnect(index, now);
+        }
+        self.networks[index].attempts = 0;
+        self.connect(index, now);
+    }
+
     fn remove_network(&mut self, window: WindowId, name: &str, now: Moment) {
         let Some(index) = self.find(name) else { return };
         if let Err(error) = self.file.remove_network(name) {
@@ -374,7 +402,7 @@ impl Hub {
                 self.open(index, connection, Some(Login { account, password }));
             }
             Ok(None) => {
-                let reason = "The keyring has no password for this network".to_owned();
+                let reason = "The keyring lacks a password for this network".to_owned();
                 self.refuse(index, reason, now);
             }
             Err(error) => self.refuse(index, format!("The keyring cannot be read: {error}"), now),
@@ -493,7 +521,7 @@ impl Hub {
         };
         if channel.is_empty() || name.contains([' ', ',', '\u{7}']) {
             let network = network.settings.name.clone();
-            let text = "The name of a channel has no space or comma".to_owned();
+            let text = "The name of a channel cannot contain a space or a comma".to_owned();
             self.problem(Some(window), Some(&network), None, text);
             return;
         }
@@ -864,6 +892,7 @@ impl NetworkState {
         Network {
             name: self.settings.name.clone(),
             nick: self.client.nick().to_owned(),
+            account: self.settings.account.clone(),
             state: self.state.clone(),
             chats: self.chats.iter().map(|chat| chat.chat.clone()).collect(),
         }

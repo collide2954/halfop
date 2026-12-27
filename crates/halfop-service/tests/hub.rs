@@ -256,6 +256,40 @@ fn a_refused_login_waits_for_the_user() {
 }
 
 #[test]
+fn a_new_password_ends_a_refused_login() {
+    let mut world = World::empty();
+    let settings = NetworkSettings { account: Some("ada".to_owned()), ..network() };
+    world.request(Request::AddNetwork { settings, password: None });
+    world.act(|hub, _, now| hub.password(ConnectionId(1), Ok(None), now));
+
+    let (network, password) = ("Test".to_owned(), Password("right".to_owned()));
+    world.request(Request::LogIn {
+        network: network.clone(),
+        account: "lovelace".to_owned(),
+        password: password.clone(),
+    });
+    let store = Effect::StorePassword { network: network.clone(), password: password.clone() };
+    let load = Effect::LoadPassword { connection: ConnectionId(2), network };
+    let place = |effect| world.effects.iter().position(|other| *other == effect).unwrap();
+    assert!(place(store) < place(load));
+    assert_eq!(world.state(), &State::Connecting);
+    world.act(|hub, _, now| hub.password(ConnectionId(2), Ok(Some(password)), now));
+    world.connect();
+    world.receive(":irc.test CAP * LS :sasl");
+    world.receive(":irc.test CAP * ACK :sasl");
+    world.receive("AUTHENTICATE +");
+    assert_eq!(world.sent().last().unwrap(), "AUTHENTICATE bG92ZWxhY2UAbG92ZWxhY2UAcmlnaHQ=");
+
+    // The next start of the background part has the new account too.
+    world.restart();
+    assert!(world.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Notice { notice: Notice::Networks { networks }, .. }
+            if networks[0].account.as_deref() == Some("lovelace")
+    )));
+}
+
+#[test]
 fn a_message_is_stored_and_counted_until_the_user_sees_it() {
     let mut world = World::online();
     world.receive(":ben!b@test PRIVMSG #rust :hello");
