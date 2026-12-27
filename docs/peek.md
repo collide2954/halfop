@@ -5,7 +5,8 @@ you have not read.
 
 There are three ways to open it:
 
-- Hold `Alt` and click on the chat in the list, or press `Alt+Enter` there.
+- Hold `Alt` and click on the chat in the list. With the keyboard, go to it with `Ctrl+Down` and `Ctrl+Up`, which do not
+  open the chats on the way, and press `Alt+Enter`.
 - Press `Ctrl+K`, choose the chat, and press `Alt+Enter`.
 - Choose "Peek" in the menu of the chat. A right click opens this menu, and so do `Shift+F10` and the menu key.
 
