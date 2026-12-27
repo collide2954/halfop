@@ -91,7 +91,20 @@ impl Clock {
         self.format(time, if self.has_24_hours { "%H:%M" } else { "%l:%M %p" })
     }
 
-    fn exact(&self, time: i64) -> String {
+    /// The time of a line from today, and the day of an older one. The year is only there if it is another one.
+    pub fn short(&self, time: i64, now: i64) -> String {
+        if self.format(time, "%F") == self.format(now, "%F") {
+            self.minute(time)
+        } else if self.format(time, "%Y") == self.format(now, "%Y") {
+            // Translators: The day of an older message in a narrow column, such as "24 Dec".
+            self.format(time, &gettext("%e %b"))
+        } else {
+            // Translators: The day of a message from another year in a narrow column, such as "24 Dec 2025".
+            self.format(time, &gettext("%e %b %Y"))
+        }
+    }
+
+    pub fn exact(&self, time: i64) -> String {
         self.format(time, if self.has_24_hours { "%x %H:%M:%S" } else { "%x %l:%M:%S %p" })
     }
 

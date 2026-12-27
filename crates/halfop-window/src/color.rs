@@ -4,6 +4,9 @@ use adw::prelude::*;
 use gtk::glib;
 
 /// Red, green and blue.
+/// The part of the accent color behind a text that a search found.
+pub const MARK: f32 = 0.25;
+
 pub type Color = [u8; 3];
 
 /// The colors of the codes 0 to 98, from <https://modern.ircdocs.horse/formatting.html>.

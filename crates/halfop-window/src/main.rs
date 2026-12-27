@@ -21,9 +21,12 @@ mod mistake;
 mod model;
 mod networks;
 mod person;
+mod results;
 mod rows;
 #[cfg(test)]
 mod screen;
+mod search;
+mod search_page;
 mod sending;
 mod setup;
 mod sidebar;
@@ -68,6 +71,7 @@ fn main() -> glib::ExitCode {
             ("win.previous-chat", "<Alt>Up"),
             ("win.members", "F9"),
             ("win.jump", "<Control>k"),
+            ("win.search", "<Control>f"),
         ] {
             app.set_accels_for_action(action, &[keys]);
         }

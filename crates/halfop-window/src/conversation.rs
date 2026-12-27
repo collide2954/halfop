@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
@@ -15,6 +16,8 @@ use crate::rows::Row;
 const NEAR: f64 = 24.0;
 /// The number of attempts to reach a row. A second one is necessary only when the window changes during the first.
 const JUMPS: u32 = 5;
+/// The time in which the message that the user wanted to see stands out.
+const ATTENTION: Duration = Duration::from_secs(2);
 
 /// Where a jump goes.
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +40,17 @@ pub struct Handlers {
     pub stop: Box<dyn Fn()>,
     /// Other messages are visible now.
     pub moved: Box<dyn Fn()>,
+    /// The user wants to go on to the newest messages, which are not loaded.
+    pub go_on: Box<dyn Fn()>,
+}
+
+/// The new messages below the visible ones.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct News {
+    pub count: u32,
+    /// The first of them, if it is loaded.
+    pub first: i64,
+    pub is_for_user: bool,
 }
 
 pub struct Conversation {
@@ -54,18 +68,23 @@ pub struct Conversation {
     first_new: Cell<i64>,
     /// The list follows new messages.
     follows: Cell<bool>,
+    /// The last row is the newest message of the chat.
+    has_end: Cell<bool>,
     /// The aim of the current jump. A jump needs several frames, and a hidden chat waits with it.
     aim: Cell<Option<Aim>>,
+    /// The message that stands out after the jump.
+    target: Cell<Option<i64>>,
     /// The number of the current jump, because another one can replace it.
     jump: Cell<u32>,
     /// A report about other visible messages waits for the next frame.
     is_reporting: Cell<bool>,
     moved: Box<dyn Fn()>,
+    go_on: Box<dyn Fn()>,
 }
 
 impl Conversation {
     pub fn new(layout: &Layout, handlers: Handlers) -> Rc<Self> {
-        let Handlers { open_people, send, settle, stop, moved } = handlers;
+        let Handlers { open_people, send, settle, stop, moved, go_on } = handlers;
         let conversation = Rc::new_cyclic(|weak: &Weak<Self>| {
             let messages = lists::messages(layout, open_people, settle);
             // A short conversation stands directly above the field, as a long one does.
@@ -84,7 +103,7 @@ impl Conversation {
             let news_text = adw::ButtonContent::builder().icon_name("go-down-symbolic").build();
             let news = gtk::Button::builder()
                 .child(&news_text)
-                .tooltip_text(gettext("Go to the first new message"))
+                .tooltip_text(gettext("Go to the new messages"))
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::End)
                 .css_classes(["news"])
@@ -120,10 +139,13 @@ impl Conversation {
                 news_text,
                 first_new: Cell::default(),
                 follows: Cell::new(true),
+                has_end: Cell::new(true),
                 aim: Cell::default(),
+                target: Cell::default(),
                 jump: Cell::default(),
                 is_reporting: Cell::default(),
                 moved,
+                go_on,
             }
         });
         conversation.connect();
@@ -173,6 +195,14 @@ impl Conversation {
         self.column.add_controller(keys);
     }
 
+    /// Takes note of whether the last row is the newest message. Without it, the list does not follow new rows.
+    pub fn set_end(&self, has_end: bool) {
+        self.has_end.set(has_end);
+        if !has_end {
+            self.follows.set(false);
+        }
+    }
+
     /// Whether the user reads the newest messages.
     pub fn follows(&self) -> bool {
         self.follows.get() && self.aim.get().is_none()
@@ -200,6 +230,11 @@ impl Conversation {
         self.aim.get().is_none() && adjustment.value() < adjustment.page_size()
     }
 
+    /// Whether the messages below the last one are needed soon.
+    pub fn is_near_end(&self) -> bool {
+        self.aim.get().is_none() && self.to_end() < self.scroll.vadjustment().page_size()
+    }
+
     pub fn set_twelve_hours(&self, is_twelve: bool) {
         if is_twelve {
             self.messages.view.add_css_class("twelve");
@@ -211,9 +246,10 @@ impl Conversation {
     /// Removes the messages of the last chat, before those of the next one come.
     pub fn clear(&self) {
         self.stop_jump();
+        self.has_end.set(true);
         self.follows.set(true);
         self.show(0, &[], false);
-        self.show_news(0, 0, false);
+        self.show_news(News::default());
     }
 
     /// Shows the rows after the first ones, which stay. An answer with an empty list is ready too.
@@ -258,12 +294,18 @@ impl Conversation {
         self.follows.set(follows);
     }
 
-    /// Offers the new messages below the visible ones. `first` is the first of them.
-    pub fn show_news(&self, count: u32, first: i64, is_for_user: bool) {
+    /// Offers the new messages below the visible ones, and the way back from an old part of the chat.
+    pub fn show_news(&self, news: News) {
+        let News { count, first, is_for_user } = news;
         self.first_new.set(first);
-        self.news.set_visible(count > 0 && !self.follows());
-        // Translators: A button that goes to the new messages below the visible ones.
-        let text = ngettext("%d new", "%d new", count).replace("%d", &count.to_string());
+        self.news.set_visible(!self.follows() && (count > 0 || !self.has_end.get()));
+        let text = if count > 0 {
+            // Translators: A button that goes to the new messages below the visible ones.
+            ngettext("%d new", "%d new", count).replace("%d", &count.to_string())
+        } else {
+            // Translators: A button that goes from an old part of a chat to its newest messages.
+            gettext("Newest")
+        };
         self.news_text.set_label(&text);
         self.news.update_property(&[gtk::accessible::Property::Label(&text)]);
         self.news.set_css_classes(if is_for_user {
@@ -274,8 +316,17 @@ impl Conversation {
     }
 
     pub fn go_to_end(self: &Rc<Self>) {
+        if self.has_end.get() {
+            self.show_end();
+        } else {
+            (self.go_on)();
+        }
+    }
+
+    /// Shows the last row, whether it is the newest message or not.
+    fn show_end(self: &Rc<Self>) {
         self.stop_jump();
-        self.follows.set(true);
+        self.follows.set(self.has_end.get());
         self.scroll_to_end();
         self.news.set_visible(false);
         self.report();
@@ -294,11 +345,26 @@ impl Conversation {
         }
     }
 
-    /// Goes to a message, and to the one above it, which says what it answers. One that is gone changes nothing.
+    /// Goes to a message, and to the one above it, which says what it answers. The message stands out for a moment.
     pub fn go_to_line(self: &Rc<Self>, id: i64) {
-        if let Some(row) = self.row_of(id) {
-            self.go_to(Aim { row, top: row.saturating_sub(1) });
-        }
+        let Some(row) = self.row_of(id) else { return };
+        self.target.set(Some(id));
+        self.go_to(Aim { row, top: row.saturating_sub(1) });
+    }
+
+    /// Shows which message the user wanted to see.
+    fn show_target(&self) {
+        let Some(id) = self.target.take() else { return };
+        let Some(line) = self.row_of(id).and_then(|row| self.messages.line_of(row)) else {
+            return;
+        };
+        line.add_css_class("target");
+        let line = line.downgrade();
+        glib::timeout_add_local_once(ATTENTION, move || {
+            if let Some(line) = line.upgrade() {
+                line.remove_css_class("target");
+            }
+        });
     }
 
     fn row_of(&self, id: i64) -> Option<usize> {
@@ -307,7 +373,9 @@ impl Conversation {
     }
 
     fn go_to_news(self: &Rc<Self>) {
-        if let Some(row) = self.row_of(self.first_new.get()) {
+        if !self.has_end.get() {
+            (self.go_on)();
+        } else if let Some(row) = self.row_of(self.first_new.get()) {
             self.go_to(Aim { row, top: row });
         }
         // The button goes away, so the focus needs another place.
@@ -329,7 +397,7 @@ impl Conversation {
         self.scroll_to_end();
         self.after_step(move |conversation| {
             if conversation.fits_from(aim.row) {
-                conversation.go_to_end();
+                conversation.show_end();
                 return;
             }
             let last = conversation.messages.len().saturating_sub(1);
@@ -337,7 +405,7 @@ impl Conversation {
             conversation.messages.view.scroll_to(top, gtk::ListScrollFlags::NONE, None);
             conversation.after_step(move |conversation| {
                 if conversation.fits_from(aim.row) {
-                    conversation.go_to_end();
+                    conversation.show_end();
                 } else if tries > 1 && !conversation.is_at_top(aim.top) {
                     // The window has another size now, but the list keeps the row where it was.
                     conversation.jump(aim, tries - 1);
@@ -381,7 +449,7 @@ impl Conversation {
         if self.aim.get().is_some() {
             return;
         }
-        self.follows.set(self.to_end() <= NEAR);
+        self.follows.set(self.has_end.get() && self.to_end() <= NEAR);
         self.report();
     }
 
@@ -396,6 +464,7 @@ impl Conversation {
                 conversation.is_reporting.set(false);
                 // The user sees nothing in a hidden chat and during a jump. Both report again at their end.
                 if conversation.messages.view.is_mapped() && conversation.aim.get().is_none() {
+                    conversation.show_target();
                     (conversation.moved)();
                 }
             }
@@ -422,6 +491,8 @@ mod tests {
         items: Vec<Item>,
         /// How often the conversation reported other visible messages.
         reports: Rc<Cell<u32>>,
+        /// How often the user wanted to go on to the newest messages.
+        wishes: Rc<Cell<u32>>,
     }
 
     impl Drop for Talk {
@@ -436,16 +507,20 @@ mod tests {
             let layout = Layout::default();
             let reports = Rc::new(Cell::new(0));
             let counted = Rc::clone(&reports);
+            let wishes = Rc::new(Cell::new(0));
+            let asked = Rc::clone(&wishes);
             let handlers = Handlers {
                 open_people: Box::new(|_| ()),
                 send: Box::new(|| ()),
                 settle: Box::new(|_, _| ()),
                 stop: Box::new(|| ()),
                 moved: Box::new(move || counted.set(counted.get() + 1)),
+                go_on: Box::new(move || asked.set(asked.get() + 1)),
             };
             let conversation = Conversation::new(&layout, handlers);
             let window = gtk::Window::builder().child(&conversation.column).build();
-            let mut talk = Self { window, conversation, layout, items: Vec::new(), reports };
+            let mut talk =
+                Self { window, conversation, layout, items: Vec::new(), reports, wishes };
             talk.window.set_default_size(700, 500);
             talk.window.present();
             for _ in 0..count {
@@ -610,6 +685,58 @@ mod tests {
             frames(&talk.window, 10);
             assert!((place.value() - before).abs() < 1.0, "an unknown line changes nothing");
         }
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn the_line_that_the_user_wants_stands_out_for_a_moment() {
+        let talk = Talk::new(300);
+        let is_marked = |id| {
+            let row = talk.conversation.row_of(id).unwrap();
+            let line = talk.conversation.messages.line_of(row);
+            line.is_some_and(|line| line.has_css_class("line") && line.has_css_class("target"))
+        };
+        for id in [150, 299] {
+            talk.conversation.go_to_line(id);
+            frames(&talk.window, 10);
+            assert!(is_marked(id), "line {id}");
+            assert!(!is_marked(id - 1), "the line above {id}");
+        }
+        let end = Instant::now() + 2 * ATTENTION;
+        while is_marked(299) && Instant::now() < end {
+            frames(&talk.window, 1);
+        }
+        assert!(!is_marked(299));
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn an_old_part_of_a_chat_never_follows_new_rows() {
+        let mut talk = Talk::new(300);
+        let place = talk.conversation.scroll.vadjustment();
+        talk.conversation.set_end(false);
+        talk.conversation.go_to_line(299);
+        frames(&talk.window, 10);
+        assert!(talk.conversation.is_near_end());
+        assert!(!talk.conversation.shows_end(), "newer messages are only in the history");
+        talk.conversation.show_news(News::default());
+        assert!(talk.conversation.news.is_visible(), "the way back to them");
+        let before = place.value();
+        for _ in 0..50 {
+            talk.add("ben", "text");
+        }
+        talk.conversation.show(0, &talk.rows(), true);
+        frames(&talk.window, 5);
+        assert!((place.value() - before).abs() < 1.0, "{} is not {before}", place.value());
+        assert_eq!(talk.wishes.get(), 0);
+        talk.conversation.go_to_end();
+        talk.conversation.news.emit_clicked();
+        assert_eq!(talk.wishes.get(), 2);
+        // The rest has come, so the end is the end of the chat again.
+        talk.conversation.set_end(true);
+        talk.conversation.go_to_end();
+        frames(&talk.window, 5);
+        assert!(talk.conversation.shows_end());
     }
 
     #[gtk::test]

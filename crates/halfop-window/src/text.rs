@@ -49,8 +49,18 @@ struct Piece {
 
 /// Reads the codes of IRC for styles and colors, and finds the links.
 pub fn markup(text: &str, theme: Theme) -> String {
-    let mut result = String::with_capacity(text.len() + 16);
-    for piece in pieces(text) {
+    write(pieces(text), theme)
+}
+
+/// The same without links, for a text that is a button itself.
+pub fn plain_markup(text: &str, theme: Theme) -> String {
+    let plain = |piece: Piece| Piece { link: None, ..piece };
+    write(pieces(text).into_iter().map(plain), theme)
+}
+
+fn write(pieces: impl IntoIterator<Item = Piece>, theme: Theme) -> String {
+    let mut result = String::new();
+    for piece in pieces {
         let tags = STYLES.iter().zip(piece.style.is_on).filter(|(_, is_on)| *is_on);
         let tags = tags.map(|((_, tag), _)| tag);
         // A link has the color of a link, so everyone can see what it is.

@@ -72,11 +72,20 @@ impl List {
 
     /// The distance from the top of an area around the list to a row, while GTK has made the row.
     pub fn top_of(&self, row: usize, area: &impl IsA<gtk::Widget>) -> Option<f64> {
+        Some(f64::from(self.widget_of(row)?.compute_bounds(area)?.y()))
+    }
+
+    /// The time, the nick and the text of a row, without the rule that can stand in their place.
+    pub fn line_of(&self, row: usize) -> Option<gtk::Widget> {
+        self.widget_of(row)?.first_child()
+    }
+
+    /// The widget that shows a row at the moment.
+    fn widget_of(&self, row: usize) -> Option<gtk::Widget> {
         let items = self.items.borrow();
         let mut items = items.iter().filter_map(glib::WeakRef::upgrade);
         let item = items.find(|item| usize::try_from(item.position()) == Ok(row))?;
-        let row = item.child().filter(WidgetExt::is_mapped)?;
-        Some(f64::from(row.compute_bounds(area)?.y()))
+        item.child().filter(WidgetExt::is_mapped)
     }
 
     /// Shows the new values after the first ones, which stay. Of the others, it leaves the rows alone that are the same.
@@ -115,6 +124,21 @@ impl List {
     }
 }
 
+/// Puts new values into a store, and leaves those alone that stay the same.
+pub fn replace<T: Clone + PartialEq + 'static>(store: &gio::ListStore, new: &[T]) {
+    let number = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let is_same = |place: usize, new: &T| {
+        let old = store.item(number(place)).and_downcast::<BoxedAnyObject>();
+        old.is_some_and(|old| *old.borrow::<T>() == *new)
+    };
+    let count = store.iter::<glib::Object>().len();
+    let (start, removed, added) = rows::change(count, new, is_same);
+    if removed > 0 || !added.is_empty() {
+        let added: Vec<_> = added.iter().cloned().map(BoxedAnyObject::new).collect();
+        store.splice(number(start), number(removed), &added);
+    }
+}
+
 fn label(class: &str) -> gtk::Label {
     // The texts of a row share one baseline, although the time is smaller.
     gtk::Label::builder().css_classes([class]).yalign(0.0).valign(gtk::Align::BaselineFill).build()
@@ -138,11 +162,11 @@ impl Layout {
         });
     }
 
-    fn add(&self, body: &gtk::Box) {
+    pub fn add(&self, body: &gtk::Box) {
         self.bodies.borrow_mut().push(body.downgrade());
     }
 
-    fn arrange(&self, body: &gtk::Box) {
+    pub fn arrange(&self, body: &gtk::Box) {
         let is_narrow = self.is_narrow.get();
         let Some(nick) = body.first_child().and_downcast::<gtk::Label>() else { return };
         let has_nick = !nick.text().is_empty();

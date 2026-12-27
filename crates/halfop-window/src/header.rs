@@ -7,26 +7,34 @@ use gettextrs::{gettext, ngettext};
 
 use crate::color::Theme;
 use crate::menu::NetworkMenu;
-use crate::{address, text};
+use crate::{address, lists, text};
 
 #[derive(Debug)]
 pub struct Header {
     pub bar: adw::HeaderBar,
     /// Shows or hides the members.
     pub people: gtk::ToggleButton,
+    /// Shows the search in the place of the chat.
+    pub search: gtk::ToggleButton,
     menu: gtk::MenuButton,
     /// What the menu was made for.
     network: RefCell<Option<NetworkMenu>>,
     count: adw::ButtonContent,
     name: gtk::Label,
     topic: gtk::MenuButton,
+    /// The narrowest window hides the topic, so that the name has enough space.
+    pub topic_place: adw::Bin,
     topic_line: gtk::Label,
     full_topic: gtk::Label,
 }
 
 impl Header {
     pub fn new() -> Self {
-        let name = gtk::Label::builder().css_classes(["name"]).build();
+        let name = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["name"])
+            .build();
+        lists::explain_cut(&name);
         let topic_line = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .xalign(0.0)
@@ -61,15 +69,34 @@ impl Header {
             .tooltip_text(gettext("Network Menu"))
             .build();
         menu.update_property(&[gtk::accessible::Property::Label(&gettext("Network Menu"))]);
+        let search = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text(gettext("Search (Ctrl+F)"))
+            .build();
+        search.update_property(&[gtk::accessible::Property::Label(&gettext("Search"))]);
         let bar = adw::HeaderBar::builder().show_title(false).build();
         let content = gtk::Box::builder().spacing(6).margin_start(18).build();
         content.append(&name);
-        content.append(&topic);
+        let topic_place = adw::Bin::builder().child(&topic).build();
+        content.append(&topic_place);
         bar.pack_start(&content);
         bar.pack_end(&menu);
         bar.pack_end(&people);
+        bar.pack_end(&search);
         let network = RefCell::default();
-        Self { bar, people, menu, network, count, name, topic, topic_line, full_topic }
+        Self {
+            bar,
+            people,
+            search,
+            menu,
+            network,
+            count,
+            name,
+            topic,
+            topic_place,
+            topic_line,
+            full_topic,
+        }
     }
 
     /// Shows the menu of a network on its page.

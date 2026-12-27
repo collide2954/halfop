@@ -304,7 +304,8 @@ fn a_conversation_has_one_left_edge() {
 
 #[test]
 fn the_rows_of_the_lists_have_the_height_of_the_library() {
-    for line in STYLE.lines().filter(|line| line.contains("> row") && !line.contains(".messages")) {
+    let own = |line: &&str| line.contains(".messages") || line.contains(".results");
+    for line in STYLE.lines().filter(|line| line.contains("> row") && !own(line)) {
         assert!(!line.contains("height") && !line.contains("padding"), "{line}");
     }
     for (file, class) in [("sidebar.rs", "chats"), ("lists.rs", "members")] {
@@ -344,7 +345,7 @@ fn no_text_is_transparent() {
     }
     assert!(STYLE.contains(&format!("{:.0}%, transparent", TINT * 100.0)), "the tint of mentions");
     let areas = STYLE.lines().find(|line| line.ends_with("{ color: var(--text); }")).unwrap();
-    for area in [".chats", ".messages", ".members", ".field", ".full-topic"] {
+    for area in [".chats", ".messages", ".results", ".members", ".field", ".full-topic"] {
         assert!(areas.contains(area), "{area} has the transparent text of the library");
     }
 }
@@ -352,11 +353,16 @@ fn no_text_is_transparent() {
 /// Without this rule, old pixels stay in the window. The picture of the folded lists shows them.
 #[test]
 fn text_that_moves_is_redrawn_as_a_whole() {
-    let rule = "color-mix(in srgb, currentColor 0.4%, transparent)";
+    let rule = "color-mix(in srgb, var(--text) 0.4%, transparent)";
     let areas = STYLE.lines().find(|line| line.contains(rule)).unwrap();
-    for area in
-        [".chats label:not(.count)", ".messages label", ".members label", ".topic label", ".name"]
-    {
+    for area in [
+        ".chats label:not(.count)",
+        ".messages label",
+        ".search label",
+        ".members label",
+        ".topic label",
+        ".name",
+    ] {
         assert!(areas.contains(area), "{area}");
     }
 }
@@ -388,6 +394,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "pan-end-symbolic",
         "process-stop-symbolic",
         "software-update-available-symbolic",
+        "system-search-symbolic",
         "system-users-symbolic",
         "view-more-symbolic",
     ]);

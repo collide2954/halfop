@@ -13,7 +13,7 @@ use halfop_link::{Network, Notice, Request, State};
 
 use crate::arguments::Target;
 use crate::color;
-use crate::conversation::{Conversation, Handlers};
+use crate::conversation::{Conversation, Handlers, News};
 use crate::dialogs;
 use crate::drafts;
 use crate::form::{self, Form};
@@ -28,6 +28,7 @@ use crate::mistake::{self, Details};
 use crate::model::{Background, Change, Model, OpenChat, Place};
 use crate::networks::Networks;
 use crate::rows::{Clock, Rows};
+use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Plan};
 use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
@@ -66,6 +67,9 @@ pub struct Window {
     blank: StatusPage,
     header: Header,
     conversation: Rc<Conversation>,
+    search: Rc<SearchPage>,
+    /// Shows the conversation or the search.
+    views: gtk::Stack,
     members: lists::Members,
     /// The form for the first network.
     setup: Setup,
@@ -90,6 +94,8 @@ pub struct Window {
     is_wanted: Cell<bool>,
     /// What another program asks for, until the chats are known.
     target: RefCell<Option<Target>>,
+    /// A line that the search found in a closed chat.
+    found: RefCell<Option<Target>>,
     /// The line in the open chat that the window goes to as soon as it is loaded.
     wanted_line: Cell<Option<i64>>,
 }
@@ -158,6 +164,11 @@ impl Window {
         let sidebar = Self::sidebar(weak);
         let layout = lists::Layout::default();
         let conversation = Self::conversation(&layout, weak);
+        let clock = Clock { zone: glib::TimeZone::local(), has_24_hours: true };
+        let search = Self::search(&layout, clock.clone(), &link, weak);
+        let views = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
+        views.add_named(&conversation.column, Some("chat"));
+        views.add_named(&search.view, Some("search"));
         let members = Self::members(weak);
         let sender = link.clone();
         let setup = Setup::new(Vec::new(), move |request| sender.send(request));
@@ -180,7 +191,7 @@ impl Window {
             .min_sidebar_width(150.0)
             .max_sidebar_width(200.0)
             .sidebar_width_fraction(0.2)
-            .content(&conversation.column)
+            .content(&views)
             .sidebar(&scrolled(&members.view))
             .build();
         let header = Header::new();
@@ -198,7 +209,7 @@ impl Window {
             .height_request(240)
             .content(&toasts)
             .build();
-        add_breakpoints(&frame, &split, &side, &layout);
+        add_breakpoints(&frame, &split, &side, &header.topic_place, &layout);
         let change = weak.clone();
         let networks = Networks::new(&frame, move |request| {
             if let Some(window) = change.upgrade() {
@@ -213,7 +224,7 @@ impl Window {
             model: RefCell::default(),
             rows: RefCell::default(),
             old: Cell::default(),
-            clock: RefCell::new(Clock { zone: glib::TimeZone::local(), has_24_hours: true }),
+            clock: RefCell::new(clock),
             toasts,
             pages,
             split,
@@ -223,6 +234,8 @@ impl Window {
             blank,
             header,
             conversation,
+            search,
+            views,
             members,
             setup,
             networks,
@@ -237,6 +250,7 @@ impl Window {
             this: weak.clone(),
             is_wanted: Cell::new(false),
             target: RefCell::default(),
+            found: RefCell::default(),
             wanted_line: Cell::default(),
         }
     }
@@ -247,7 +261,8 @@ impl Window {
         Sidebar::new(
             move |place| {
                 if let Some(window) = selected.upgrade() {
-                    window.start_chat(place);
+                    window.header.search.set_active(false);
+                    window.start_chat(place, None);
                 }
             },
             move || {
@@ -271,7 +286,7 @@ impl Window {
 
     fn conversation(layout: &lists::Layout, weak: &Weak<Self>) -> Rc<Conversation> {
         let (clicked, typed, moved) = (weak.clone(), weak.clone(), weak.clone());
-        let (settled, stopped) = (weak.clone(), weak.clone());
+        let (settled, stopped, go_on) = (weak.clone(), weak.clone(), weak.clone());
         let handlers = Handlers {
             open_people: Box::new(move |first| {
                 if let Some(window) = clicked.upgrade() {
@@ -298,8 +313,36 @@ impl Window {
                     window.moved();
                 }
             }),
+            go_on: Box::new(move || {
+                if let Some(window) = go_on.upgrade() {
+                    window.go_on();
+                }
+            }),
         };
         Conversation::new(layout, handlers)
+    }
+
+    fn search(
+        layout: &lists::Layout,
+        clock: Clock,
+        link: &Link,
+        weak: &Weak<Self>,
+    ) -> Rc<SearchPage> {
+        let (link, opened, closed) = (link.clone(), weak.clone(), weak.clone());
+        let handlers = search_page::Handlers {
+            send: Box::new(move |request| link.send(request)),
+            open: Box::new(move |place, line| {
+                if let Some(window) = opened.upgrade() {
+                    window.open_found(place, line);
+                }
+            }),
+            close: Box::new(move || {
+                if let Some(window) = closed.upgrade() {
+                    window.header.search.set_active(false);
+                }
+            }),
+        };
+        SearchPage::new(layout, clock, handlers)
     }
 
     fn members(weak: &Weak<Self>) -> lists::Members {
@@ -341,6 +384,12 @@ impl Window {
             if let Some(window) = weak.upgrade() {
                 window.show_side();
                 window.remember_side();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.header.search.connect_toggled(move |button| {
+            if let Some(window) = weak.upgrade() {
+                window.show_search(button.is_active());
             }
         });
         let weak = Rc::downgrade(self);
@@ -397,6 +446,17 @@ impl Window {
         action("jump", Self::jump);
         action("next-chat", |window| window.step(1));
         action("previous-chat", |window| window.step(-1));
+        action("search", |window| {
+            if window.page.get() != Some(Page::Chats) {
+                return;
+            }
+            window.split.set_show_content(true);
+            if window.header.search.is_active() {
+                window.search.focus();
+            } else {
+                window.header.search.set_active(true);
+            }
+        });
         action("members", |window| {
             let people = &window.header.people;
             people.set_active(!people.is_active());
@@ -424,6 +484,7 @@ impl Window {
             if let Some(open) = &mut window.model.borrow_mut().open {
                 open.change(0);
             }
+            window.search.set_clock(window.clock.borrow().clone());
             window.show_lines();
             window.show_status();
         };
@@ -540,6 +601,7 @@ impl Window {
                     Some(Change::Network { name, old }) => self.show_network(&name, old.as_deref()),
                     Some(Change::Sidebar) => {
                         self.old.update(|old| Old { has_chats: true, ..old });
+                        self.follow_found();
                     }
                     Some(Change::FirstLines) => {
                         self.show_waiting();
@@ -551,9 +613,25 @@ impl Window {
                     Some(Change::Lines) => {
                         self.old.update(|old| Old { has_lines: true, ..old });
                     }
+                    Some(Change::LinesAround(line)) => {
+                        self.show_waiting();
+                        self.fill_rows();
+                        self.conversation.show(0, self.rows.borrow().list(), true);
+                        self.wanted_line.set(Some(line));
+                        self.follow_line();
+                    }
+                    Some(Change::LineGone) => {
+                        self.wanted_line.take();
+                        self.go_on();
+                        self.show_problem(&gettext("This message is no longer in the history"));
+                    }
                     Some(Change::OlderLines) => {
                         self.fill_rows();
                         self.conversation.show_older(self.rows.borrow().list());
+                        self.follow_line();
+                    }
+                    Some(Change::NewerLines) => {
+                        self.show_lines();
                         self.follow_line();
                     }
                     Some(Change::Members) => {
@@ -562,7 +640,7 @@ impl Window {
                     Some(Change::Open(place)) => {
                         // A person who writes stays where they are.
                         if self.conversation.field.text().trim().is_empty() {
-                            self.start_chat(place);
+                            self.start_chat(place, None);
                             self.enter_chat();
                             self.show_sidebar();
                         }
@@ -577,6 +655,9 @@ impl Window {
                     }
                     Some(Change::Settings { settings, messages }) => {
                         self.networks.answer(settings, messages, &self.model.borrow().networks);
+                    }
+                    Some(Change::Found { number, hits, next }) => {
+                        self.search.add(number, hits, next);
                     }
                     Some(Change::SettingsFile) => {
                         self.follow_mistake();
@@ -683,9 +764,15 @@ impl Window {
         let place = self.model.borrow().open.as_ref().map(|open| open.place.clone());
         let Some(place) = place else { return };
         self.model.borrow_mut().open = None;
-        let line = self.wanted_line.get();
-        self.start_chat(place);
-        self.wanted_line.set(line);
+        self.start_chat(place, self.wanted_line.get());
+    }
+
+    /// Opens a chat again at its newest messages, after the user read an old part of it.
+    fn go_on(&self) {
+        let place = self.model.borrow().open.as_ref().map(|open| open.place.clone());
+        let Some(place) = place else { return };
+        self.model.borrow_mut().open = None;
+        self.start_chat(place, None);
     }
 
     /// Opens what another program asks for, such as a notification.
@@ -703,28 +790,63 @@ impl Window {
         if self.model.borrow().chat(&place).is_none() {
             return;
         }
-        self.start_chat(place);
+        self.go_to(place, line);
+    }
+
+    /// Opens a line that the search found. A closed chat comes back first.
+    fn open_found(&self, place: Place, line: i64) {
+        if self.model.borrow().chat(&place).is_some() {
+            self.go_to(place, Some(line));
+            return;
+        }
+        let Place { network, chat } = place.clone();
+        self.link.send(Request::Around { network, chat, line, limit: 2 });
+        self.found.replace(Some(Target { place, line: Some(line) }));
+    }
+
+    /// Opens the found line as soon as its chat is there.
+    fn follow_found(&self) {
+        let is_here = |target: &mut Target| self.model.borrow().chat(&target.place).is_some();
+        let target = self.found.borrow_mut().take_if(is_here);
+        if let Some(Target { place, line }) = target {
+            self.go_to(place, line);
+        }
+    }
+
+    /// Opens a chat, and one of its lines if there is one.
+    fn go_to(&self, place: Place, line: Option<i64>) {
+        self.start_chat(place, line);
         self.enter_chat();
         self.wanted_line.set(line);
         self.follow_line();
     }
 
-    /// Goes to the line, or asks for older ones until it is there.
+    /// Goes to the line, or asks for it with those around it.
     fn follow_line(&self) {
         let Some(line) = self.wanted_line.get() else { return };
-        let is_above = match &self.model.borrow().open {
-            Some(open) if !open.is_loading => open.is_above(line),
+        let is_here = match &self.model.borrow().open {
+            Some(open) if open.awaits.is_none() => open.has_line(line),
             _ => return,
         };
-        if is_above {
-            // The line can be far above, so the pages are large.
-            let request = self.model.borrow_mut().load_older(false);
-            if let Some(request) = request {
-                self.link.send(request);
-            }
-        } else {
+        if is_here {
             self.wanted_line.take();
             self.conversation.go_to_line(line);
+        } else if let Some(request) = self.model.borrow_mut().load_around(line) {
+            self.link.send(request);
+        }
+    }
+
+    /// Shows the search in the place of the chat, or goes back to the chat.
+    fn show_search(&self, is_shown: bool) {
+        self.views.set_visible_child_name(if is_shown { "search" } else { "chat" });
+        if is_shown {
+            let model = self.model.borrow();
+            let Some(open) = &model.open else { return };
+            let (place, people, chats) = (open.place.clone(), open.people(), model.names());
+            drop(model);
+            self.search.start(place, people, chats);
+        } else {
+            self.conversation.field.focus();
         }
     }
 
@@ -781,24 +903,25 @@ impl Window {
             model.places().find(|place| !is_page(place)).or_else(|| model.places().next())
         };
         if let Some(place) = place {
-            self.start_chat(place);
+            self.start_chat(place, None);
         }
     }
 
     /// Moves from the list to the open chat, which has a page of its own in a narrow window.
     fn enter_chat(&self) {
+        self.header.search.set_active(false);
         self.split.set_show_content(true);
         self.conversation.field.focus();
     }
 
-    fn start_chat(&self, place: Place) {
+    fn start_chat(&self, place: Place, line: Option<i64>) {
         if self.model.borrow().open.as_ref().is_some_and(|open| open.place == place) {
             return;
         }
         self.wanted_line.take();
         self.remember_chat();
         self.show_draft(&place);
-        let requests = self.model.borrow_mut().open(place);
+        let requests = self.model.borrow_mut().open(place, line);
         for request in requests {
             self.link.send(request);
         }
@@ -903,7 +1026,7 @@ impl Window {
         let jump = Jump::new(search, move |place| {
             let Some(window) = other.upgrade() else { return };
             if window.model.borrow().chat(&place).is_some() {
-                window.start_chat(place);
+                window.start_chat(place, None);
                 window.enter_chat();
             } else {
                 // The channel opens once the user is in it.
@@ -932,7 +1055,7 @@ impl Window {
                 .and_then(|index| places.get(index).cloned())
         };
         if let Some(place) = place {
-            self.start_chat(place);
+            self.start_chat(place, None);
             self.enter_chat();
         }
     }
@@ -1033,6 +1156,7 @@ impl Window {
             *rows = Rows::default();
             return 0;
         };
+        self.conversation.set_end(!open.has_newer);
         open.fill(&mut rows, &self.clock.borrow())
     }
 
@@ -1057,6 +1181,12 @@ impl Window {
                 self.link.send(request);
             }
         }
+        if self.conversation.is_near_end() {
+            let request = self.model.borrow_mut().load_newer();
+            if let Some(request) = request {
+                self.link.send(request);
+            }
+        }
         self.see();
     }
 
@@ -1069,13 +1199,20 @@ impl Window {
         if conversation.follows() || last.is_some() {
             open.reach(last);
         }
-        let (mut count, mut first, mut is_for_user) = (0, 0, false);
+        let mut news = News::default();
         for line in open.news() {
-            first = if count == 0 { line.id } else { first };
-            count += 1;
-            is_for_user |= line.is_mention;
+            news.first = if news.count == 0 { line.id } else { news.first };
+            news.count += 1;
+            news.is_for_user |= line.is_mention;
         }
-        conversation.show_news(count, first, is_for_user);
+        if open.has_newer {
+            // Most of the new messages are not here, but the background part counts them.
+            let place = open.place.clone();
+            let (unread, mentions) =
+                model.chat(&place).map_or((0, 0), |chat| (chat.unread, chat.mentions));
+            news = News { count: unread, is_for_user: mentions > 0, ..news };
+        }
+        conversation.show_news(news);
         if self.frame.is_active()
             && let Some(request) = model.see()
         {
@@ -1269,6 +1406,7 @@ fn add_breakpoints(
     frame: &adw::ApplicationWindow,
     split: &adw::NavigationSplitView,
     side: &adw::OverlaySplitView,
+    topic: &adw::Bin,
     layout: &lists::Layout,
 ) {
     let new = |width: f64| {
@@ -1281,12 +1419,19 @@ fn add_breakpoints(
         breakpoint
     };
     frame.add_breakpoint(new(860.0));
-    let narrow = new(600.0);
-    narrow.add_setter(split, "collapsed", Some(&true.to_value()));
-    let (one, two) = (layout.clone(), layout.clone());
-    narrow.connect_apply(move |_| one.set_narrow(true));
-    narrow.connect_unapply(move |_| two.set_narrow(false));
-    frame.add_breakpoint(narrow);
+    // Only the last breakpoint that fits applies, so each one has all changes of the wider ones.
+    let narrow = |width: f64| {
+        let breakpoint = new(width);
+        breakpoint.add_setter(split, "collapsed", Some(&true.to_value()));
+        let (one, two) = (layout.clone(), layout.clone());
+        breakpoint.connect_apply(move |_| one.set_narrow(true));
+        breakpoint.connect_unapply(move |_| two.set_narrow(false));
+        breakpoint
+    };
+    frame.add_breakpoint(narrow(600.0));
+    let narrowest = narrow(440.0);
+    narrowest.add_setter(topic, "visible", Some(&false.to_value()));
+    frame.add_breakpoint(narrowest);
 }
 
 #[cfg(test)]

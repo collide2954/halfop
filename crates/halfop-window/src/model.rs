@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use halfop_link::{
-    Chat, Delivery, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
+    Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Position, Request,
 };
 
 use crate::rows::{Clock, Item, Rows, View, is_new};
@@ -18,6 +18,15 @@ const LARGEST_PAGE: u32 = 1000;
 pub struct Place {
     pub network: String,
     pub chat: String,
+}
+
+/// The lines that the window waits for. Another answer belongs to a request that no longer matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    History,
+    /// A line with those around it.
+    Around(i64),
+    Newer,
 }
 
 /// The chat that the window shows.
@@ -37,8 +46,10 @@ pub struct OpenChat {
     opened: HashSet<i64>,
     pub members: Vec<Member>,
     pub has_more: bool,
+    /// The history has newer lines than the last one here, because the user went to an old one.
+    pub has_newer: bool,
     /// An answer with lines is on its way.
-    pub is_loading: bool,
+    pub awaits: Option<Answer>,
     /// The first answer has come.
     pub is_ready: bool,
 }
@@ -63,6 +74,12 @@ pub enum Change {
     Lines,
     /// Older lines came above the visible ones.
     OlderLines,
+    /// Newer lines came below the last one.
+    NewerLines,
+    /// The open chat shows this line with those around it.
+    LinesAround(i64),
+    /// The line that the user wants to see is no longer in the history.
+    LineGone,
     Members,
     /// The user asked for this chat, and it is there now.
     Open(Place),
@@ -81,6 +98,12 @@ pub enum Change {
     },
     /// The settings file has a mistake, or is right again.
     SettingsFile,
+    /// The answer to a search.
+    Found {
+        number: u64,
+        hits: Vec<Hit>,
+        next: Option<i64>,
+    },
     /// Something that happened while no window was open.
     Report {
         title: String,
@@ -132,15 +155,28 @@ impl Model {
         })
     }
 
-    /// Opens a chat, and returns the requests for its content.
-    pub fn open(&mut self, place: Place) -> Vec<Request> {
+    /// The names of all chats without the pages of the networks. The network of the open chat is first.
+    pub fn names(&self) -> Vec<String> {
+        let open = self.open.as_ref().map(|open| &open.place.network);
+        let mut places: Vec<_> = self.places().filter(|place| !place.chat.is_empty()).collect();
+        places.sort_by_key(|place| Some(&place.network) != open);
+        let mut names: Vec<String> = Vec::with_capacity(places.len());
+        for Place { chat, .. } in places {
+            if !names.contains(&chat) {
+                names.push(chat);
+            }
+        }
+        names
+    }
+
+    /// Opens a chat at one of its lines or at its end, and returns the requests for its content.
+    pub fn open(&mut self, place: Place, line: Option<i64>) -> Vec<Request> {
         let Some(chat) = self.chat(&place) else { return Vec::new() };
         let limit = chat.unread.saturating_add(50).clamp(PAGE, LARGEST_PAGE);
-        let history = Request::History {
-            network: place.network.clone(),
-            chat: place.chat.clone(),
-            before: None,
-            limit,
+        let Place { network, chat: name } = place.clone();
+        let lines = match line {
+            Some(line) => Request::Around { network, chat: name, line, limit: PAGE },
+            None => Request::History { network, chat: name, before: None, limit },
         };
         // An answer without people for a private chat empties the list.
         let members = Request::Members { network: place.network.clone(), chat: place.chat.clone() };
@@ -154,16 +190,34 @@ impl Model {
             opened: HashSet::new(),
             members: Vec::new(),
             has_more: false,
-            is_loading: true,
+            has_newer: false,
+            awaits: Some(line.map_or(Answer::History, Answer::Around)),
             is_ready: false,
         });
-        vec![history, members]
+        vec![lines, members]
+    }
+
+    /// Requests a line of the open chat that is not loaded.
+    pub fn load_around(&mut self, line: i64) -> Option<Request> {
+        let open = self.open.as_mut().filter(|open| open.awaits.is_none())?;
+        open.awaits = Some(Answer::Around(line));
+        let Place { network, chat } = open.place.clone();
+        Some(Request::Around { network, chat, line, limit: PAGE })
+    }
+
+    /// Requests the lines below the last one.
+    pub fn load_newer(&mut self) -> Option<Request> {
+        let open = self.open.as_mut().filter(|open| open.has_newer && open.awaits.is_none())?;
+        let after = open.lines().last()?.position();
+        open.awaits = Some(Answer::Newer);
+        let Place { network, chat } = open.place.clone();
+        Some(Request::Newer { network, chat, after, limit: PAGE })
     }
 
     /// Requests the lines above the first one, and many of them while the known ones do not fill the window.
     pub fn load_older(&mut self, is_full: bool) -> Option<Request> {
-        let open = self.open.as_mut().filter(|open| open.has_more && !open.is_loading)?;
-        open.is_loading = true;
+        let open = self.open.as_mut().filter(|open| open.has_more && open.awaits.is_none())?;
+        open.awaits = Some(Answer::History);
         Some(Request::History {
             network: open.place.network.clone(),
             chat: open.place.chat.clone(),
@@ -232,8 +286,11 @@ impl Model {
                 // Without the first answer, the line would be there twice.
                 let is_read = self.is_read;
                 let open = self.opened(&network, &chat).filter(|open| open.is_ready)?;
-                open.mark([&line], is_read);
-                open.add(line);
+                // The line comes later with those between it and the last one here.
+                if !open.has_newer {
+                    open.mark([&line], is_read);
+                    open.add(line);
+                }
                 Some(Change::Lines)
             }
             Notice::LineChanged { network, chat, line } => {
@@ -258,14 +315,11 @@ impl Model {
                 self.is_known.then_some(Change::SettingsFile)
             }
             Notice::Report { title, text } => Some(Change::Report { title, text }),
-            Notice::History { network, chat, lines, has_more } => {
-                Some(self.opened(&network, &chat)?.add_older(lines, has_more))
-            }
-            Notice::Members { network, chat, members } => {
-                self.opened(&network, &chat)?.members = members;
-                Some(Change::Members)
-            }
-            Notice::Found { .. } | Notice::Around { .. } | Notice::Newer { .. } => None,
+            Notice::History { .. }
+            | Notice::Around { .. }
+            | Notice::Newer { .. }
+            | Notice::Members { .. } => self.take_content(notice),
+            Notice::Found { number, hits, next } => Some(Change::Found { number, hits, next }),
             Notice::Open { network, chat } => {
                 let place = Place { network, chat };
                 self.chat(&place).is_some().then_some(Change::Open(place))
@@ -281,6 +335,33 @@ impl Model {
                 self.renamed = None;
                 Some(Change::Problem(text))
             }
+        }
+    }
+
+    /// Adds the lines and the members that the window asked for to the open chat.
+    fn take_content(&mut self, notice: Notice) -> Option<Change> {
+        match notice {
+            Notice::History { network, chat, lines, has_more } => {
+                let open = self.awaiting(&network, &chat, Answer::History)?;
+                Some(open.add_older(lines, has_more))
+            }
+            Notice::Around { network, chat, line, lines, has_older, has_newer } => {
+                let open = self.awaiting(&network, &chat, Answer::Around(line))?;
+                if lines.is_empty() {
+                    return Some(Change::LineGone);
+                }
+                open.show_around(lines, has_older, has_newer);
+                Some(Change::LinesAround(line))
+            }
+            Notice::Newer { network, chat, lines, has_newer } => {
+                self.awaiting(&network, &chat, Answer::Newer)?.add_newer(lines, has_newer);
+                Some(Change::NewerLines)
+            }
+            Notice::Members { network, chat, members } => {
+                self.opened(&network, &chat)?.members = members;
+                Some(Change::Members)
+            }
+            _ => None,
         }
     }
 
@@ -316,6 +397,12 @@ impl Model {
     fn opened(&mut self, network: &str, chat: &str) -> Option<&mut OpenChat> {
         self.open.as_mut().filter(|open| open.place.network == network && open.place.chat == chat)
     }
+
+    /// The open chat, if it waits for this answer.
+    fn awaiting(&mut self, network: &str, chat: &str, answer: Answer) -> Option<&mut OpenChat> {
+        let open = self.opened(network, chat)?;
+        open.awaits.take_if(|awaited| *awaited == answer).map(|_| open)
+    }
 }
 
 impl OpenChat {
@@ -324,6 +411,15 @@ impl OpenChat {
             Item::Line(line) => Some(line),
             Item::Problem { .. } => None,
         })
+    }
+
+    /// The people of the chat. Those who wrote last are first, then the other members.
+    pub fn people(&self) -> Vec<String> {
+        let mut known = HashSet::new();
+        let writers = self.lines().filter(|line| line.kind.is_text()).map(|line| &line.nick);
+        let writers: Vec<_> = writers.collect();
+        let all = writers.into_iter().rev().chain(self.members.iter().map(|member| &member.nick));
+        all.filter(|nick| !nick.is_empty() && known.insert((*nick).clone())).cloned().collect()
     }
 
     /// Takes note of the last visible line. Without one, the user reads the end of the chat.
@@ -352,9 +448,8 @@ impl OpenChat {
         }
     }
 
-    /// Whether a line can be above the first one, because it is not loaded.
-    pub fn is_above(&self, line: i64) -> bool {
-        self.has_more && self.lines().all(|other| other.id > line)
+    pub fn has_line(&self, line: i64) -> bool {
+        self.place_of(line).is_some()
     }
 
     fn first(&self) -> Option<Position> {
@@ -387,7 +482,6 @@ impl OpenChat {
     fn add_older(&mut self, lines: Vec<Line>, has_more: bool) -> Change {
         // Without a line, the next answer would be the same.
         self.has_more = has_more && !lines.is_empty();
-        self.is_loading = false;
         self.mark(&lines, false);
         self.items.splice(0..0, lines.into_iter().map(Item::Line));
         self.change(0);
@@ -395,6 +489,23 @@ impl OpenChat {
             Change::OlderLines
         } else {
             Change::FirstLines
+        }
+    }
+
+    /// Shows another part of the chat.
+    fn show_around(&mut self, lines: Vec<Line>, has_older: bool, has_newer: bool) {
+        self.mark(&lines, false);
+        self.items = lines.into_iter().map(Item::Line).collect();
+        (self.has_more, self.has_newer, self.is_ready) = (has_older, has_newer, true);
+        self.change(0);
+    }
+
+    /// Adds an answer with lines below the known ones.
+    fn add_newer(&mut self, lines: Vec<Line>, has_newer: bool) {
+        self.has_newer = has_newer;
+        self.mark(&lines, false);
+        for line in lines {
+            self.add(line);
         }
     }
 
@@ -477,12 +588,15 @@ mod tests {
     fn model() -> Model {
         let mut model = Model::default();
         model.apply(Notice::Networks { networks: vec![network("Test")] }, 0);
-        model.open(rust());
+        model.open(rust(), None);
         model
     }
 
     fn history(model: &mut Model, lines: Vec<Line>, has_more: bool) -> Option<Change> {
         let Place { network, chat } = rust();
+        // A test does not have to ask for older lines first.
+        let open = model.open.as_mut().unwrap();
+        open.awaits.get_or_insert(Answer::History);
         model.apply(Notice::History { network, chat, lines, has_more }, 0)
     }
 
@@ -529,11 +643,11 @@ mod tests {
 
     #[test]
     fn an_opened_chat_asks_for_all_unread_lines() {
-        let requests = model().open(rust());
+        let requests = model().open(rust(), None);
         assert!(matches!(requests[0], Request::History { limit: 750, before: None, .. }));
         assert!(matches!(requests[1], Request::Members { .. }));
         let nowhere = Place { chat: "#gone".to_owned(), ..rust() };
-        assert_eq!(model().open(nowhere), []);
+        assert_eq!(model().open(nowhere, None), []);
     }
 
     #[test]
@@ -657,7 +771,7 @@ mod tests {
         model.apply(Notice::ChatClosed { network, chat }, 0);
         assert!(model.open.is_none());
         assert_eq!(model.places().count(), 2);
-        model.open(Place { chat: "ben".to_owned(), ..rust() });
+        model.open(Place { chat: "ben".to_owned(), ..rust() }, None);
         model.apply(Notice::NetworkRemoved { network: "Test".to_owned() }, 0);
         assert!(model.open.is_none() && model.networks.is_empty());
     }
@@ -679,18 +793,55 @@ mod tests {
         assert_eq!(ids(&model), [11]);
     }
 
+    fn around(line: i64, lines: Vec<Line>, has_older: bool, has_newer: bool) -> Notice {
+        let Place { network, chat } = rust();
+        Notice::Around { network, chat, line, lines, has_older, has_newer }
+    }
+
     #[test]
-    fn a_line_can_be_above_the_first_one_only_while_there_is_more() {
+    fn an_old_line_replaces_the_part_of_the_chat() {
         let mut model = model();
-        history(&mut model, vec![line(20, 1), line(21, 1)], true);
-        let is_above = |model: &Model, line| model.open.as_ref().unwrap().is_above(line);
-        assert!(is_above(&model, 12));
-        assert!(!is_above(&model, 21), "it is loaded");
-        history(&mut model, vec![line(10, 0), line(14, 0)], true);
-        assert!(!is_above(&model, 12), "it was here, and somebody removed it");
-        assert!(is_above(&model, 3));
-        history(&mut model, vec![line(5, 0)], false);
-        assert!(!is_above(&model, 3), "this is the start of the chat");
+        history(&mut model, vec![line(80, 8), line(81, 8)], true);
+        let Place { network, chat } = rust();
+        let request = Request::Around { network, chat, line: 20, limit: PAGE };
+        assert_eq!(model.load_around(20), Some(request));
+        assert_eq!(model.load_around(30), None, "one answer after the other");
+        let lines = vec![line(19, 1), line(20, 1), line(21, 2)];
+        assert_eq!(model.apply(around(30, lines.clone(), true, true), 0), None, "another line");
+        assert_eq!(model.apply(around(20, lines, true, true), 0), Some(Change::LinesAround(20)));
+        assert_eq!(ids(&model), [19, 20, 21]);
+        // The chat goes on in both directions.
+        assert!(matches!(model.load_older(true), Some(Request::History { before: Some(_), .. })));
+        history(&mut model, vec![line(18, 1)], false);
+        let Some(Request::Newer { after, .. }) = model.load_newer() else { panic!() };
+        assert_eq!(after, line(21, 2).position());
+        let Place { network, chat } = rust();
+        let newer = |lines, has_newer| {
+            let (network, chat) = (network.clone(), chat.clone());
+            Notice::Newer { network, chat, lines, has_newer }
+        };
+        let live = Notice::Line { network: network.clone(), chat: chat.clone(), line: line(82, 9) };
+        model.apply(live.clone(), 0);
+        assert_eq!(ids(&model), [18, 19, 20, 21], "the lines before it are not here yet");
+        let rest = vec![line(80, 8), line(81, 8)];
+        assert_eq!(model.apply(newer(rest, false), 0), Some(Change::NewerLines));
+        assert_eq!(model.load_newer(), None);
+        model.apply(live, 0);
+        assert_eq!(ids(&model), [18, 19, 20, 21, 80, 81, 82]);
+    }
+
+    #[test]
+    fn a_chat_can_open_at_a_line() {
+        let mut model = model();
+        let requests = model.open(rust(), Some(20));
+        assert!(matches!(requests[0], Request::Around { line: 20, .. }), "{requests:?}");
+        assert_eq!(model.apply(around(20, Vec::new(), false, false), 0), Some(Change::LineGone));
+        // The answer to the first request comes after the user has gone on to the end.
+        model.open(rust(), Some(21));
+        model.open(rust(), None);
+        assert_eq!(model.apply(around(21, vec![line(21, 1)], true, true), 0), None);
+        history(&mut model, vec![line(80, 8)], true);
+        assert_eq!(ids(&model), [80]);
     }
 
     #[test]

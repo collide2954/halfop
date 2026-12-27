@@ -7,11 +7,12 @@
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) { :root { --text: #ffffff; --quiet: #c9c9ce; } }
 
 /* The text of the library is transparent, and so are the links in it. */
-.chats, .messages, .members, .field, .full-topic { color: var(--text); }
+.chats, .messages, .results, .members, .field, .full-topic { color: var(--text); }
 .quiet { color: var(--quiet); }
 /* GTK 4.24 redraws one pixel too little above bold text, so a name that moves would leave dots behind. An invisible
-   background makes the redrawn area as large as the label. */
-.chats label:not(.count), .messages label, .members label, .topic label, .name { background: color-mix(in srgb, currentColor 0.4%, transparent); }
+   background makes the redrawn area as large as the label. It needs an opaque color, because GTK drops one that is
+   even fainter. */
+.chats label:not(.count), .messages label, .search label, .members label, .topic label, .name { background: color-mix(in srgb, var(--text) 0.4%, transparent); }
 .name { font-weight: 600; }
 
 /* The conversation. Nicks, notes and the field start at one edge, 24 pixels from the side. */
@@ -22,11 +23,20 @@
 .line { margin: 0 12px; padding: 1px 12px; line-height: 1.1; }
 .line.start { margin-top: 6px; }
 .line.mention { border-radius: 6px; background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
+/* The message that a search or a notification leads to. */
+.line.target { border-radius: 6px; background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); }
 .line link, .full-topic link { color: var(--accent-color); }
 .nick { min-width: 7em; font-weight: 600; }
 .own { color: var(--accent-color); }
 .time { min-width: 3em; font-size: 0.82em; font-feature-settings: "tnum"; }
 .twelve .time { min-width: 4.8em; }
+
+/* What a search found. Each row is a button that goes to its message. */
+.results { background: none; padding: 0 0 12px 0; }
+.results > row { margin: 0 12px; padding: 6px 12px; min-height: 0; border-radius: 6px; }
+.found-in { margin-top: 12px; }
+.more { margin-top: 6px; color: var(--accent-color); }
+.date { min-width: 6em; font-size: 0.82em; font-feature-settings: "tnum"; }
 
 .empty { margin: 24px; }
 .news { margin: 6px; }

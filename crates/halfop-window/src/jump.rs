@@ -359,7 +359,7 @@ mod tests {
         for text in ["", " ", "#", "two words", "a,b", "a:b"] {
             assert_eq!(join(&model, text), [""; 0], "{text}");
         }
-        model.open(Place { network: "OFTC".to_owned(), chat: "#gtk".to_owned() });
+        model.open(Place { network: "OFTC".to_owned(), chat: "#gtk".to_owned() }, None);
         assert_eq!(join(&model, "python")[0], "OFTC#python", "the current network is first");
         model.networks[1].state = State::Offline;
         assert_eq!(join(&model, "python"), ["Libera.Chat#python"]);
@@ -369,7 +369,7 @@ mod tests {
     fn the_open_chat_is_no_suggestion() {
         let mut model = model();
         let rust = Place { network: "Libera.Chat".to_owned(), chat: "#rust".to_owned() };
-        model.open(rust.clone());
+        model.open(rust.clone(), None);
         assert!(!find(&model, "", &[]).contains(&rust));
         assert!(find(&model, "rust", &[]).contains(&rust), "the user can still find it");
     }
