@@ -80,11 +80,19 @@ fn main() -> glib::ExitCode {
         for (action, keys) in [
             ("win.next-chat", "<Alt>Down"),
             ("win.previous-chat", "<Alt>Up"),
+            ("win.move-chat-up", "<Alt><Shift>Up"),
+            ("win.move-chat-down", "<Alt><Shift>Down"),
+            ("win.mark-all-as-read", "<Shift>Escape"),
             ("win.members", "F9"),
             ("win.jump", "<Control>k"),
             ("win.search", "<Control>f"),
         ] {
             app.set_accels_for_action(action, &[keys]);
+        }
+        for number in 1..=9 {
+            let keys = [format!("<Alt>{number}"), format!("<Alt>KP_{number}")];
+            let action = format!("win.open-pin(uint32 {number})");
+            app.set_accels_for_action(&action, &keys.each_ref().map(String::as_str));
         }
     });
     let current: Rc<RefCell<Option<Rc<Window>>>> = Rc::default();

@@ -439,6 +439,30 @@ const OPEN_CHAT_MENU: [&[&str]; 2] = [
     &["mousemove", "500", "400", "mousemove", "1200", "800"],
 ];
 
+/// Drags the private chat to a place above the first channel of its network.
+const DRAG: &[&str] = &[
+    "mousemove",
+    "80",
+    "271",
+    "mousedown",
+    "1",
+    "sleep",
+    "0.4",
+    "mousemove",
+    "84",
+    "260",
+    "sleep",
+    "0.4",
+    "mousemove",
+    "100",
+    "210",
+    "sleep",
+    "0.4",
+    "mousemove",
+    "100",
+    "184",
+];
+
 /// The button for the menu of the open chat.
 const HEADER_MENU: &[&str] = &["mousemove", "932", "28", "click", "1"];
 
@@ -464,13 +488,13 @@ const OPEN_EDIT: &[&[&str]] = &[OPEN_MENU[0], &["key", "e"]];
 const OPEN_REMOVE: &[&[&str]] = &[OPEN_MENU[0], &["key", "r"]];
 /// The same with the mouse. After a key, a slow computer shows where the focus is, and a fast one does not.
 const CLICK_REMOVE: &[&[&str]] =
-    &[OPEN_MENU[0], &["mousemove", "110", "176", "click", "1", "mousemove", "1200", "800"]];
+    &[OPEN_MENU[0], &["mousemove", "110", "217", "click", "1", "mousemove", "1200", "800"]];
 /// From the field to the first network, and through its menu to the last pause.
 const PAUSE_WITH_KEYS: [&[&str]; 7] = [
     &["key", "Tab", "Tab", "Tab"],
     &["key", "Up"],
     &["key", "Menu"],
-    &["key", "Down"],
+    &["key", "Down", "Down"],
     &["key", "Return"],
     &["key", "Down", "Down", "Down"],
     &["key", "Return"],
@@ -697,6 +721,15 @@ fn list_scenes(full: &Scene) -> Vec<Scene> {
             name: "header-menu-mute",
             looks: BOTH,
             steps: &[HEADER_MENU, &["key", "u"]],
+            ..full.clone()
+        },
+        // A line shows where the chat lands, and the drop moves it there.
+        Scene { name: "drag", looks: BOTH, steps: const { &[DRAG] }, ..full.clone() },
+        Scene {
+            name: "drag-pinned",
+            looks: ONE,
+            steps: const { &[DRAG, &["mousemove", "120", "60", "sleep", "1", "mouseup", "1"], &AWAY] },
+            asks: vec![arrange("beth", Section::Pinned { place: 0 })],
             ..full.clone()
         },
         Scene {
@@ -1640,6 +1673,8 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
         wait_until_still(shown, picture, Duration::from_millis(300));
     }
     let _ = program.0.kill();
+    // The next scene uses the same mouse, and this one can end in the middle of a drag.
+    tool(&["mouseup", "1"]);
     let mut messages = String::new();
     program.0.stderr.take().unwrap().read_to_string(&mut messages).unwrap();
     let warnings = messages.lines().filter(|line| line.contains("(halfop:"));

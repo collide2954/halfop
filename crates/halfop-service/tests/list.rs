@@ -181,3 +181,30 @@ fn the_user_moves_a_chat_in_its_network() {
     world.restart();
     assert_eq!(names(&mut world), " ben #fedora #gtk #rust");
 }
+
+#[test]
+fn everything_counts_as_read_until_the_user_wants_it_back() {
+    let mut world = world();
+    world.receive(":ben!b@test PRIVMSG #rust :ada: look");
+    world.receive(":ben!b@test PRIVMSG #gtk :hello");
+    let news = |world: &mut World| {
+        let news = ["#rust", "#gtk", "ben"].map(|name| {
+            let chat = chat(world, name);
+            (chat.unread, chat.mentions)
+        });
+        (news, chat(world, "#rust").seen)
+    };
+    let before = news(&mut world);
+    assert_eq!(before.0, [(1, 1), (1, 0), (1, 0)]);
+    world.request(Request::SeeAll { network: Some("Other".to_owned()) });
+    assert_eq!(news(&mut world), before);
+    world.request(Request::SeeAll { network: None });
+    assert_eq!(news(&mut world).0, [(0, 0); 3]);
+    world.receive(":ben!b@test PRIVMSG #rust :and again");
+    let line = before.1 + 1;
+    let (network, chat) = ("Test".to_owned(), "#rust".to_owned());
+    world.request(Request::Unsee { network, chat, line });
+    assert_eq!(news(&mut world), ([(2, 1), (0, 0), (0, 0)], before.1));
+    world.restart();
+    assert_eq!(news(&mut world).1, before.1, "it stays unread");
+}

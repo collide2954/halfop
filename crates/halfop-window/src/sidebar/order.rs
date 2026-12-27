@@ -121,7 +121,7 @@ pub fn pins(networks: &[Network]) -> Vec<Place> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use halfop_link::State;
 
     use super::*;
@@ -148,7 +148,8 @@ mod tests {
         }
     }
 
-    fn networks() -> [Network; 2] {
+    /// Two networks with two pinned chats and two detached channels.
+    pub fn networks() -> [Network; 2] {
         use Section::{Detached, Network};
         [
             network(

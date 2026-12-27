@@ -2,14 +2,18 @@
 
 use std::rc::Rc;
 
-use gettextrs::gettext;
-use gtk::glib;
-use halfop_link::{Mute, Request, Section};
+use adw::prelude::*;
+use gettextrs::{gettext, ngettext};
+use gtk::{gio, glib};
+use halfop_link::{Mute, NetworkSettings, Request, Section};
 
 use super::Window;
 use crate::menu::{self, ChatChoice};
 use crate::model::Place;
-use crate::sidebar::{Content, pins};
+use crate::sidebar::{self, Content, Landing, Side, pins};
+
+/// How many seconds the user can take back that everything counts as read.
+const UNDO_TIME: u32 = 10;
 
 impl Window {
     /// Gives the content of the list to a function.
@@ -69,12 +73,96 @@ impl Window {
                     let mute = mute(until(), false);
                     window.mute(place, mute);
                 }
+                ChatChoice::CopyAddress => window.networks.copy_address(place),
                 ChatChoice::Close => {
                     let Place { network, chat } = place;
                     window.link.send(Request::Close { network, chat });
                 }
             }
         });
+    }
+
+    /// Opens one of the pinned chats. The first one has the number 1.
+    pub(super) fn connect_pins(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let action = gio::ActionEntry::builder("open-pin")
+            .parameter_type(Some(glib::VariantTy::UINT32))
+            .activate(move |_: &adw::ApplicationWindow, _, number| {
+                let Some(window) = weak.upgrade() else { return };
+                let number = number.and_then(glib::Variant::get::<u32>);
+                let index = number.and_then(|number| usize::try_from(number).ok()?.checked_sub(1));
+                let pins = pins(&window.model.borrow().networks);
+                if let Some(place) = index.and_then(|index| pins.get(index).cloned()) {
+                    window.start_chat(place, None);
+                    window.enter_chat();
+                }
+            })
+            .build();
+        self.frame.add_action_entries([action]);
+    }
+
+    /// Moves the open chat by one place in the list.
+    pub(super) fn move_open(&self, side: Side) {
+        let requests = {
+            let model = self.model.borrow();
+            let Some(open) = &model.open else { return };
+            sidebar::step(&model.networks, &open.place, side)
+        };
+        for request in requests {
+            self.link.send(request);
+        }
+    }
+
+    /// Moves a chat to where the user dropped it.
+    pub(super) fn land(&self, place: &Place, landing: &Landing) {
+        let requests = sidebar::requests(&self.model.borrow().networks, place, landing);
+        for request in requests {
+            self.link.send(request);
+        }
+    }
+
+    /// Counts everything as read, in one network or in all. The user can take it back for some time.
+    pub(super) fn see_all(self: &Rc<Self>, network: Option<&str>) {
+        let networks = &self.model.borrow().networks;
+        let mut unread = Vec::new();
+        for (network, chat) in networks
+            .iter()
+            .filter(|other| network.is_none_or(|network| other.name == network))
+            .flat_map(|network| network.chats.iter().map(|chat| (&network.name, chat)))
+            .filter(|(_, chat)| chat.unread > 0)
+        {
+            let (network, name) = (network.clone(), chat.name.clone());
+            unread.push(Request::Unsee { network, chat: name, line: chat.seen + 1 });
+        }
+        let count = u32::try_from(unread.len()).unwrap_or(u32::MAX);
+        if count == 0 {
+            return;
+        }
+        self.link.send(Request::SeeAll { network: network.map(str::to_owned) });
+        let text = ngettext("Marked %d chat as read", "Marked %d chats as read", count);
+        let toast = adw::Toast::builder()
+            .title(text.replace("%d", &count.to_string()))
+            .button_label(gettext("_Undo"))
+            .timeout(UNDO_TIME)
+            .build();
+        let weak = Rc::downgrade(self);
+        toast.connect_button_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                for request in &unread {
+                    window.link.send(request.clone());
+                }
+            }
+        });
+        self.notices().add_toast(toast);
+    }
+
+    /// Continues with the settings of a network, which open a form or a question, or give the address of a channel.
+    pub(super) fn answer_settings(&self, settings: NetworkSettings, messages: u64) {
+        let address = self.networks.answer(settings, messages, &self.model.borrow().networks);
+        let Some(address) = address else { return };
+        self.frame.clipboard().set_text(&address);
+        let toast = adw::Toast::builder().title(gettext("Address copied")).build();
+        self.notices().add_toast(toast);
     }
 
     fn arrange(&self, Place { network, chat }: Place, section: Section) {

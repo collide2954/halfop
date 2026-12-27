@@ -105,3 +105,50 @@ fn a_quiet_chat_keeps_its_end_when_the_mentions_change() {
     assert_eq!(stage.choose("allow-mentions", "#gtk"), asked(mute(Some(5000), false)));
     assert_eq!(stage.choose("unmute-chat", "#gtk"), asked(None));
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn everything_is_read_until_the_user_takes_it_back() {
+    let stage = Stage::new();
+    let run = |action: &str| {
+        stage.requests.try_iter().for_each(drop);
+        WidgetExt::activate_action(&stage.window.frame, &format!("win.{action}"), None).unwrap();
+        stage.requests.try_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(run("mark-all-as-read"), [], "nothing is unread");
+    let network = || "Test".to_owned();
+    for (name, seen) in [("#gtk", 40), ("beth", 50)] {
+        let chat = Chat { unread: 3, seen, ..chat(name) };
+        stage.tell(Notice::Chat { network: network(), chat });
+    }
+    assert_eq!(run("mark-all-as-read"), [Request::SeeAll { network: None }]);
+    frames(&stage.window.frame, 5);
+    button(stage.window.conversation.notices.upcast_ref(), "_Undo").unwrap().emit_clicked();
+    let back = [("#gtk", 41), ("beth", 51)].map(|(name, line)| Request::Unsee {
+        network: network(),
+        chat: name.to_owned(),
+        line,
+    });
+    assert_eq!(stage.requests.try_iter().collect::<Vec<_>>(), back);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_number_opens_a_pin_and_the_keys_move_the_open_chat() {
+    let stage = Stage::new();
+    stage.arrange("#gtk", Section::Pinned { place: 0 });
+    stage.arrange("beth", Section::Pinned { place: 1 });
+    let open = |number: u32| {
+        let number = number.to_variant();
+        WidgetExt::activate_action(&stage.window.frame, "win.open-pin", Some(&number)).unwrap();
+        stage.window.place_in(Pane::Chat).unwrap().chat
+    };
+    assert_eq!(open(3), "#fedora", "no pin has this number");
+    assert_eq!(open(2), "beth");
+    assert_eq!(open(1), "#gtk");
+    stage.requests.try_iter().for_each(drop);
+    WidgetExt::activate_action(&stage.window.frame, "win.move-chat-up", None).unwrap();
+    WidgetExt::activate_action(&stage.window.frame, "win.move-chat-down", None).unwrap();
+    let requests: Vec<_> = stage.requests.try_iter().collect();
+    assert_eq!(requests, arranged("#gtk", Section::Pinned { place: 1 }), "nothing is above it");
+}

@@ -1,5 +1,7 @@
 //! The list of networks and their chats.
 
+mod drag;
+mod moves;
 mod order;
 mod rows;
 
@@ -10,8 +12,9 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 
-use self::order::Item;
-pub use self::order::{Content, Page, pins};
+use self::drag::Drag;
+pub use self::moves::{Landing, Side, landing, requests, step};
+pub use self::order::{Content, Item, Page, pins};
 pub use self::rows::{ChatRow, News};
 use self::rows::{Fold, Row};
 use crate::lists::{self, pixel};
@@ -21,6 +24,11 @@ use crate::model::Place;
 type Menu = dyn Fn(&Place) -> Option<gio::Menu>;
 /// Shows a chat without opening it.
 type Peek = Rc<dyn Fn(Place)>;
+
+/// Says where a chat lands if the user drops it at one side of a row.
+type CanLand = dyn Fn(&Place, &Item, Side) -> Option<Landing>;
+/// Moves a chat to the place where the user dropped it.
+type Land = dyn Fn(&Place, &Landing);
 
 /// What the list reports to its owner.
 pub struct Handlers {
@@ -34,6 +42,8 @@ pub struct Handlers {
     pub show_detached: Box<dyn Fn(&str)>,
     /// Gets the page that the user selects.
     pub open_page: Box<dyn Fn(Page)>,
+    pub can_land: Box<CanLand>,
+    pub land: Box<Land>,
     /// Returns the menu of a row.
     pub menu: Box<Menu>,
     /// Gets the chat of an `Alt` click.
@@ -47,6 +57,9 @@ pub struct Sidebar {
     rows: Rc<RefCell<Vec<Row>>>,
     fold: Fold,
     show_detached: Fold,
+    drag: Drag,
+    can_land: Rc<CanLand>,
+    land: Rc<Land>,
     menu: Rc<Menu>,
     peek: Peek,
     popover: gtk::PopoverMenu,
@@ -58,7 +71,8 @@ pub struct Sidebar {
 
 impl Sidebar {
     pub fn new(handlers: Handlers) -> Self {
-        let Handlers { open, enter, fold, show_detached, open_page, menu, peek } = handlers;
+        let Handlers { open, enter, fold, show_detached, open_page, can_land, land, menu, peek } =
+            handlers;
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
         list.add_css_class("chats");
@@ -69,7 +83,8 @@ impl Sidebar {
             .child(&list)
             .build();
         // The list removes all its children at each change, so the menu needs another parent.
-        let view = adw::Bin::builder().child(&scroll).build();
+        let overlay = gtk::Overlay::builder().child(&scroll).build();
+        let view = adw::Bin::builder().child(&overlay).css_classes(["sidebar-view"]).build();
         let popover =
             gtk::PopoverMenu::builder().has_arrow(false).halign(gtk::Align::Start).build();
         popover.set_parent(&view);
@@ -88,6 +103,9 @@ impl Sidebar {
             rows: Rc::default(),
             fold: Rc::from(fold),
             show_detached: Rc::from(show_detached),
+            drag: Drag::default(),
+            can_land: Rc::from(can_land),
+            land: Rc::from(land),
             menu: Rc::from(menu),
             peek: Rc::from(peek),
             popover,
@@ -115,6 +133,7 @@ impl Sidebar {
         sidebar.fold_with_keys();
         sidebar.open_menus();
         sidebar.peek_with_alt();
+        sidebar.drag_rows(&overlay);
         sidebar
     }
 

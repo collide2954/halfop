@@ -160,6 +160,16 @@ pub enum Request {
         chat: String,
         line: i64,
     },
+    /// The user has seen all lines of a network, or of all networks without a name.
+    SeeAll {
+        network: Option<String>,
+    },
+    /// The user has not seen this line, nor those after it.
+    Unsee {
+        network: String,
+        chat: String,
+        line: i64,
+    },
     /// Makes a chat quiet, or ends that with `None`.
     Mute {
         network: String,

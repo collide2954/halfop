@@ -350,6 +350,7 @@ impl Hub {
                 self.effects.push_back(Effect::Search { window, number, query, before, limit });
             }
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
+            Request::SeeAll { network } => self.see_all(network.as_deref()),
             Request::ChangePreferences { preferences } => {
                 self.change_preferences(window, preferences);
             }
@@ -365,6 +366,7 @@ impl Hub {
             | Request::StopSending { ref network, .. }
             | Request::SendAgain { ref network, .. }
             | Request::Discard { ref network, .. }
+            | Request::Unsee { ref network, .. }
             | Request::Mute { ref network, .. }
             | Request::Arrange { ref network, .. }
             | Request::MoveChat { ref network, .. } => {
@@ -406,6 +408,10 @@ impl Hub {
             }
             Request::Discard { chat, line, .. } => {
                 self.discard(index, &chat, line);
+                Ok(())
+            }
+            Request::Unsee { chat, line, .. } => {
+                self.unsee(index, &chat, line);
                 Ok(())
             }
             Request::Mute { chat, mute, .. } => {

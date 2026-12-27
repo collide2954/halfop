@@ -670,6 +670,21 @@ impl Store {
         Ok(())
     }
 
+    /// Makes a line and those after it new again.
+    pub fn set_unseen(&self, chat: ChatId, line: i64) -> Result<()> {
+        self.database
+            .prepare_cached("UPDATE chat SET seen = min(seen, ?2 - 1) WHERE id = ?1")?
+            .execute([chat.0, line])?;
+        Ok(())
+    }
+
+    /// The last line of a chat, or 0.
+    pub fn last_line(&self, chat: ChatId) -> Result<i64> {
+        self.database
+            .prepare_cached("SELECT coalesce(max(id), 0) FROM line WHERE chat = ?1")?
+            .query_row([chat.0], |row| row.get(0))
+    }
+
     /// The number of unread messages of other people, and how many of them mention the user.
     pub fn unread(&self, chat: ChatId) -> Result<(u32, u32)> {
         self.database

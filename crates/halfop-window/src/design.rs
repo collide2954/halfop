@@ -174,7 +174,8 @@ fn there_are_two_sizes_and_two_weights() {
 #[test]
 fn color_is_only_where_the_rules_allow_it() {
     for (name, value) in properties() {
-        assert!(!value.contains("gradient") && !name.contains("shadow"), "{name}: {value}");
+        let is_flat = !value.contains("gradient") && (!name.contains("shadow") || value == "none");
+        assert!(is_flat, "{name}: {value}");
         assert!(name != "opacity" && name != "filter", "{name}: {value}");
         let has_own_color =
             value.contains('#') || value.contains("rgb(") || value.contains("rgba(");

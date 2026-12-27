@@ -5,11 +5,13 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
+use gtk::glib;
 use halfop_link::{MOST_COUNTED, Network, NetworkSettings, Request};
 
 use crate::dialogs;
 use crate::form;
 use crate::menu::Choice;
+use crate::model::Place;
 use crate::setup::Setup;
 
 pub struct Networks {
@@ -21,11 +23,13 @@ pub struct Networks {
     wish: Cell<Option<Wish>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Wish {
     Edit,
     EditNick,
     Remove,
+    /// Copies the address of this channel.
+    CopyAddress(String),
 }
 
 impl Networks {
@@ -46,9 +50,14 @@ impl Networks {
             Choice::Edit => self.ask(network, Wish::Edit),
             Choice::EditNick => self.ask(network, Wish::EditNick),
             Choice::Remove => self.ask(network, Wish::Remove),
+            Choice::MarkAsRead => (self.send)(Request::SeeAll { network: Some(network) }),
             Choice::Connect => (self.send)(Request::Connect { network }),
             Choice::Disconnect(until) => (self.send)(Request::Disconnect { network, until }),
         }
+    }
+
+    pub fn copy_address(&self, Place { network, chat }: Place) {
+        self.ask(network, Wish::CopyAddress(chat));
     }
 
     /// Only the background part knows all settings.
@@ -58,13 +67,23 @@ impl Networks {
     }
 
     /// Continues with the settings that the user waits for.
-    pub fn answer(&self, settings: NetworkSettings, messages: u64, networks: &[Network]) {
-        let Some(wish) = self.wish.take() else { return };
+    ///
+    /// The result is the address that the user wants to copy.
+    pub fn answer(
+        &self,
+        settings: NetworkSettings,
+        messages: u64,
+        networks: &[Network],
+    ) -> Option<String> {
+        let wish = self.wish.take()?;
+        if let Wish::CopyAddress(channel) = wish {
+            return Some(address(&settings, &channel));
+        }
         let send = Rc::clone(&self.send);
         if wish == Wish::Remove {
             let question = question(&settings, messages, move |request| send(request));
             dialogs::ask(&question, &self.frame);
-            return;
+            return None;
         }
         let names = networks.iter().map(|network| network.name.clone());
         let others = names.filter(|name| *name != settings.name).collect();
@@ -72,6 +91,7 @@ impl Networks {
         let setup = Setup::edit(settings, others, move |request| send(request));
         let nick = (wish == Wish::EditNick).then(|| setup.nick.clone());
         self.open(&title, setup, nick.as_ref());
+        None
     }
 
     /// Opens the form for a further network.
@@ -121,6 +141,18 @@ impl Networks {
         }
         setup.is_some()
     }
+}
+
+/// A link to a channel, as other programs know it. The usual port stays away.
+fn address(settings: &NetworkSettings, channel: &str) -> String {
+    let (scheme, usual) = if settings.tls { ("ircs", 6697) } else { ("irc", 6667) };
+    let host = &settings.host;
+    let host = if host.contains(':') { format!("[{host}]") } else { host.clone() };
+    let port = Some(settings.port).filter(|port| *port != usual);
+    let port = port.map_or_default(|port| format!(":{port}"));
+    // The sign of the channel is not escaped in the links that people write.
+    let channel = glib::Uri::escape_string(channel, Some("#&+!"), false);
+    format!("{scheme}://{host}{port}/{channel}")
 }
 
 /// The question before a network goes away. Its password always goes too, and its history only if the user wants it.

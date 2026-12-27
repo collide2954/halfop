@@ -76,6 +76,11 @@
 /* The gray of a selected row is too close to the quiet text. */
 .chats > row:selected .quiet { color: var(--text); }
 .sign { min-width: 16px; }
+/* The place where a dragged chat lands, between two rows. */
+.landing { min-height: 2px; margin: 0 6px; background: var(--accent-bg-color); }
+.dragged { padding: 6px 12px; border-radius: 6px; color: var(--popover-fg-color); background: var(--popover-bg-color); outline: 1px solid var(--frame); outline-offset: -1px; }
+/* The line says enough, so the list gets no frame. */
+.sidebar-view:drop(active) { box-shadow: none; }
 .unread { font-weight: 600; }
 .count { padding: 1px 6px; border-radius: 9px; font-size: 0.82em; font-weight: 600; font-feature-settings: "tnum"; }
 .count { color: white; background: color-mix(in srgb, var(--accent-bg-color) var(--pill), black); }

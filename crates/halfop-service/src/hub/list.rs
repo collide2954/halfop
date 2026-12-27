@@ -104,6 +104,42 @@ impl Hub {
         self.tell(Notice::Chat { network, chat });
     }
 
+    /// Counts everything as read in one network, or in all of them.
+    pub(super) fn see_all(&mut self, network: Option<&str>) {
+        let mut unread = Vec::new();
+        for state in &self.networks {
+            let name = &state.settings.name;
+            if network.is_none_or(|network| network == name) {
+                let chats = state.chats.iter().filter(|chat| chat.chat.unread > 0);
+                unread.extend(chats.map(|chat| (name.clone(), chat.chat.name.clone(), chat.id)));
+            }
+        }
+        for (network, chat, id) in unread {
+            match self.store.last_line(id) {
+                Ok(line) => self.seen(&network, &chat, line),
+                Err(error) => self.store_failed(&error),
+            }
+        }
+    }
+
+    /// Makes a line and those after it new again. Their notification does not come back.
+    pub(super) fn unsee(&mut self, index: usize, name: &str, line: i64) {
+        let Some(place) = self.place(index, name) else { return };
+        let state = &mut self.networks[index].chats[place];
+        let stored =
+            self.store.set_unseen(state.id, line).and_then(|()| self.store.unread(state.id));
+        match stored {
+            Ok((unread, mentions)) => {
+                state.chat.seen = state.chat.seen.min(line - 1);
+                (state.chat.unread, state.chat.mentions) = (unread, mentions);
+                let chat = state.chat.clone();
+                let network = self.networks[index].settings.name.clone();
+                self.tell(Notice::Chat { network, chat });
+            }
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
     /// Puts a chat before another one of its network, or at the end. The page of the network stays the first.
     pub(super) fn move_chat(&mut self, index: usize, name: &str, before: Option<&str>) {
         let Some(from) = self.place(index, name).filter(|place| *place > 0) else { return };

@@ -12,6 +12,7 @@ const EDIT: &str = "edit-network";
 const CONNECT: &str = "connect-network";
 const DISCONNECT: &str = "disconnect-network";
 const REMOVE: &str = "remove-network";
+const SEE_ALL: &str = "mark-network-as-read";
 const PEEK: &str = "peek-chat";
 const MARK_AS_READ: &str = "mark-chat-as-read";
 const PIN: &str = "pin-chat";
@@ -22,6 +23,7 @@ const MUTE_MENTIONS: &str = "mute-mentions";
 const ALLOW_MENTIONS: &str = "allow-mentions";
 const DETACH: &str = "detach-chat";
 const ATTACH: &str = "attach-chat";
+const COPY_ADDRESS: &str = "copy-address";
 const CLOSE: &str = "close-chat";
 
 const HOUR: i64 = 60 * 60;
@@ -35,6 +37,7 @@ pub struct NetworkMenu {
     network: String,
     /// There is a connection, or Halfop tries to get one.
     is_active: bool,
+    is_unread: bool,
 }
 
 /// What decides the entries of the menu of a chat.
@@ -78,6 +81,7 @@ pub enum ChatChoice {
     /// Hides a channel until someone mentions the user.
     Detach,
     Attach,
+    CopyAddress,
     /// Leaves a channel, or closes a private chat.
     Close,
 }
@@ -91,6 +95,8 @@ pub enum Choice {
     Connect,
     /// Ends the connection until this time in seconds since 1970, or until the user connects again.
     Disconnect(Option<i64>),
+    /// Counts all its chats as read.
+    MarkAsRead,
     Remove,
 }
 
@@ -105,25 +111,34 @@ enum Pause {
 impl NetworkMenu {
     pub fn of(network: &Network) -> Self {
         let is_active = !matches!(network.state, State::Offline | State::Refused { .. });
-        Self { network: network.name.clone(), is_active }
+        let is_unread = network.chats.iter().any(|chat| chat.unread > 0);
+        Self { network: network.name.clone(), is_active, is_unread }
     }
 
     pub fn model(&self) -> gio::Menu {
         let name = &self.network;
+        let target = name.to_variant();
         let menu = gio::Menu::new();
-        menu.append_item(&entry(&gettext("_Edit…"), EDIT, &name.to_variant()));
+        if self.is_unread {
+            let reading = gio::Menu::new();
+            reading.append_item(&entry(&gettext("_Mark All as Read"), SEE_ALL, &target));
+            menu.append_section(None, &reading);
+        }
+        let change = gio::Menu::new();
+        change.append_item(&entry(&gettext("_Edit…"), EDIT, &target));
         if self.is_active {
             let pauses = gio::Menu::new();
             for pause in Pause::ALL {
                 let target = (name, pause.name()).to_variant();
                 pauses.append_item(&entry(&pause.label(), DISCONNECT, &target));
             }
-            menu.append_submenu(Some(&gettext("_Disconnect")), &pauses);
+            change.append_submenu(Some(&gettext("_Disconnect")), &pauses);
         } else {
-            menu.append_item(&entry(&gettext("_Connect"), CONNECT, &name.to_variant()));
+            change.append_item(&entry(&gettext("_Connect"), CONNECT, &target));
         }
+        menu.append_section(None, &change);
         let end = gio::Menu::new();
-        end.append_item(&entry(&gettext("_Remove…"), REMOVE, &name.to_variant()));
+        end.append_item(&entry(&gettext("_Remove…"), REMOVE, &target));
         menu.append_section(None, &end);
         menu
     }
@@ -161,6 +176,12 @@ impl ChatMenu {
             menu.append_section(None, &reading);
         }
         menu.append_section(None, &self.place_in_list(&target));
+        if self.is_channel {
+            let address = gio::Menu::new();
+            // Translators: Copies a link such as ircs://irc.libera.chat/#gtk.
+            address.append_item(&entry(&gettext("_Copy Address"), COPY_ADDRESS, &target));
+            menu.append_section(None, &address);
+        }
         let end = gio::Menu::new();
         // Translators: Leaves a channel.
         let close = if self.is_channel { gettext("_Leave") } else { gettext("_Close") };
@@ -182,7 +203,7 @@ impl ChatMenu {
             add(&menu, gettext("Un_pin"), UNPIN);
         } else {
             // Translators: Puts a chat above all networks.
-            add(&menu, gettext("_Pin to Top"), PIN);
+            add(&menu, gettext("Pin to _Top"), PIN);
         }
         // The user removes the pin before the channel can disappear from the list.
         if self.is_channel && self.section == Section::Detached {
@@ -282,6 +303,7 @@ pub fn connect_chats(
         (ALLOW_MENTIONS, ChatChoice::AllowMentions),
         (DETACH, ChatChoice::Detach),
         (ATTACH, ChatChoice::Attach),
+        (COPY_ADDRESS, ChatChoice::CopyAddress),
         (CLOSE, ChatChoice::Close),
     ] {
         let choose = choose.clone();
@@ -310,9 +332,12 @@ pub fn connect_chats(
 
 /// `choose` gets the network and what the user chose for it.
 pub fn connect(window: &adw::ApplicationWindow, choose: impl Fn(&str, Choice) + Clone + 'static) {
-    for (name, choice) in
-        [(EDIT, Choice::Edit), (CONNECT, Choice::Connect), (REMOVE, Choice::Remove)]
-    {
+    for (name, choice) in [
+        (EDIT, Choice::Edit),
+        (CONNECT, Choice::Connect),
+        (REMOVE, Choice::Remove),
+        (SEE_ALL, Choice::MarkAsRead),
+    ] {
         let choose = choose.clone();
         let action = gio::ActionEntry::builder(name)
             .parameter_type(Some(glib::VariantTy::STRING))
@@ -471,23 +496,27 @@ mod tests {
             entries.into_iter().map(label).filter(|label| !label.is_empty()).collect::<Vec<_>>()
         };
         let list = Section::Network;
-        let whole = [&["_Peek", "_Mark as Read", "_Pin to Top", "_Detach"], &MUTE[..], &["_Leave"]];
+        let whole = [
+            &["_Peek", "_Mark as Read", "Pin to _Top", "_Detach"],
+            &MUTE[..],
+            &["_Copy Address", "_Leave"],
+        ];
         assert_eq!(labels("#gtk", 3, true, None, list), whole.concat());
-        let person = [&["_Pin to Top"], &MUTE[..], &["_Close"]].concat();
+        let person = [&["Pin to _Top"], &MUTE[..], &["_Close"]].concat();
         assert_eq!(labels("beth", 0, false, None, list), person);
         let pin = Section::Pinned { place: 0 };
         assert_eq!(
             labels("#gtk", 0, false, Some(false), pin),
-            ["Un_pin", "Un_mute", "Mute _Mentions Too", "_Leave"],
+            ["Un_pin", "Un_mute", "Mute _Mentions Too", "_Copy Address", "_Leave"],
             "a pinned channel cannot disappear"
         );
         assert_eq!(
             labels("#gtk", 0, false, Some(true), Section::Detached),
-            ["_Pin to Top", "_Attach", "Un_mute", "A_llow Mentions", "_Leave"]
+            ["Pin to _Top", "_Attach", "Un_mute", "A_llow Mentions", "_Copy Address", "_Leave"]
         );
         assert_eq!(
             labels("beth", 0, false, Some(true), list),
-            ["_Pin to Top", "Un_mute", "_Close"],
+            ["Pin to _Top", "Un_mute", "_Close"],
             "each private message is for the user"
         );
     }

@@ -1,0 +1,44 @@
+# The list of chats
+
+The sidebar shows your networks with their channels and private chats. The order is yours, and nothing moves by itself. A new chat goes to the end of its network.
+
+## Signs
+
+- A **bold** name has new messages.
+- A number counts the messages for you: mentions in a channel, and every message in a private chat.
+- A gray name with a crossed bell is a muted chat.
+- A pencil marks a chat with a text that you have not sent.
+
+## Change the order
+
+Drag a chat to its new place. A line shows where it lands. With the keyboard, `Alt+Shift+Up` and `Alt+Shift+Down` move the open chat.
+
+## Pin a chat
+
+"Pin to Top" in the menu of a chat puts it above all networks. The name of its network stands beside it. `Alt+1` to `Alt+9` open the first nine pinned chats. You can also drag a chat between other pinned ones.
+
+The menu opens with a right click, with a long press, or with the menu key. The open chat has the same menu in the header.
+
+## Mute a chat
+
+"Mute" makes a chat quiet for an hour, for a day, or until you change it.
+
+| Chat | New message | Mention of you |
+|---|---|---|
+| Muted channel | No sign | Number and notification |
+| Muted channel with "Mute Mentions Too" | No sign | No sign |
+| Muted private chat | No sign | No sign |
+
+## Detach a channel
+
+"Detach" hides a channel that you want to stay in but rarely read. Halfop remains in the channel and stores its messages. When someone mentions you there, the channel returns to its old place and notifies you. It then stays in the list until you detach it again.
+
+Each network has a row such as "4 detached" that shows its hidden channels. `Ctrl+K` finds them too. A pinned channel must lose its pin before you can detach it.
+
+## Mark everything as read
+
+"Mark All as Read" in the menu of a network counts all its chats as read. `Shift+Escape` does this for all networks. The button "Undo" is there for ten seconds.
+
+## Copy the address of a channel
+
+"Copy Address" in the menu of a channel copies a link such as `ircs://irc.libera.chat/#gtk`. Other people can open it with their own chat program.

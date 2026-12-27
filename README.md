@@ -12,6 +12,7 @@ Halfop is at an early stage and has no release yet. This works today:
 - Channels and private messages, with the members, their roles and the topic
 - Notifications for mentions and private messages, with a button that mutes a chat for an hour
 - A local history of every message, with a [search](docs/search.md)
+- A [list of chats](docs/list.md) in your own order, with pinned, muted and detached ones
 - A [peek](docs/peek.md) at a chat, which stays unread
 - A new connection after sleep or a lost network
 

@@ -33,7 +33,7 @@ use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Plan};
 use crate::setup::Setup;
-use crate::sidebar::{self, Sidebar};
+use crate::sidebar::{self, Side, Sidebar};
 use crate::status::{self, Action, Problem, StatusBanner, StatusPage};
 use crate::typing;
 
@@ -279,6 +279,7 @@ impl Window {
     fn sidebar(weak: &Weak<Self>) -> Sidebar {
         let (selected, entered, peeked) = (weak.clone(), weak.clone(), weak.clone());
         let (folded, asked, attached) = (weak.clone(), weak.clone(), weak.clone());
+        let (dragged, landed) = (weak.clone(), weak.clone());
         Sidebar::new(sidebar::Handlers {
             open: Box::new(move |place| {
                 if let Some(window) = selected.upgrade() {
@@ -306,6 +307,15 @@ impl Window {
             }),
             // The window has no such pages yet.
             open_page: Box::new(|_| ()),
+            can_land: Box::new(move |place, item, side| {
+                let window = dragged.upgrade()?;
+                sidebar::landing(&window.model.borrow().networks, place, item, side)
+            }),
+            land: Box::new(move |place, landing| {
+                if let Some(window) = landed.upgrade() {
+                    window.land(place, landing);
+                }
+            }),
             menu: Box::new(move |place| {
                 let window = asked.upgrade()?;
                 let model = window.model.borrow();
@@ -445,10 +455,13 @@ impl Window {
         });
 
         self.connect_chat_menu();
+        self.connect_pins();
         let weak = Rc::downgrade(self);
         menu::connect(&self.frame, move |network, choice| {
-            if let Some(window) = weak.upgrade() {
-                window.networks.choose(network, choice);
+            let Some(window) = weak.upgrade() else { return };
+            match choice {
+                Choice::MarkAsRead => window.see_all(Some(network)),
+                _ => window.networks.choose(network, choice),
             }
         });
 
@@ -474,6 +487,9 @@ impl Window {
         };
         action("add-network", Self::add_network);
         action("jump", Self::jump);
+        action("mark-all-as-read", |window| window.see_all(None));
+        action("move-chat-up", |window| window.move_open(Side::Above));
+        action("move-chat-down", |window| window.move_open(Side::Below));
         action("next-chat", |window| window.step_pane(1));
         action("previous-chat", |window| window.step_pane(-1));
         action("search", |window| {
@@ -708,7 +724,7 @@ impl Window {
                         self.show_report(title, text);
                     }
                     Some(Change::Settings { settings, messages }) => {
-                        self.networks.answer(settings, messages, &self.model.borrow().networks);
+                        self.answer_settings(settings, messages);
                     }
                     Some(Change::Found { number, hits, next }) => {
                         self.search.add(number, hits, next);

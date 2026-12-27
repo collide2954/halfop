@@ -105,6 +105,13 @@ Each area has a design for each of its states.
 - The open chat and each chat with a message for the user stay in the list.
 - The window looks the same after a restart.
 
+## The list
+
+- Pinned chats stand above all networks, with the network in gray.
+- A muted chat is gray and has a crossed bell. Only a message that it still reports makes it bold.
+- The row for detached channels is gray and has the arrow of a network.
+- A dragged chat is a name beside the pointer. A line in the accent color, 2 pixels high, shows where it lands. The list has no frame during the drag.
+
 ## Reading
 
 - A chat opens at its first new message, with the message above it. If all new messages fit into the window, it opens at the end.
