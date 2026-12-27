@@ -399,3 +399,29 @@ fn a_text_keeps_its_styles_on_its_way() {
     field.set_text("");
     stage.write("plain");
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_name_after_a_colon_completes_to_an_emoji() {
+    let stage = Stage::for_writing();
+    stage.write("nice :smile");
+    let end = Instant::now() + LIMIT;
+    while stage.rows().first().is_none_or(|row| !row.starts_with("*\u{1f604}")) {
+        assert!(Instant::now() < end, "{:?}", stage.rows());
+    }
+    press(&["Tab"]);
+    stage.wait_for_text("nice \u{1f604} ");
+    // A smiley and a time open nothing, so Enter and Tab keep their meaning.
+    stage.write(":D at 10:30");
+    assert_eq!(stage.rows(), NONE);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_list_of_all_emoji_opens_with_a_key() {
+    let stage = Stage::for_writing();
+    let is_open = || stage.window.conversation.field.has_emoji_list();
+    assert!(!is_open());
+    press(&["ctrl+period"]);
+    stage.wait("the list of emoji", |_| is_open());
+}

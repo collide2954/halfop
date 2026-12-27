@@ -210,6 +210,8 @@ says that, and the user selects a chat. The search and the message field are not
   the answer appears in the chat of the question.
 - A nick at the start of a message gets a colon, as in other IRC programs. Everything else gets only a space.
 - A person who is away is gray, as in the list of members.
+- After ":" and two letters, the list has the five emoji that fit best, with their names from GTK. `Ctrl+.` opens the list
+  of GTK with all emoji. A smiley such as `:-)` opens nothing.
 - A long text becomes several messages, cut between words and never in a link. Near the end of the first one, a gray
   "1 message" appears at the right end of the line above the field, and then "2 messages".
 - `Ctrl+B`, `Ctrl+I` and `Ctrl+E` make the selected text bold, italic or monospace, and the field shows it. Without a

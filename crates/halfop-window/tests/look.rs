@@ -1180,6 +1180,13 @@ fn writing_scenes(full: &Scene) -> Vec<Scene> {
         },
         // The last word is still selected after the key for its style.
         Scene { name: "styles", looks: &LOOKS, steps: STYLES, ..full.clone() },
+        // The names are those of GTK. The best one is marked.
+        Scene {
+            name: "emoji",
+            looks: &LOOKS,
+            steps: &[OPEN_CHAT[0], &["type", "that was quick :smile"]],
+            ..full.clone()
+        },
         // The answer to `/whois` is in the chat of the question.
         Scene { name: "whois", looks: BOTH, lines: whois(), ..full.clone() },
     ]

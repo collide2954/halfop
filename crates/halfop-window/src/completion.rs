@@ -6,12 +6,13 @@ use gettextrs::gettext;
 use halfop_link::commands::{self, COMMANDS, Scope};
 use halfop_link::{Kind, Line};
 
+use crate::emoji;
 use crate::model::{Model, OpenChat, Pane};
 use crate::rows::Item;
 
 /// The people who wrote in this time appear without a key, in milliseconds.
 const RECENT: i64 = 4 * 60 * 60 * 1000;
-/// The number of names that appear without a key, and of letters that a word needs for that.
+/// The number of names or emoji that appear without a key, and of letters that a word needs for that.
 const MOST: usize = 5;
 const LETTERS: usize = 2;
 /// Signs that can stand directly before a name, as in "(ada".
@@ -42,7 +43,7 @@ pub struct Choice {
     pub name: String,
     /// What takes the place of the word.
     pub text: String,
-    /// What a command does.
+    /// What a command does, or the name of an emoji.
     pub note: Option<String>,
     /// Such a person is gray, as in the list of members.
     pub is_away: bool,
@@ -61,8 +62,19 @@ pub fn word_at(before: &str, after: &str) -> Option<Word> {
     let rest = &before[..before.len() - text.len()];
     let is_first = rest.rsplit('\n').next().is_some_and(|line| line.trim().is_empty());
     let word = Word { start: rest.chars().count(), text: text.to_owned(), is_first };
+    if let Some(name) = text.strip_prefix(':') {
+        return is_emoji_name(name).then_some(word);
+    }
     let name = text.trim_start_matches(is_channel_sign);
     (!text.is_empty() && name.chars().all(is_name_letter)).then_some(word)
+}
+
+/// Whether this can be the name of an emoji. In other chats, it ends with a second colon. A smiley such as `:-)` has no
+/// letters, and `:P` has only one.
+fn is_emoji_name(text: &str) -> bool {
+    let name = text.strip_suffix(':').unwrap_or(text);
+    name.contains(char::is_alphanumeric)
+        && name.chars().all(|letter| letter.is_alphanumeric() || "_-+".contains(letter))
 }
 
 const fn is_channel_sign(letter: char) -> bool {
@@ -83,6 +95,9 @@ pub fn choices(model: &Model, pane: Pane, word: &Word, reach: Reach, now: i64) -
     let Some(open) = model.pane(pane) else { return Vec::new() };
     if let Some(typed) = word.text.strip_prefix('/') {
         return command_choices(model, open, typed);
+    }
+    if let Some(typed) = word.text.strip_prefix(':') {
+        return emoji_choices(typed.trim_end_matches(':'), reach);
     }
     let is_channel = word.text.starts_with(is_channel_sign);
     let name = word.text.trim_start_matches(is_channel_sign);
@@ -105,6 +120,20 @@ pub fn choices(model: &Model, pane: Pane, word: &Word, reach: Reach, now: i64) -
     };
     let most = if reach == Reach::Likely { MOST } else { usize::MAX };
     names.take(most).map(choice).collect()
+}
+
+fn emoji_choices(typed: &str, reach: Reach) -> Vec<Choice> {
+    let (least, most) = if reach == Reach::Likely { (LETTERS, MOST) } else { (1, usize::MAX) };
+    if typed.chars().count() < least {
+        return Vec::new();
+    }
+    let choice = |emoji: &emoji::Emoji| Choice {
+        name: emoji.letters.clone(),
+        text: format!("{} ", emoji.letters),
+        note: Some(emoji.name.clone()),
+        is_away: false,
+    };
+    emoji::find(typed).into_iter().take(most).map(choice).collect()
 }
 
 /// The commands that start with the typed letters, or the one that the user most likely meant.
@@ -345,6 +374,8 @@ mod tests {
         assert_eq!(word("/msg ad", ""), is(5, "ad", false));
         assert_eq!(word("thanks ad", ". And"), is(7, "ad", false));
         assert_eq!(word("ask in #fe", ""), is(7, "#fe", false));
+        assert_eq!(word("nice :sm", ""), is(5, ":sm", false));
+        assert_eq!(word(":+1:", ""), is(0, ":+1:", true));
         for (before, after) in [
             ("", ""),
             ("ad ", ""),
@@ -356,9 +387,32 @@ mod tests {
             ("a,b", ""),
             ("one\n", ""),
             ("@", ""),
+            (":", ""),
+            (":-", ""),
+            ("ada:", ""),
+            ("at 10:30", ""),
+            (":a:b", ""),
         ] {
             assert_eq!(word(before, after), None, "{before}|{after}");
         }
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_name_after_a_colon_becomes_an_emoji() {
+        let model = model("#fedora", &[], &["smith"]);
+        let found = names(&model, "nice :smile", Reach::Likely);
+        assert_eq!((found.len(), found[0].as_str()), (MOST, "\u{1f604}"));
+        assert_eq!(names(&model, ":rocket:", Reach::Likely)[0], "\u{1f680}");
+        assert!(names(&model, ":smile", Reach::Everything).len() > MOST);
+        // Smileys stay what they are.
+        for smiley in [":D", ":P", ":o"] {
+            assert_eq!(names(&model, smiley, Reach::Likely), NOBODY, "{smiley}");
+        }
+        let word = word_at("nice :tada", "").unwrap();
+        let choices = choices(&model, Pane::Chat, &word, Reach::Likely, NOW);
+        assert_eq!(choices[0].text, "\u{1f389} ");
+        assert_eq!(choices[0].note.as_deref(), Some("party popper"));
     }
 
     #[test]

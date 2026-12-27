@@ -294,6 +294,13 @@ impl Field {
         self.suggestions.rows()
     }
 
+    /// Whether the list of GTK with all emoji is open.
+    pub fn has_emoji_list(&self) -> bool {
+        let next = |child: &gtk::Widget| child.next_sibling();
+        std::iter::successors(self.view.first_child(), next)
+            .any(|child| child.is::<gtk::EmojiChooser>() && child.is_visible())
+    }
+
     pub fn text_above(&self) -> glib::GString {
         self.above.text()
     }

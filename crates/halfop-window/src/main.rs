@@ -12,6 +12,7 @@ mod conversation;
 mod design;
 mod dialogs;
 mod drafts;
+mod emoji;
 mod field;
 mod form;
 mod header;
