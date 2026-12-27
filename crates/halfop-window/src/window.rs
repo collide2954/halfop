@@ -75,6 +75,8 @@ pub struct Window {
     page: Cell<Option<Page>>,
     /// The page that waits until the dialogs above the current one are gone.
     next_page: Cell<Option<Page>>,
+    /// The titles and texts of reports that a page change closed before the user did.
+    reports: RefCell<Vec<(String, String)>>,
     this: Weak<Self>,
     /// The user has asked for the window.
     is_wanted: Cell<bool>,
@@ -188,6 +190,7 @@ impl Window {
             is_keeping: Cell::default(),
             page: Cell::new(None),
             next_page: Cell::new(None),
+            reports: RefCell::default(),
             this: weak.clone(),
             is_wanted: Cell::new(false),
             target: RefCell::default(),
@@ -407,13 +410,34 @@ impl Window {
         } else if self.next_page.replace(Some(page)).is_none() {
             let weak = self.this.clone();
             dialogs::close_all(self.toasts.upcast_ref(), move || {
-                if let Some(window) = weak.upgrade()
-                    && let Some(page) = window.next_page.take()
-                {
+                let Some(window) = weak.upgrade() else { return };
+                if let Some(page) = window.next_page.take() {
                     window.turn_to(page);
+                }
+                for (title, text) in window.reports.take() {
+                    window.show_report(title, text);
                 }
             });
         }
+    }
+
+    /// Shows a report until the user closes it. The background part sends it only once.
+    fn show_report(&self, title: String, text: String) {
+        if self.next_page.get().is_some() {
+            self.reports.borrow_mut().push((title, text));
+            return;
+        }
+        let dialog = status::report(&title, &text);
+        let weak = self.this.clone();
+        dialog.connect_closed(move |_| {
+            // The next page closes it, and not the user.
+            if let Some(window) = weak.upgrade()
+                && window.next_page.get().is_some()
+            {
+                window.reports.borrow_mut().push((title.clone(), text.clone()));
+            }
+        });
+        dialog.present(Some(&self.frame));
     }
 
     /// The form has a small window, and the chats have a large one.
@@ -490,7 +514,7 @@ impl Window {
                         self.show_problem(&reason);
                     }
                     Some(Change::Report { title, text }) => {
-                        status::report(&title, &text).present(Some(&self.frame));
+                        self.show_report(title, text);
                     }
                     Some(Change::Settings { settings, messages }) => {
                         self.networks.answer(settings, messages, &self.model.borrow().networks);

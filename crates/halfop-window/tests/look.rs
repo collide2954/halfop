@@ -773,6 +773,16 @@ fn mistake_scenes(full: &Scene) -> Vec<Scene> {
             repaired: networks(State::Online),
             ..first.clone()
         },
+        // The repair changes the page, but the user has not read the report yet.
+        Scene {
+            name: "mistake-first-report",
+            looks: ONE,
+            has_animations: true,
+            report: Some(REPORT),
+            steps: const { &[&REPAIR] },
+            repaired: networks(State::Online),
+            ..first.clone()
+        },
         first,
         wrong,
     ]
