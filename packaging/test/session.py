@@ -406,6 +406,13 @@ def test_crashes(beth, desktop):
     return window
 
 
+def test_licenses():
+    # The window reads this file for its About dialog.
+    licenses = Path("/usr/share/licenses/halfop/LICENSE.dependencies").read_text()
+    assert "gtk4 v" in licenses and "rustls v" in licenses, licenses
+    step("the package has the licenses of all libraries")
+
+
 def test_contacts():
     """All steps before this one must have contacted nobody else."""
     assert contacts() == [], contacts()
@@ -551,6 +558,7 @@ def test():
         assert text not in journal, "the journal has messages"
     step("the journal has the connections and no messages")
 
+    test_licenses()
     test_contacts()
     server.terminate()
     keyring.terminate()

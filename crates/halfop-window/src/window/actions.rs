@@ -47,8 +47,6 @@ impl Window {
             people.set_active(!people.is_active());
         });
         action("close", |window| window.frame.close());
-        action("about", |window| {
-            about::dialog(halfop_crash::Reports::of_user().as_ref()).present(Some(&window.frame));
-        });
+        action("about", |window| about::show(&window.frame));
     }
 }
