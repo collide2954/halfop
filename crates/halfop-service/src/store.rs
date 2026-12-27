@@ -16,7 +16,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -98,11 +98,27 @@ const MIGRATIONS: [&str; 5] = [
         DELETE FROM search WHERE rowid = old.id;
     END;
 ",
+    "
+    -- The servers that take only encrypted connections until this time, in seconds since 1970. The server
+    -- names the seconds again and again, and the time then starts from the beginning.
+    CREATE TABLE server (
+        host TEXT PRIMARY KEY,
+        port INTEGER NOT NULL,
+        seconds INTEGER NOT NULL,
+        encrypted_until INTEGER NOT NULL
+    ) STRICT;
+    -- When the user was on the network last, in milliseconds since 1970. If Halfop crashes, it still says
+    -- that the user is online.
+    ALTER TABLE network ADD COLUMN online_until INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE network ADD COLUMN is_online INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 mod search;
+mod servers;
 
 pub use search::Found;
+pub use servers::EncryptionRule;
 
 /// The time that another program can lock the database at the start, and later while messages arrive.
 const FIRST_PATIENCE: Duration = Duration::from_secs(5);
@@ -709,6 +725,7 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
     copy_rows(&old, to, "network", "network");
     // The names are in the indexes too, so a broken page of a small table does not take all messages with it.
     copy_rows(&old, to, "network", "(SELECT id, name FROM network ORDER BY name)");
+    copy_rows(&old, to, "server", "server");
     copy_rows(&old, to, "chat", "chat");
     copy_rows(
         &old,
@@ -900,6 +917,29 @@ mod tests {
         }
     }
 
+    /// Gives a new database the form of an old version.
+    pub(super) fn go_back(store: &Store, version: usize) {
+        const UNDO: [&str; MIGRATIONS.len() - 1] = [
+            "",
+            "ALTER TABLE chat DROP COLUMN muted_until;",
+            "DROP INDEX line_waiting;
+             ALTER TABLE line DROP COLUMN delivery; ALTER TABLE line DROP COLUMN reason;
+             ALTER TABLE network DROP COLUMN case_mapping;
+             ALTER TABLE network DROP COLUMN offline_until;",
+            "DROP TRIGGER line_added; DROP TRIGGER line_changed; DROP TRIGGER line_removed;
+             DROP VIEW searchable; DROP TABLE search;",
+            "DROP TABLE server; ALTER TABLE network DROP COLUMN online_until;
+             ALTER TABLE network DROP COLUMN is_online;",
+        ];
+        for undo in UNDO[version - 1..].iter().rev() {
+            store.database.execute_batch(undo).unwrap();
+        }
+        store
+            .database
+            .pragma_update(None, "user_version", i64::try_from(version).unwrap())
+            .unwrap();
+    }
+
     fn texts(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|line| line.text.as_str()).collect()
     }
@@ -963,14 +1003,7 @@ mod tests {
         for name in ["#rust", "ChanServ", "ben"] {
             store.open_chat("Test", &name.to_lowercase(), name, name.starts_with('#')).unwrap();
         }
-        let old = "DROP TRIGGER line_added; DROP TRIGGER line_changed; DROP TRIGGER line_removed;
-             DROP VIEW searchable; DROP TABLE search;
-             ALTER TABLE chat DROP COLUMN muted_until; DROP INDEX line_waiting;
-             ALTER TABLE line DROP COLUMN delivery; ALTER TABLE line DROP COLUMN reason;
-             ALTER TABLE network DROP COLUMN case_mapping;
-             ALTER TABLE network DROP COLUMN offline_until;";
-        store.database.execute_batch(old).unwrap();
-        store.database.pragma_update(None, "user_version", 1).unwrap();
+        go_back(&store, 1);
         drop(store);
         let chats = Store::open(&path).unwrap().open_chats("Test").unwrap();
         assert_eq!(chats.iter().map(|chat| &*chat.name).collect::<Vec<_>>(), ["#rust", "ben"]);

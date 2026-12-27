@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 
 use crate::client::Client;
-use crate::{Event, Message, Output};
+use crate::{Event, Message};
 
 /// The extensions that this client supports.
 const KNOWN: [&str; 16] = [
@@ -66,6 +66,11 @@ impl Client {
 
     pub(crate) fn handle_cap(&mut self, message: &Message) {
         let list = message.params.last().map_or("", String::as_str);
+        if matches!(message.param(1).to_ascii_uppercase().as_str(), "LS" | "NEW")
+            && self.must_encrypt(list)
+        {
+            return;
+        }
         match message.param(1).to_ascii_uppercase().as_str() {
             "LS" => {
                 self.registration.offered.extend(names(list));
@@ -103,6 +108,29 @@ impl Client {
             }
             _ => {}
         }
+    }
+
+    /// Reads the rule of a server that allows only encrypted connections (`sts`). Returns whether this
+    /// connection has to end because of it.
+    fn must_encrypt(&mut self, list: &str) -> bool {
+        let rule = list.split_ascii_whitespace().find_map(|name| name.strip_prefix("sts="));
+        let Some(rule) = rule else { return false };
+        let value = |key: &str| {
+            let mut parts = rule.split(',').filter_map(|part| part.split_once('='));
+            parts.find(|(name, _)| *name == key).map(|(_, value)| value)
+        };
+        // Anyone on the way can change an open connection, so only an encrypted one sets the time.
+        if self.is_encrypted {
+            if let Some(seconds) = value("duration").and_then(|seconds| seconds.parse().ok()) {
+                self.event(Event::OnlyEncrypted { seconds });
+            }
+            return false;
+        }
+        let port = value("port").and_then(|port| port.parse().ok()).filter(|port| *port != 0);
+        let Some(port) = port else { return false };
+        self.event(Event::MustEncrypt { port });
+        self.close();
+        true
     }
 
     fn is_wanted(&self, name: &str) -> bool {
@@ -165,7 +193,7 @@ impl Client {
 
     pub(crate) fn refuse_login(&mut self, code: Option<u16>, text: &str) {
         self.event(Event::LoginRefused { code, text: text.to_owned() });
-        self.output.push_back(Output::Close);
+        self.close();
     }
 
     /// The server does not give the nick to the user, so the client takes another one.
@@ -192,7 +220,7 @@ impl Client {
             let nick = self.settings.nick.clone();
             self.nick.clone_from(&nick);
             self.event(Event::NickRefused { nick, text: text.to_owned() });
-            self.output.push_back(Output::Close);
+            self.close();
         }
     }
 

@@ -361,3 +361,105 @@ fn a_report_waits_for_the_first_window() {
         assert_eq!(world.notices().iter().filter(|notice| ***notice == report).count(), count);
     }
 }
+
+fn opened(world: &World) -> Vec<(u16, bool)> {
+    let ways = world.effects.iter().filter_map(|effect| match effect {
+        Effect::Open { port, tls, .. } => Some((*port, *tls)),
+        _ => None,
+    });
+    ways.collect()
+}
+
+fn without_encryption() -> NetworkSettings {
+    NetworkSettings { port: 6667, tls: false, ..network() }
+}
+
+fn settings(world: &mut World) -> NetworkSettings {
+    world.effects.clear();
+    world.request(Request::Settings { network: "Test".to_owned() });
+    let [Notice::Settings { settings, .. }] = world.notices()[..] else {
+        panic!("{:?}", world.effects)
+    };
+    settings.clone()
+}
+
+#[test]
+fn a_server_that_demands_encryption_gets_it_from_then_on() {
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: without_encryption(), password: None });
+    assert_eq!(opened(&world), [(6667, false)]);
+    world.connect();
+    world.effects.clear();
+    world.receive(":irc.test CAP * LS :sts=duration=1000,port=7000 server-time");
+    assert_eq!(opened(&world), [(7000, true)]);
+    assert!(world.effects.iter().any(|effect| matches!(effect, Effect::Close { .. })));
+
+    // Without the encrypted connection, there is none, and the reason says why.
+    world.connect();
+    world.lose();
+    let State::Waiting { reason, .. } = world.state() else { panic!("{:?}", world.state()) };
+    assert_eq!(reason, "lost. This server allows only encrypted connections");
+    world.wait_for_connection();
+    assert_eq!(opened(&world), [(7000, true)]);
+    assert_eq!(settings(&mut world).port, 6667, "nobody has confirmed the rule yet");
+
+    world.connect();
+    world.receive(":irc.test CAP * LS :sts=duration=1000,port=7000");
+    let settings = settings(&mut world);
+    assert_eq!((settings.port, settings.tls), (7000, true));
+    // The user cannot turn it off, and another network with this server has the same rule.
+    for (name, host) in [("Test", "irc.test"), ("Other", "IRC.test.")] {
+        world.effects.clear();
+        let settings = NetworkSettings {
+            name: name.to_owned(),
+            host: host.to_owned(),
+            ..without_encryption()
+        };
+        let request = if name == "Test" {
+            Request::ChangeNetwork { network: name.to_owned(), settings, password: None }
+        } else {
+            Request::AddNetwork { settings, password: None }
+        };
+        world.request(request);
+        assert_eq!(world.problems(), [format!("{host} allows only encrypted connections")]);
+    }
+}
+
+#[test]
+fn the_rule_of_a_server_ends_some_time_after_the_last_connection() {
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    world.connect();
+    world.receive(":irc.test CAP * LS :sts=duration=1000");
+    world.milliseconds += 900_000;
+    world.lose();
+    let path = world.folder.path().join("settings.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let text = text.replace("tls = true", "tls = false").replace("6697", "6667");
+    fs::write(&path, text).unwrap();
+    world.milliseconds += 999_000;
+    world.restart();
+    assert_eq!(opened(&world), [(6697, true)], "the settings say something else");
+    world.connect();
+    world.lose();
+    world.wait_for_connection();
+    assert_eq!(opened(&world), [(6667, false)]);
+}
+
+#[test]
+fn a_server_can_end_its_rule() {
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    world.connect();
+    world.receive(":irc.test CAP * LS :sts=duration=1000");
+    world.receive(":irc.test CAP * NEW :sts=duration=0");
+    world.effects.clear();
+    let request = Request::ChangeNetwork {
+        network: "Test".to_owned(),
+        settings: without_encryption(),
+        password: None,
+    };
+    world.request(request);
+    assert_eq!(world.problems(), [""; 0]);
+    assert_eq!(opened(&world), [(6667, false)]);
+}

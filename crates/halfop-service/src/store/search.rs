@@ -494,13 +494,7 @@ mod tests {
         let path = folder.path().join("history.db");
         let store = Store::open(&path).unwrap();
         add(&store, chat(&store, "Test", "#a"), DECEMBER, "ben", "an old message");
-        store
-            .database
-            .execute_batch(
-                "DROP TRIGGER line_added; DROP TRIGGER line_changed; DROP TRIGGER line_removed;
-                 DROP VIEW searchable; DROP TABLE search; PRAGMA user_version = 4",
-            )
-            .unwrap();
+        super::super::tests::go_back(&store, 4);
         drop(store);
         let store = Store::open(&path).unwrap();
         let reader = store.reader().unwrap().unwrap();

@@ -24,7 +24,7 @@ impl World {
             events: Vec::new(),
             is_closed: false,
         };
-        world.client.open(world.now());
+        world.client.open(true, world.now());
         world.take();
         world
     }
@@ -46,6 +46,13 @@ impl World {
         world.sent.clear();
         world.events.clear();
         world
+    }
+
+    /// Starts again on a connection without TLS.
+    fn open_without_tls(&mut self) {
+        self.act(|client, now| client.open(false, now));
+        self.sent.clear();
+        self.events.clear();
     }
 
     fn welcome(&mut self, nick: &str) {
@@ -568,7 +575,7 @@ fn a_client_returns_to_its_channels_after_a_lost_connection() {
     world.act(|client, _| client.closed());
     assert_eq!(world.events, [Event::Left { channel: "#gtk".to_owned() }]);
     assert!(!world.client.is_online());
-    world.act(Client::open);
+    world.act(|client, now| client.open(true, now));
     world.sent.clear();
     world.receive(":irc.test CAP * LS :");
     world.welcome("ada");
@@ -593,7 +600,7 @@ fn a_kick_and_a_refused_channel_wait_for_the_user() {
 fn a_refused_channel_from_before_stays_wanted() {
     let mut world = World::in_channel("");
     world.act(|client, _| client.closed());
-    world.act(Client::open);
+    world.act(|client, now| client.open(true, now));
     world.welcome("ada");
     world.receive(":irc.test 477 ada #rust :You need a registered nick");
     assert_eq!(world.client.wanted(), ["#rust"]);
@@ -846,4 +853,56 @@ fn the_text_of_a_server_is_for_people() {
         texts.collect::<Vec<_>>(),
         ["3 operators online", "Current local users 5, max 10", "Welcome to the test", ""]
     );
+}
+
+#[test]
+fn a_server_can_demand_an_encrypted_connection() {
+    let mut settings = Settings::new("ada");
+    settings.login = Some(Login { account: "ada".to_owned(), password: "secret".to_owned() });
+    let mut world = World::new(settings);
+    world.open_without_tls();
+    let now = world.now();
+    let text =
+        ":irc.test CAP * LS :sasl sts=duration=99,port=6697\r\n:irc.test 001 ada :Welcome\r\n";
+    world.client.receive(text.as_bytes(), now);
+    world.take();
+    assert_eq!(world.events, [Event::MustEncrypt { port: 6697 }]);
+    assert_eq!(world.sent, [""; 0], "nothing more goes over the open connection");
+    assert!(world.is_closed);
+
+    // The demand can also come later.
+    world.open_without_tls();
+    world.is_closed = false;
+    world.receive(":irc.test CAP * LS :server-time");
+    world.receive(":irc.test CAP * NEW :sts=port=7000");
+    assert_eq!(world.events, [Event::MustEncrypt { port: 7000 }]);
+    assert!(world.is_closed);
+}
+
+#[test]
+fn a_demand_for_encryption_needs_a_port() {
+    for rule in
+        ["sts", "sts=duration=99", "sts=port=0", "sts=port=x", "sts=port=99999", "xsts=port=1"]
+    {
+        let mut world = World::new(Settings::new("ada"));
+        world.open_without_tls();
+        world.receive(&format!(":irc.test CAP * LS :{rule}"));
+        assert_eq!(world.events, [], "{rule}");
+        assert_eq!(world.sent, ["CAP END"], "{rule}");
+    }
+}
+
+#[test]
+fn an_encrypted_server_says_how_long_its_rule_holds() {
+    let mut world = World::new(Settings::new("ada"));
+    world.receive(":irc.test CAP * LS :sts=preload,duration=2592000,port=1 server-time");
+    assert_eq!(world.events, [Event::OnlyEncrypted { seconds: 2_592_000 }]);
+    assert_eq!(world.sent.last().unwrap(), "CAP REQ server-time", "nobody asks for the rule");
+    world.receive(":irc.test CAP * NEW :sts=duration=0");
+    assert_eq!(world.events.last(), Some(&Event::OnlyEncrypted { seconds: 0 }));
+    world.events.clear();
+    world.receive(":irc.test CAP * NEW :sts=duration=-1");
+    world.receive(":irc.test CAP * DEL :sts");
+    assert_eq!(world.events, []);
+    assert!(!world.is_closed);
 }

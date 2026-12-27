@@ -56,6 +56,14 @@ pub enum Event {
     Server {
         text: String,
     },
+    /// The server takes only encrypted connections, on this port. The connection without encryption ends.
+    MustEncrypt {
+        port: u16,
+    },
+    /// The server takes only encrypted connections for this time. Zero ends an earlier rule.
+    OnlyEncrypted {
+        seconds: u64,
+    },
     /// The server refused an action in a chat.
     Refused {
         code: u16,

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use halfop_irc::{Client, Login, Moment, Output};
 use halfop_link::{Cause, NetworkSettings, Notice, Password, State};
 
+use super::encryption::Way;
 use super::{
     ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, WindowId, chats,
     client_settings,
@@ -29,6 +30,9 @@ impl Hub {
             client,
             state: State::Offline,
             connection: None,
+            way: Way::default(),
+            demand: None,
+            rule: None,
             outgoing: Vec::new(),
             sent: VecDeque::new(),
             talk: None,
@@ -43,7 +47,7 @@ impl Hub {
     /// What is wrong in new settings. The name can be that of the network itself.
     fn problem_in(&self, settings: &NetworkSettings, name: Option<&str>) -> Option<String> {
         let problem = settings::check(settings).map(|(_, problem)| problem);
-        problem.or_else(|| {
+        problem.or_else(|| self.breaks_rule(settings)).or_else(|| {
             let is_taken = name != Some(&settings.name) && self.find(&settings.name).is_some();
             is_taken.then(|| "Another network has this name".to_owned())
         })
@@ -162,6 +166,9 @@ impl Hub {
     fn apply(&mut self, index: usize, settings: NetworkSettings, now: Moment) {
         let network = &mut self.networks[index];
         let old = std::mem::replace(&mut network.settings, settings);
+        if (&old.host, old.port) != (&network.settings.host, network.settings.port) {
+            network.demand = None;
+        }
         let settings = client_settings(&network.settings, None);
         match network.state {
             State::Offline => network.client.set_settings(settings),
@@ -403,11 +410,15 @@ impl Hub {
     }
 
     fn open(&mut self, index: usize, connection: ConnectionId, login: Option<Login>) {
+        let way = self.way(index);
         let network = &mut self.networks[index];
         network.client.set_settings(client_settings(&network.settings, login));
-        let NetworkSettings { name, host, port, tls, .. } = network.settings.clone();
-        let way = if tls { "with TLS" } else { "without encryption" };
-        tracing::info!("{name}: connecting to {host} on port {port} {way}");
+        network.way = way.clone();
+        network.rule = None;
+        let name = &network.settings.name;
+        let Way { host, port, is_encrypted: tls } = way;
+        let text = if tls { "with TLS" } else { "without encryption" };
+        tracing::info!("{name}: connecting to {host} on port {port} {text}");
         self.effects.push_back(Effect::Open { connection, host, port, tls });
     }
 
@@ -445,7 +456,8 @@ impl Hub {
     pub fn connected(&mut self, connection: ConnectionId, now: Moment) {
         self.now = now;
         if let Some(index) = self.find_connection(connection) {
-            self.networks[index].client.open(now);
+            let network = &mut self.networks[index];
+            network.client.open(network.way.is_encrypted, now);
             self.take(index, now);
         }
     }
@@ -462,7 +474,14 @@ impl Hub {
     pub fn disconnected(&mut self, connection: ConnectionId, reason: String, now: Moment) {
         self.now = now;
         let Some(index) = self.find_connection(connection) else { return };
+        self.renew_rule(index, now);
         let network = &mut self.networks[index];
+        let reason = if network.way.is_encrypted && !network.settings.tls {
+            // The user expects a connection without encryption, and another reason would only confuse.
+            format!("{reason}. This server allows only encrypted connections")
+        } else {
+            reason
+        };
         network.connection = None;
         network.asker = None;
         network.client.closed();
@@ -535,6 +554,9 @@ impl Hub {
     }
 
     pub(super) fn disconnect(&mut self, index: usize, now: Moment) {
+        if self.networks[index].connection.is_some() {
+            self.renew_rule(index, now);
+        }
         let network = &mut self.networks[index];
         network.next_attempt = None;
         network.online = None;

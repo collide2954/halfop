@@ -64,6 +64,10 @@ pub struct Client {
     pub(crate) output: VecDeque<Output>,
     /// The clock of the server is ahead of the clock of the caller by this time.
     pub(crate) clock_error: SignedDuration,
+    /// The connection has TLS.
+    pub(crate) is_encrypted: bool,
+    /// The client closed the connection, so the rest from the server does not matter.
+    is_over: bool,
     lines: Lines,
     outbox: Outbox,
     heard: Option<Instant>,
@@ -88,6 +92,8 @@ impl Client {
             batches: HashMap::new(),
             output: VecDeque::new(),
             clock_error: SignedDuration::ZERO,
+            is_encrypted: false,
+            is_over: false,
             lines: Lines::default(),
             outbox: Outbox::default(),
             heard: None,
@@ -114,8 +120,9 @@ impl Client {
     }
 
     /// Starts on a new connection.
-    pub fn open(&mut self, now: Moment) {
+    pub fn open(&mut self, is_encrypted: bool, now: Moment) {
         self.reset();
+        self.is_encrypted = is_encrypted;
         self.heard = Some(now.at);
         self.register();
     }
@@ -146,6 +153,7 @@ impl Client {
         self.leaving.clear();
         self.batches.clear();
         self.clock_error = SignedDuration::ZERO;
+        self.is_over = false;
         self.lines.clear();
         self.outbox = Outbox::default();
         self.heard = None;
@@ -156,7 +164,9 @@ impl Client {
         self.heard = Some(now.at);
         self.asked = None;
         self.lines.push(bytes);
-        while let Some(line) = self.lines.next_line() {
+        while !self.is_over
+            && let Some(line) = self.lines.next_line()
+        {
             // A line that breaks the protocol cannot be shown, so it goes away.
             if let Ok(message) = Message::parse(&line) {
                 self.handle(&message, now);
@@ -174,7 +184,7 @@ impl Client {
             if now.at.duration_since(asked) >= PATIENCE {
                 self.asked = None;
                 self.heard = None;
-                self.output.push_back(Output::Close);
+                self.close();
             }
         } else if self.heard.is_some_and(|heard| now.at.duration_since(heard) >= QUIET) {
             self.ask(now.at);
@@ -331,6 +341,12 @@ impl Client {
             self.outbox.push_join(channel);
         }
         self.flush(now.at);
+    }
+
+    /// Ends the connection from this side.
+    pub(crate) fn close(&mut self) {
+        self.is_over = true;
+        self.output.push_back(Output::Close);
     }
 
     pub(crate) fn remove_waiting(&mut self, ticket: i64) -> bool {

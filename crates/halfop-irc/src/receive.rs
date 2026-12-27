@@ -5,7 +5,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::channel::{Channel, Member};
 use crate::client::{Client, Moment};
 use crate::service::{is_from_service, is_service};
-use crate::{Event, Kind, Line, Message, Output};
+use crate::{Event, Kind, Line, Message};
 
 /// A message needs a moment to arrive, so a smaller difference is no error of a clock.
 const CLOCK_TOLERANCE: SignedDuration = SignedDuration::from_secs(3);
@@ -93,7 +93,7 @@ impl Client {
     /// The network does not want the user, so the client does not come back by itself.
     fn stop(&mut self, text: &str) {
         self.event(Event::Banned { text: text.to_owned() });
-        self.output.push_back(Output::Close);
+        self.close();
     }
 
     fn finish_registration(&mut self, now: Moment) {

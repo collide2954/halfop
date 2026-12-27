@@ -3,7 +3,7 @@
 //! The hub does not open connections itself. It returns each [`Effect`] for the runtime, so a test plays
 //! the network, the keyring and the clock.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -15,9 +15,10 @@ use halfop_link::{
 
 use crate::notifications::{Change, Notifications, Subject};
 use crate::settings::SettingsFile;
-use crate::store::{Store, is_damage};
+use crate::store::{EncryptionRule, Store, is_damage};
 
 mod chats;
+mod encryption;
 mod networks;
 mod room;
 mod speech;
@@ -25,6 +26,7 @@ mod speech;
 pub use chats::{memory_report, repair_report};
 
 use chats::{ChatState, Late};
+use encryption::Way;
 use speech::Outgoing;
 
 /// The name of the program with its version.
@@ -132,6 +134,12 @@ struct NetworkState {
     client: Client,
     state: State,
     connection: Option<ConnectionId>,
+    /// How this connection reaches the server.
+    way: Way,
+    /// The encrypted port that the server named on a connection without encryption.
+    demand: Option<u16>,
+    /// For how many seconds the server of this connection takes only encrypted ones.
+    rule: Option<i64>,
     chats: Vec<ChatState>,
     /// The messages of the user that the server does not have.
     outgoing: Vec<Outgoing>,
@@ -173,6 +181,8 @@ pub struct Hub {
     store: Store,
     file: SettingsFile,
     networks: Vec<NetworkState>,
+    /// The servers that take only encrypted connections.
+    rules: HashMap<String, EncryptionRule>,
     windows: Vec<WindowId>,
     watches: Vec<Watch>,
     wishes: Vec<Wish>,
@@ -199,6 +209,7 @@ impl Hub {
         let mut hub = Self {
             store,
             networks: Vec::new(),
+            rules: HashMap::new(),
             windows: Vec::new(),
             notifications: Notifications::new(file.notifications().clone()),
             file,
@@ -237,6 +248,7 @@ impl Hub {
             }
             result => result?,
         }
+        self.rules = self.store.encryption_rules(self.now.time.as_second())?.into_iter().collect();
         for settings in self.file.networks().to_vec() {
             let network = self.new_network(settings)?;
             self.networks.push(network);
@@ -476,6 +488,7 @@ impl Hub {
         }
         for index in 0..self.networks.len() {
             self.take(index, now);
+            self.renew_rule(index, now);
         }
         // The messages are worth more than the last room on the disk.
         self.write_held();
@@ -587,6 +600,8 @@ impl Hub {
                 };
                 self.line(index, "", line, Kind::Server, now);
             }
+            Event::MustEncrypt { port } => self.must_encrypt(index, port, now),
+            Event::OnlyEncrypted { seconds } => self.only_encrypted(index, seconds, now),
             Event::Refused { code, chat, text } => self.refused(index, code, &chat, text),
             Event::LoggedIn => {
                 let name = &self.networks[index].settings.name;
