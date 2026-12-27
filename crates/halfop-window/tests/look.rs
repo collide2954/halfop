@@ -274,6 +274,8 @@ struct Scene {
     mistake: Option<Mistake>,
     /// The networks that the repaired file adds.
     repaired: Vec<Network>,
+    /// The title and the text of something that happened without a window.
+    report: Option<(&'static str, &'static str)>,
     /// What the user does, as arguments for `xdotool`.
     steps: &'static [&'static [&'static str]],
     /// What the window asks for because of these steps.
@@ -340,6 +342,11 @@ const PAUSE_WITH_KEYS: [&[&str]; 7] = [
 /// The user repairs the settings file. This is the only step without `xdotool`.
 const REPAIR: [&str; 1] = ["repair"];
 
+const REPORT: (&str, &str) = (
+    "The History Was Damaged",
+    "Halfop copied 5120 lines into a new file. About 3 lines are lost. The damaged file is still there: /home/ada/.local/share/halfop/history.db.damaged",
+);
+
 /// The mouse pointer far away from everything that it could change.
 const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
 const NARROW: &[Look] = &[PHONE];
@@ -360,6 +367,7 @@ fn scenes() -> Vec<Scene> {
         has_animations: false,
         mistake: None,
         repaired: Vec::new(),
+        report: None,
         steps: &[],
         asks: Vec::new(),
         problem: None,
@@ -652,6 +660,8 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
             ..full.clone()
         },
         Scene { name: "replaced", is_replaced: true, looks: ONE, ..full.clone() },
+        Scene { name: "report", report: Some(REPORT), looks: BOTH, ..full.clone() },
+        Scene { name: "report-narrow", report: Some(REPORT), looks: NARROW, ..full.clone() },
         // The line at the top has its button at the right end.
         Scene {
             name: "login",
@@ -779,6 +789,24 @@ impl Talk {
     }
 }
 
+/// The first notices. A window of another version gets only the first of them.
+fn greet(scene: &Scene) -> Vec<Notice> {
+    let hello = Notice::Hello {
+        version: scene.version,
+        program: "Halfop".to_owned(),
+        is_replaced: scene.is_replaced,
+    };
+    if scene.version != VERSION {
+        return vec![hello];
+    }
+    let report = scene
+        .report
+        .map(|(title, text)| Notice::Report { title: title.to_owned(), text: text.to_owned() });
+    let mistake = Notice::SettingsFile { mistake: scene.mistake.clone() };
+    let networks = Notice::Networks { networks: scene.networks.clone() };
+    [hello, mistake, networks].into_iter().chain(report).collect()
+}
+
 /// Answers the window as the background part would.
 fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
     let Ok((stream, _)) = listener.accept() else { return };
@@ -797,19 +825,7 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
             talk.asks.lock().unwrap().push(request.clone());
         }
         let notices = match request {
-            Request::Hello { .. } if scene.version != VERSION => {
-                let (version, program) = (scene.version, "Halfop".to_owned());
-                vec![Notice::Hello { version, program, is_replaced: false }]
-            }
-            Request::Hello { .. } => vec![
-                Notice::Hello {
-                    version: VERSION,
-                    program: "Halfop".to_owned(),
-                    is_replaced: scene.is_replaced,
-                },
-                Notice::SettingsFile { mistake: scene.mistake.clone() },
-                Notice::Networks { networks: scene.networks.clone() },
-            ],
+            Request::Hello { .. } => greet(scene),
             Request::History { network, chat, .. } => {
                 vec![Notice::History { network, chat, lines: scene.lines.clone(), has_more: false }]
             }

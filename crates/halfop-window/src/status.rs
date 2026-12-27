@@ -165,6 +165,13 @@ impl StatusPage {
     }
 }
 
+/// Tells the user something that happened while no window was open.
+pub fn report(title: &str, text: &str) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::builder().heading(title).body(text).build();
+    dialog.add_response("close", &gettext("_Close"));
+    dialog
+}
+
 #[cfg(test)]
 mod tests {
     use gtk::glib;

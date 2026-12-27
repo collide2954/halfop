@@ -29,7 +29,7 @@ use crate::rows::{Clock, Row, rows};
 use crate::sending::{self, Plan};
 use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
-use crate::status::{Action, Problem, StatusBanner, StatusPage};
+use crate::status::{self, Action, Problem, StatusBanner, StatusPage};
 
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
@@ -478,7 +478,7 @@ impl Window {
                         self.show_problem(&reason);
                     }
                     Some(Change::Report { title, text }) => {
-                        self.show_problem(&format!("{title}. {text}"));
+                        status::report(&title, &text).present(Some(&self.frame));
                     }
                     Some(Change::Settings { settings, messages }) => {
                         self.networks.answer(settings, messages, &self.model.borrow().networks);
