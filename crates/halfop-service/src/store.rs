@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halfop_irc::CaseMapping;
-use halfop_link::{Delivery, Kind, Line, MOST_COUNTED, Position};
+use halfop_link::{Delivery, Kind, Line, MOST_COUNTED, Mute, Position, Section};
 use rusqlite::types::Value;
 use rusqlite::{
     Connection, ErrorCode, InterruptHandle, OpenFlags, OptionalExtension as _, Result, Row, params,
@@ -17,7 +17,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -113,8 +113,21 @@ const MIGRATIONS: [&str; 6] = [
     ALTER TABLE network ADD COLUMN online_until INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE network ADD COLUMN is_online INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+    -- A quiet chat, and the place of each chat in the list of the window. Before this, a quiet chat was
+    -- silent for mentions too, and the channels were before the people.
+    ALTER TABLE chat ADD COLUMN mutes_mentions INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE chat ADD COLUMN pin INTEGER;
+    ALTER TABLE chat ADD COLUMN is_detached INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE chat ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+    UPDATE chat SET mutes_mentions = muted_until > 0, position = (
+        SELECT count(*) FROM chat AS other WHERE other.network = chat.network
+        AND (NOT other.is_channel, other.id) < (NOT chat.is_channel, chat.id)
+    );
+",
 ];
 
+mod list;
 mod search;
 mod servers;
 
@@ -137,9 +150,15 @@ pub struct StoredChat {
     pub name: String,
     pub is_channel: bool,
     pub seen: i64,
-    /// Seconds since 1970.
-    pub muted_until: i64,
+    pub mute: Option<Mute>,
+    pub section: Section,
 }
+
+/// The columns of a [`StoredChat`].
+const CHAT: &str =
+    "chat.id, chat.name, is_channel, seen, muted_until, mutes_mentions, pin, is_detached";
+/// The time of a mute that only the user ends.
+const NO_END: i64 = i64::MAX;
 
 /// A line before it has an ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -444,14 +463,13 @@ impl Store {
         )
     }
 
-    /// The open chats of a network in the order in which they came.
+    /// The open chats of a network in the order of the user. A new one is at the end.
     pub fn open_chats(&self, network: &str) -> Result<Vec<StoredChat>> {
         self.database
-            .prepare_cached(
-                "SELECT chat.id, chat.name, is_channel, seen, muted_until FROM chat
-                 JOIN network ON network.id = chat.network
-                 WHERE network.name = ?1 AND is_open ORDER BY chat.id",
-            )?
+            .prepare_cached(&format!(
+                "SELECT {CHAT} FROM chat JOIN network ON network.id = chat.network
+                 WHERE network.name = ?1 AND is_open ORDER BY position, chat.id"
+            ))?
             .query_map([network], read_chat)?
             .collect()
     }
@@ -468,19 +486,25 @@ impl Store {
             .prepare_cached("INSERT INTO network (name) VALUES (?1) ON CONFLICT DO NOTHING")?
             .execute([network])?;
         self.database
-            .prepare_cached(
-                "INSERT INTO chat (network, folded, name, is_channel, is_open)
-                 SELECT id, ?2, ?3, ?4, 1 FROM network WHERE name = ?1
-                 ON CONFLICT (network, folded) DO UPDATE SET name = excluded.name, is_open = 1
-                 RETURNING id, name, is_channel, seen, muted_until",
-            )?
+            .prepare_cached(&format!(
+                "INSERT INTO chat (network, folded, name, is_channel, is_open, position)
+                 SELECT id, ?2, ?3, ?4, 1, (
+                     SELECT coalesce(max(position), -1) + 1 FROM chat WHERE network = network.id
+                 ) FROM network WHERE name = ?1
+                 ON CONFLICT (network, folded) DO UPDATE SET name = excluded.name, is_open = 1,
+                 position = CASE WHEN is_open THEN position ELSE excluded.position END
+                 RETURNING {}",
+                CHAT.replace("chat.", "")
+            ))?
             .query_row(params![network, folded, name, is_channel], read_chat)
     }
 
-    /// Closes a chat. Its history stays.
+    /// Closes a chat. Its history stays, and its place in the list goes.
     pub fn close_chat(&self, chat: ChatId) -> Result<()> {
         self.database
-            .prepare_cached("UPDATE chat SET is_open = 0 WHERE id = ?1")?
+            .prepare_cached(
+                "UPDATE chat SET is_open = 0, pin = NULL, is_detached = 0 WHERE id = ?1",
+            )?
             .execute([chat.0])?;
         Ok(())
     }
@@ -643,14 +667,6 @@ impl Store {
         self.database
             .prepare_cached("UPDATE chat SET seen = max(seen, ?2) WHERE id = ?1")?
             .execute([chat.0, line])?;
-        Ok(())
-    }
-
-    /// Turns the notifications of a chat off until this time.
-    pub fn mute(&self, chat: ChatId, until: i64) -> Result<()> {
-        self.database
-            .prepare_cached("UPDATE chat SET muted_until = ?2 WHERE id = ?1")?
-            .execute([chat.0, until])?;
         Ok(())
     }
 
@@ -880,7 +896,17 @@ fn read_chat(row: &Row<'_>) -> Result<StoredChat> {
         name: row.get(1)?,
         is_channel: row.get(2)?,
         seen: row.get(3)?,
-        muted_until: row.get(4)?,
+        mute: match row.get(4)? {
+            0 => None,
+            until => {
+                Some(Mute { until: (until != NO_END).then_some(until), has_mentions: row.get(5)? })
+            }
+        },
+        section: match (row.get(6)?, row.get(7)?) {
+            (Some(place), _) => Section::Pinned { place },
+            (None, true) => Section::Detached,
+            (None, false) => Section::Network,
+        },
     })
 }
 
@@ -959,6 +985,8 @@ mod tests {
              DROP VIEW searchable; DROP TABLE search;",
             "DROP TABLE server; ALTER TABLE network DROP COLUMN online_until;
              ALTER TABLE network DROP COLUMN is_online;",
+            "ALTER TABLE chat DROP COLUMN mutes_mentions; ALTER TABLE chat DROP COLUMN pin;
+             ALTER TABLE chat DROP COLUMN is_detached; ALTER TABLE chat DROP COLUMN position;",
         ];
         for undo in UNDO[version - 1..].iter().rev() {
             store.database.execute_batch(undo).unwrap();
@@ -1014,12 +1042,13 @@ mod tests {
         let chat = store.open_chat("Test", "#rust", "#Rust", true).unwrap();
         store.add_line(chat.id, &line(1, "hello")).unwrap();
         store.set_seen(chat.id, 1).unwrap();
-        store.mute(chat.id, 9).unwrap();
+        let mute = Some(Mute { until: Some(9), has_mentions: true });
+        store.mute(chat.id, mute).unwrap();
         drop(store);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let store = Store::open(&path).unwrap();
         let chats = store.open_chats("Test").unwrap();
-        assert_eq!(chats, [StoredChat { seen: 1, muted_until: 9, ..chat }]);
+        assert_eq!(chats, [StoredChat { seen: 1, mute, ..chat }]);
         assert_eq!(texts(&store.lines(chats[0].id, None, 10).unwrap()), ["hello"]);
         assert_eq!(store.open_chats("Other").unwrap(), []);
     }

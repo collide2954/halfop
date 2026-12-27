@@ -1,0 +1,107 @@
+//! Tests of the list with pinned, detached and quiet chats.
+
+use halfop_link::{Mute, Section};
+
+use super::*;
+
+impl Stage {
+    /// The names of the visible rows from top to bottom.
+    fn list(&self) -> String {
+        frames(&self.window.frame, 5);
+        let places = self.window.listed();
+        places.iter().map(|place| place.chat.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    fn arrange(&self, name: &str, section: Section) {
+        self.tell(Notice::Chat {
+            network: "Test".to_owned(),
+            chat: Chat { section, ..chat(name) },
+        });
+    }
+
+    /// Chooses an entry in the menu of a chat, and returns what the window asks for.
+    fn choose(&self, action: &str, name: &str) -> Vec<Request> {
+        self.requests.try_iter().for_each(drop);
+        let target = ("Test", name).to_variant();
+        WidgetExt::activate_action(&self.window.frame, &format!("win.{action}"), Some(&target))
+            .unwrap();
+        self.requests.try_iter().collect()
+    }
+}
+
+fn button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    let button = widget.downcast_ref::<gtk::Button>();
+    let is_it = button.is_some_and(|button| button.label().is_some_and(|text| text == label));
+    let mut children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
+    button
+        .filter(|_| is_it)
+        .cloned()
+        .or_else(|| children.find_map(|child| self::button(&child, label)))
+}
+
+fn arranged(chat: &str, section: Section) -> Vec<Request> {
+    vec![Request::Arrange { network: "Test".to_owned(), chat: chat.to_owned(), section }]
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_keys_follow_the_list() {
+    let stage = Stage::new();
+    stage.arrange("#rust", Section::Detached);
+    stage.arrange("#gtk", Section::Pinned { place: 0 });
+    assert_eq!(stage.list(), "#gtk  #fedora");
+    let open = || stage.window.place_in(Pane::Chat).unwrap().chat;
+    let order = [(-1, ""), (-1, "#gtk"), (-1, "#gtk"), (1, ""), (1, "#fedora"), (1, "#fedora")];
+    for (by, name) in order {
+        stage.window.step_pane(by);
+        assert_eq!(open(), name);
+    }
+    stage.window.fold(|memory| &mut memory.open_detached, "Test");
+    stage.window.show_chats();
+    assert_eq!(stage.list(), "#gtk  #fedora #rust");
+    stage.window.step_pane(1);
+    assert_eq!(open(), "#rust");
+    assert!(stage.memory().open_detached.contains("Test"), "the next window has them open too");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_focus_goes_with_a_chat_that_gets_a_pin() {
+    let stage = Stage::new();
+    stage.window.sidebar.focus();
+    stage.arrange("#fedora", Section::Pinned { place: 0 });
+    let focus = stage.window.card.view.root().and_then(|root| root.focus());
+    let row = focus.and_then(|focus| focus.downcast::<gtk::ListBoxRow>().ok()).unwrap();
+    assert!(row.is_selected());
+    assert_eq!(row.index(), 0);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_menu_arranges_a_chat() {
+    let stage = Stage::new();
+    assert_eq!(stage.choose("pin-chat", "#gtk"), arranged("#gtk", Section::Pinned { place: 0 }));
+    stage.arrange("#gtk", Section::Pinned { place: 0 });
+    let last = Section::Pinned { place: 1 };
+    assert_eq!(stage.choose("pin-chat", "#fedora"), arranged("#fedora", last), "a new pin is last");
+    assert_eq!(stage.choose("unpin-chat", "#gtk"), arranged("#gtk", Section::Network));
+    assert_eq!(stage.choose("detach-chat", "#gtk"), arranged("#gtk", Section::Detached));
+    frames(&stage.window.frame, 5);
+    button(stage.window.conversation.notices.upcast_ref(), "_Undo").unwrap().emit_clicked();
+    let requests: Vec<_> = stage.requests.try_iter().collect();
+    assert_eq!(requests, arranged("#gtk", Section::Network), "the toast has a way back");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_quiet_chat_keeps_its_end_when_the_mentions_change() {
+    let stage = Stage::new();
+    let mute = |until, has_mentions| Some(Mute { until, has_mentions });
+    let asked =
+        |mute| vec![Request::Mute { network: "Test".to_owned(), chat: "#gtk".to_owned(), mute }];
+    let quiet = Chat { mute: mute(Some(5000), false), ..chat("#gtk") };
+    stage.tell(Notice::Chat { network: "Test".to_owned(), chat: quiet });
+    assert_eq!(stage.choose("mute-mentions", "#gtk"), asked(mute(Some(5000), true)));
+    assert_eq!(stage.choose("allow-mentions", "#gtk"), asked(mute(Some(5000), false)));
+    assert_eq!(stage.choose("unmute-chat", "#gtk"), asked(None));
+}

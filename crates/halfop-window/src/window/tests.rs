@@ -10,6 +10,7 @@ use super::*;
 use crate::rows::Row;
 use crate::screen::{self, frames};
 
+mod list;
 mod opening;
 mod peek;
 mod writing;
@@ -39,10 +40,7 @@ fn chat(name: &str) -> Chat {
         name: name.to_owned(),
         is_channel: name.starts_with('#'),
         is_joined: true,
-        topic: String::new(),
-        unread: 0,
-        mentions: 0,
-        seen: 0,
+        ..Chat::default()
     }
 }
 

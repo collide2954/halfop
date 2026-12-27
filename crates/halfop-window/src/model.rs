@@ -170,7 +170,7 @@ impl Model {
         self.network(&place.network)?.chats.iter().find(|chat| chat.name == place.chat)
     }
 
-    /// All chats in the order of the sidebar.
+    /// All chats in the order of the background part.
     pub fn places(&self) -> impl Iterator<Item = Place> {
         self.networks.iter().flat_map(|network| {
             network
@@ -321,7 +321,6 @@ impl Model {
             }
             Notice::Networks { networks } => {
                 self.networks = networks;
-                self.networks.iter_mut().for_each(|network| sort(&mut network.chats));
                 self.is_known = true;
                 Some(Change::Networks)
             }
@@ -339,7 +338,6 @@ impl Model {
                     Some(old) => *old = chat,
                     None => network.chats.push(chat),
                 }
-                sort(&mut network.chats);
                 Some(Change::Sidebar)
             }
             Notice::ChatClosed { network, chat } => {
@@ -500,8 +498,7 @@ impl Model {
     }
 
     /// Adds a network, or replaces what was known about it.
-    fn add(&mut self, mut network: Network) -> Change {
-        sort(&mut network.chats);
+    fn add(&mut self, network: Network) -> Change {
         let name = network.name.clone();
         let old = self.renamed.as_ref().filter(|(_, new)| *new == name).map(|(old, _)| old.clone());
         if let Some(old) = &old {
@@ -719,11 +716,6 @@ impl OpenChat {
     }
 }
 
-/// The page of the network is first, then the channels, then the people.
-fn sort(chats: &mut [Chat]) {
-    chats.sort_by_key(|chat| (!chat.name.is_empty(), !chat.is_channel));
-}
-
 #[cfg(test)]
 mod tests {
     use halfop_link::{Delivery, Kind, State, VERSION};
@@ -735,10 +727,9 @@ mod tests {
             name: name.to_owned(),
             is_channel: name.starts_with('#'),
             is_joined: true,
-            topic: String::new(),
             unread,
-            mentions: 0,
             seen: 10,
+            ..Chat::default()
         }
     }
 
@@ -750,7 +741,7 @@ mod tests {
             state: State::Online,
             offline_until: None,
             misses_login: false,
-            chats: vec![chat("ben", 0), chat("#rust", 700), chat("", 0)],
+            chats: vec![chat("", 0), chat("#rust", 700), chat("ben", 0)],
         }
     }
 
@@ -819,12 +810,6 @@ mod tests {
         let open = |chat: &str| Notice::Open { network: "Test".to_owned(), chat: chat.to_owned() };
         assert_eq!(model.apply(open("#rust"), 0), Some(Change::Open(rust())));
         assert_eq!(model.apply(open("#other"), 0), None);
-    }
-
-    #[test]
-    fn a_network_has_its_page_then_channels_then_people() {
-        let names: Vec<_> = model().places().map(|place| place.chat).collect();
-        assert_eq!(names, ["", "#rust", "ben"]);
     }
 
     #[test]

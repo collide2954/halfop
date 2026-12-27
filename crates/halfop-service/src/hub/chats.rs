@@ -4,7 +4,7 @@ use std::io;
 use std::time::Duration;
 
 use halfop_irc::{Client, Moment};
-use halfop_link::{Chat, Delivery, Kind, Member, Notice};
+use halfop_link::{Chat, Delivery, Kind, Member, Mute, Notice, Section};
 use rusqlite::ErrorCode;
 
 use super::absence::Absence;
@@ -30,8 +30,6 @@ pub struct ChatState {
     pub last_line: i64,
     /// The time of the newest line, in milliseconds since 1970.
     pub last_time: i64,
-    /// Seconds since 1970.
-    pub muted_until: i64,
     pub absence: Option<Absence>,
     /// The line about the absence is there, and the one about the way in comes next.
     pub has_returned: bool,
@@ -64,10 +62,11 @@ impl ChatState {
                 unread,
                 mentions,
                 seen: stored.seen,
+                mute: stored.mute,
+                section: stored.section,
             },
             last_line: 0,
             last_time,
-            muted_until: stored.muted_until,
             absence: None,
             has_returned: false,
         })
@@ -270,7 +269,7 @@ impl Hub {
                 chat.chat.mentions = mentions;
                 let chat = chat.chat.clone();
                 let subject = Subject { network: name.to_owned(), chat: chat.name.clone() };
-                self.notifications.seen(&subject, line, for_user(&chat));
+                self.notifications.seen(&subject, line, chat.count());
                 self.tell(Notice::Chat { network: subject.network, chat });
             }
             Err(error) => self.store_failed(&error),
@@ -298,11 +297,8 @@ impl Hub {
             let line = line.unwrap_or(chat.last_line);
             self.seen(&subject.network, &subject.chat, line);
         } else {
-            chat.muted_until = now.time.as_second() + MUTE_TIME;
-            self.notifications.remove(&subject);
-            if let Err(error) = self.store.mute(chat.id, chat.muted_until) {
-                self.store_failed(&error);
-            }
+            let until = Some(now.time.as_second() + MUTE_TIME);
+            self.mute(index, &subject.chat, Some(Mute { until, has_mentions: true }));
         }
     }
 
@@ -419,6 +415,8 @@ impl Hub {
                 online.time.as_second() - line.time.as_second() > CLOCK_ERROR
             });
         let place = self.open_chat(index, chat)?;
+        // The time of a quiet chat can end while no tick comes.
+        self.end_mutes(now);
         let network = &mut self.networks[index];
         let state = &mut network.chats[place];
         let new = NewLine {
@@ -441,14 +439,19 @@ impl Hub {
         }
         state.last_line = line.id;
         state.last_time = state.last_time.max(line.time);
-        let is_muted = now.time.as_second() < state.muted_until;
-        if notifies(&line, &state.chat, is_old, is_muted) {
+        if notifies(&line, &state.chat, is_old) {
             let subject = Subject { network: name.clone(), chat: chat.clone() };
-            let count = for_user(&state.chat);
-            self.notifications.message(subject, &state.chat, &line, count, now.at);
+            self.notifications.message(subject, &state.chat, &line, state.chat.count(), now.at);
         }
+        // A detached channel comes back, and its notice then has the new number too.
+        let returns =
+            state.chat.section == Section::Detached && line.is_mention && state.chat.count() > 0;
         let view = is_unread.then(|| state.chat.clone());
         self.tell(Notice::Line { network: name.clone(), chat, line });
+        if returns {
+            self.set_section(index, place, Section::Network);
+            return Ok(());
+        }
         if let Some(chat) = view {
             self.tell(Notice::Chat { network: name, chat });
         }
@@ -658,11 +661,6 @@ pub fn memory_report(reason: &str) -> Notice {
             "You can chat, but Halfop forgets new messages when it ends. The reason: {reason}"
         ),
     }
-}
-
-/// The number of unread messages for the user, which the window shows beside the chat.
-const fn for_user(chat: &Chat) -> u32 {
-    if chat.is_channel { chat.mentions } else { chat.unread }
 }
 
 /// Whether nobody would see anything of this text.

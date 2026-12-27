@@ -274,10 +274,9 @@ mod tests {
             name: name.to_owned(),
             is_channel: name.starts_with('#'),
             is_joined: true,
-            topic: String::new(),
             unread,
             mentions,
-            seen: 0,
+            ..Chat::default()
         }
     }
 

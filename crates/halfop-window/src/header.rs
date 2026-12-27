@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 
 use crate::color::Theme;
-use crate::menu::NetworkMenu;
+use crate::menu::Menu;
 use crate::{address, lists, text};
 
 #[derive(Debug)]
@@ -18,7 +18,7 @@ pub struct Header {
     pub search: gtk::ToggleButton,
     menu: gtk::MenuButton,
     /// What the menu was made for.
-    network: RefCell<Option<NetworkMenu>>,
+    shown: RefCell<Option<Menu>>,
     count: adw::ButtonContent,
     name: gtk::Label,
     topic: gtk::MenuButton,
@@ -66,9 +66,9 @@ impl Header {
         let menu = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .visible(false)
-            .tooltip_text(gettext("Network Menu"))
+            .tooltip_text(gettext("Chat Menu"))
             .build();
-        menu.update_property(&[gtk::accessible::Property::Label(&gettext("Network Menu"))]);
+        menu.update_property(&[gtk::accessible::Property::Label(&gettext("Chat Menu"))]);
         let search = gtk::ToggleButton::builder()
             .icon_name("system-search-symbolic")
             .tooltip_text(gettext("Search (Ctrl+F)"))
@@ -83,13 +83,13 @@ impl Header {
         bar.pack_end(&menu);
         bar.pack_end(&people);
         bar.pack_end(&search);
-        let network = RefCell::default();
+        let shown = RefCell::default();
         Self {
             bar,
             people,
             search,
             menu,
-            network,
+            shown,
             count,
             name,
             topic,
@@ -99,15 +99,19 @@ impl Header {
         }
     }
 
-    /// Shows the menu of a network on its page.
-    pub fn show_menu(&self, network: Option<NetworkMenu>) {
+    /// Shows the menu of the open chat, or of the network on its page.
+    pub fn show_menu(&self, menu: Option<Menu>) {
         // Another model would close a menu that is open.
-        if *self.network.borrow() == network {
+        if *self.shown.borrow() == menu {
             return;
         }
-        self.menu.set_visible(network.is_some());
-        self.menu.set_menu_model(network.as_ref().map(NetworkMenu::model).as_ref());
-        self.network.replace(network);
+        self.menu.set_visible(menu.is_some());
+        if let Some(menu) = &menu {
+            self.menu.set_menu_model(Some(&menu.model()));
+            self.menu.set_tooltip_text(Some(&menu.title()));
+            self.menu.update_property(&[gtk::accessible::Property::Label(&menu.title())]);
+        }
+        self.shown.replace(menu);
     }
 
     /// Shows how many people are there. A place without people has no button for them.

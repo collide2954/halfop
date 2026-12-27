@@ -20,6 +20,8 @@ pub struct Memory {
     pub shows_members: bool,
     /// The networks whose chats are hidden.
     pub folded_networks: BTreeSet<String>,
+    /// The networks whose detached channels are visible.
+    pub open_detached: BTreeSet<String>,
     /// The roles whose members are hidden, in each channel.
     pub folded_roles: BTreeSet<String>,
     pub drafts: Drafts,
@@ -43,13 +45,16 @@ impl Memory {
 
     /// Keeps what belongs to a network when it gets another name, and says whether there was something.
     pub fn rename_network(&mut self, old: &str, new: &str) -> bool {
-        let is_folded = self.folded_networks.remove(old);
-        if is_folded {
-            self.folded_networks.insert(new.to_owned());
+        let mut is_known = self.drafts.rename(old, new);
+        for names in [&mut self.folded_networks, &mut self.open_detached] {
+            if names.remove(old) {
+                names.insert(new.to_owned());
+                is_known = true;
+            }
         }
         let open = self.open.as_mut().filter(|place| place.network == old);
         let is_open = open.map(|place| new.clone_into(&mut place.network)).is_some();
-        self.drafts.rename(old, new) || is_folded || is_open
+        is_known || is_open
     }
 
     /// Takes note of the open chat, and says whether it is another one.

@@ -15,10 +15,10 @@ const AWAY_TIME: Duration = Duration::from_secs(300);
 /// The time of the button that mutes a chat, in seconds.
 pub const MUTE_TIME: i64 = 3600;
 
-/// Whether a line belongs in a notification. A muted chat stays silent for all its lines.
-pub fn notifies(line: &Line, chat: &Chat, is_old: bool, is_muted: bool) -> bool {
+/// Whether a new line of a chat belongs in a notification. The chat counts it already, if it is for the user.
+pub fn notifies(line: &Line, chat: &Chat, is_old: bool) -> bool {
     let is_for_user = line.is_mention || !chat.is_channel;
-    line.kind.is_text() && !line.is_own && !is_old && !is_muted && is_for_user
+    line.kind.is_text() && !line.is_own && !is_old && is_for_user && chat.count() > 0
 }
 
 /// What a notification is about. An empty chat is the network itself, and an empty network is Halfop.

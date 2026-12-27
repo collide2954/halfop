@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -159,6 +159,24 @@ pub enum Request {
         network: String,
         chat: String,
         line: i64,
+    },
+    /// Makes a chat quiet, or ends that with `None`.
+    Mute {
+        network: String,
+        chat: String,
+        mute: Option<Mute>,
+    },
+    /// Moves a chat to another part of the list. Any other pinned chats make room.
+    Arrange {
+        network: String,
+        chat: String,
+        section: Section,
+    },
+    /// Puts a chat before another one of its network, or at the end.
+    MoveChat {
+        network: String,
+        chat: String,
+        before: Option<String>,
     },
     /// Ends the connections and the background part.
     Quit,
@@ -439,7 +457,7 @@ pub enum Cause {
     Ban,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Chat {
     /// The channel or the person. An empty name is the page of the network, with the texts of the server.
@@ -454,6 +472,50 @@ pub struct Chat {
     pub mentions: u32,
     /// The last line that the user has seen.
     pub seen: i64,
+    /// While it is there, the chat reports less.
+    #[serde(default)]
+    pub mute: Option<Mute>,
+    #[serde(default)]
+    pub section: Section,
+}
+
+impl Chat {
+    /// The number of unread messages for the user, which stands beside the chat. In a channel, these are the mentions.
+    pub const fn count(&self) -> u32 {
+        match self.mute {
+            Some(mute) if mute.has_mentions || !self.is_channel => 0,
+            _ if self.is_channel => self.mentions,
+            _ => self.unread,
+        }
+    }
+
+    /// Whether the list marks the chat, because something in it is new.
+    pub const fn is_new(&self) -> bool {
+        self.count() > 0 || (self.unread > 0 && self.mute.is_none())
+    }
+}
+
+/// A quiet channel still reports mentions. A quiet conversation reports nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Mute {
+    /// The end in seconds since 1970. Without it, the user ends it.
+    pub until: Option<i64>,
+    /// The mentions are quiet too.
+    pub has_mentions: bool,
+}
+
+/// The part of the list in which a chat stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Section {
+    /// Below its network, in the order of the user.
+    #[default]
+    Network,
+    /// Above all networks. The first place is 0.
+    Pinned { place: u32 },
+    /// Hidden until a message mentions the user.
+    Detached,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,6 +682,22 @@ mod tests {
             decode::<NetworkSettings>(r#"{"name": "a", "host": "b", "nick": "c", "tsl": false}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_quiet_chat_counts_only_what_it_still_reports() {
+        let channel = Chat { is_channel: true, unread: 5, mentions: 2, ..Chat::default() };
+        let person = Chat { unread: 3, ..Chat::default() };
+        let quiet = |chat: &Chat, has_mentions| {
+            let chat = Chat { mute: Some(Mute { until: None, has_mentions }), ..chat.clone() };
+            (chat.count(), chat.is_new())
+        };
+        assert_eq!((channel.count(), person.count()), (2, 3));
+        assert_eq!([quiet(&channel, false), quiet(&channel, true)], [(2, true), (0, false)]);
+        assert_eq!([quiet(&person, false), quiet(&person, true)], [(0, false); 2]);
+        let silent = Chat { mentions: 0, ..channel };
+        assert!(silent.is_new());
+        assert_eq!(quiet(&silent, false), (0, false));
     }
 
     #[test]

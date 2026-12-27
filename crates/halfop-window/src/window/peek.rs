@@ -5,15 +5,13 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gettextrs::ngettext;
 use gtk::glib;
-use halfop_link::Request;
 
 use super::{Page, Window};
 use crate::completion;
 use crate::lists::Layout;
-use crate::menu::{self, ChatChoice};
 use crate::model::{Pane, Place};
 use crate::peek::{Card, Handlers};
-use crate::sidebar::{self, News};
+use crate::sidebar::News;
 
 impl Window {
     pub(super) fn card(
@@ -68,21 +66,6 @@ impl Window {
                 completion::choices(&window.model.borrow(), pane, word, reach, now)
             });
         }
-    }
-
-    pub(super) fn connect_chat_menu(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        menu::connect_chats(&self.frame, move |place, choice| {
-            let Some(window) = weak.upgrade() else { return };
-            match choice {
-                ChatChoice::Peek => window.peek(place),
-                ChatChoice::MarkAsRead => window.mark_as_read(&place),
-                ChatChoice::Close => {
-                    let Place { network, chat } = place;
-                    window.link.send(Request::Close { network, chat });
-                }
-            }
-        });
     }
 
     pub(super) fn is_peeking(&self) -> bool {
@@ -204,17 +187,10 @@ impl Window {
         let next = {
             let model = self.model.borrow();
             let current = model.peek.as_ref().map(|peek| &peek.place);
-            let open = model.open.as_ref().map(|open| &open.place);
-            let folded = &self.memory.borrow().folded_networks;
             let news = |place: &Place| model.chat(place).map_or_default(News::of).unread;
-            let is_next = |place: &Place| {
-                let chat = model.chat(place);
-                let is_shown =
-                    chat.is_some_and(|chat| sidebar::is_shown(&place.network, chat, open, folded));
-                is_shown && news(place) > 0 && self.can_peek(place)
-            };
-            let places: Vec<_> =
-                model.places().filter(|place| Some(place) == current || is_next(place)).collect();
+            let is_next = |place: &Place| news(place) > 0 && self.can_peek(place);
+            let mut places = self.listed();
+            places.retain(|place| Some(place) == current || is_next(place));
             let index = places.iter().position(|place| Some(place) == current);
             let next = index.and_then(|index| places.get(index.checked_add_signed(by)?).cloned());
             next.map(|place| (news(&place), place))

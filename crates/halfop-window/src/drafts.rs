@@ -243,10 +243,7 @@ mod tests {
             name: name.to_owned(),
             is_channel: true,
             is_joined: true,
-            topic: String::new(),
-            unread: 0,
-            mentions: 0,
-            seen: 0,
+            ..Chat::default()
         };
         let network = Network {
             name: "Test".to_owned(),

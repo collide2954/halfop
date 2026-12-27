@@ -20,6 +20,7 @@ use crate::store::{EncryptionRule, Store, is_damage};
 mod absence;
 mod chats;
 mod encryption;
+mod list;
 mod networks;
 mod room;
 mod speech;
@@ -363,7 +364,10 @@ impl Hub {
             | Request::Say { ref network, .. }
             | Request::StopSending { ref network, .. }
             | Request::SendAgain { ref network, .. }
-            | Request::Discard { ref network, .. } => {
+            | Request::Discard { ref network, .. }
+            | Request::Mute { ref network, .. }
+            | Request::Arrange { ref network, .. }
+            | Request::MoveChat { ref network, .. } => {
                 if let Some(index) = self.find(network) {
                     self.request_in(window, index, request, now);
                 }
@@ -402,6 +406,15 @@ impl Hub {
             }
             Request::Discard { chat, line, .. } => {
                 self.discard(index, &chat, line);
+                Ok(())
+            }
+            Request::Mute { chat, mute, .. } => {
+                self.mute(index, &chat, mute);
+                Ok(())
+            }
+            Request::Arrange { chat, section, .. } => self.arrange(index, &chat, section),
+            Request::MoveChat { chat, before, .. } => {
+                self.move_chat(index, &chat, before.as_deref());
                 Ok(())
             }
             _ => Ok(()),
@@ -524,6 +537,7 @@ impl Hub {
             self.fail_late(index, now);
         }
         self.end_pauses(now);
+        self.end_mutes(now);
         self.save_late(now);
         self.measure_again(now);
         if self.next_members.is_some_and(|next| next <= now.at) {
@@ -542,6 +556,7 @@ impl Hub {
         });
         let others = [
             self.next_members,
+            self.next_unmute(),
             self.next_late,
             self.next_measurement(),
             self.notifications.next_tick(),

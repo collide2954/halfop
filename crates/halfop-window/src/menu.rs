@@ -4,7 +4,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib::Variant;
 use gtk::{gio, glib};
-use halfop_link::{Chat, Network, State};
+use halfop_link::{Chat, Mute, Network, Section, State};
 
 use crate::model::Place;
 
@@ -14,9 +14,18 @@ const DISCONNECT: &str = "disconnect-network";
 const REMOVE: &str = "remove-network";
 const PEEK: &str = "peek-chat";
 const MARK_AS_READ: &str = "mark-chat-as-read";
+const PIN: &str = "pin-chat";
+const UNPIN: &str = "unpin-chat";
+const MUTE: &str = "mute-chat";
+const UNMUTE: &str = "unmute-chat";
+const MUTE_MENTIONS: &str = "mute-mentions";
+const ALLOW_MENTIONS: &str = "allow-mentions";
+const DETACH: &str = "detach-chat";
+const ATTACH: &str = "attach-chat";
 const CLOSE: &str = "close-chat";
 
 const HOUR: i64 = 60 * 60;
+const DAY: i64 = 24 * HOUR;
 /// The hour at which a new day starts for a person.
 const MORNING: i32 = 6;
 
@@ -36,6 +45,23 @@ pub struct ChatMenu {
     is_unread: bool,
     /// The window does not show the chat yet.
     can_peek: bool,
+    mute: Option<Mute>,
+    section: Section,
+}
+
+/// The menu in the header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Network(NetworkMenu),
+    Chat(ChatMenu),
+}
+
+/// How long a chat stays quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quiet {
+    Hour,
+    Day,
+    Always,
 }
 
 /// What the user chose for a chat.
@@ -43,6 +69,15 @@ pub struct ChatMenu {
 pub enum ChatChoice {
     Peek,
     MarkAsRead,
+    Pin,
+    Unpin,
+    Mute(Quiet),
+    Unmute,
+    MuteMentions,
+    AllowMentions,
+    /// Hides a channel until someone mentions the user.
+    Detach,
+    Attach,
     /// Leaves a channel, or closes a private chat.
     Close,
 }
@@ -96,7 +131,19 @@ impl NetworkMenu {
 
 impl ChatMenu {
     pub const fn new(place: Place, chat: &Chat, can_peek: bool) -> Self {
-        Self { place, is_channel: chat.is_channel, is_unread: chat.unread > 0, can_peek }
+        Self {
+            place,
+            is_channel: chat.is_channel,
+            is_unread: chat.unread > 0,
+            can_peek,
+            mute: chat.mute,
+            section: chat.section,
+        }
+    }
+
+    /// The menu for the open chat. The user already reads it.
+    pub fn for_open(place: Place, chat: &Chat) -> Self {
+        Self { is_unread: false, ..Self::new(place, chat, false) }
     }
 
     pub fn model(&self) -> gio::Menu {
@@ -113,12 +160,104 @@ impl ChatMenu {
         if reading.n_items() > 0 {
             menu.append_section(None, &reading);
         }
+        menu.append_section(None, &self.place_in_list(&target));
         let end = gio::Menu::new();
         // Translators: Leaves a channel.
         let close = if self.is_channel { gettext("_Leave") } else { gettext("_Close") };
         end.append_item(&entry(&close, CLOSE, &target));
         menu.append_section(None, &end);
         menu
+    }
+}
+
+impl ChatMenu {
+    /// The entries for the place in the list and for the notifications.
+    fn place_in_list(&self, target: &Variant) -> gio::Menu {
+        let menu = gio::Menu::new();
+        let add = |menu: &gio::Menu, label: String, action| {
+            menu.append_item(&entry(&label, action, target));
+        };
+        let is_pinned = matches!(self.section, Section::Pinned { .. });
+        if is_pinned {
+            add(&menu, gettext("Un_pin"), UNPIN);
+        } else {
+            // Translators: Puts a chat above all networks.
+            add(&menu, gettext("_Pin to Top"), PIN);
+        }
+        // The user removes the pin before the channel can disappear from the list.
+        if self.is_channel && self.section == Section::Detached {
+            // Translators: Puts a detached channel back into the list.
+            add(&menu, gettext("_Attach"), ATTACH);
+        } else if self.is_channel && !is_pinned {
+            // Translators: Hides a channel until someone mentions the user.
+            add(&menu, gettext("_Detach"), DETACH);
+        }
+        match self.mute {
+            None => {
+                let times = gio::Menu::new();
+                for quiet in Quiet::ALL {
+                    let target = (&self.place.network, &self.place.chat, quiet.name()).to_variant();
+                    times.append_item(&entry(&quiet.label(), MUTE, &target));
+                }
+                menu.append_submenu(Some(&gettext("M_ute")), &times);
+            }
+            Some(mute) => {
+                add(&menu, gettext("Un_mute"), UNMUTE);
+                if self.is_channel && mute.has_mentions {
+                    // Translators: A muted channel notifies again when someone mentions the user.
+                    add(&menu, gettext("A_llow Mentions"), ALLOW_MENTIONS);
+                } else if self.is_channel {
+                    // Translators: A muted channel does not even notify when someone mentions the user.
+                    add(&menu, gettext("Mute _Mentions Too"), MUTE_MENTIONS);
+                }
+            }
+        }
+        menu
+    }
+}
+
+impl Menu {
+    pub fn model(&self) -> gio::Menu {
+        match self {
+            Self::Network(menu) => menu.model(),
+            Self::Chat(menu) => menu.model(),
+        }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            Self::Network(_) => gettext("Network Menu"),
+            Self::Chat(_) => gettext("Chat Menu"),
+        }
+    }
+}
+
+impl Quiet {
+    const ALL: [Self; 3] = [Self::Hour, Self::Day, Self::Always];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Hour => "hour",
+            Self::Day => "day",
+            Self::Always => "always",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Hour => gettext("For an _Hour"),
+            Self::Day => gettext("For a _Day"),
+            Self::Always => gettext("Until I _Unmute"),
+        }
+    }
+
+    /// The end in seconds since 1970, if there is one.
+    pub const fn end(self, now: i64) -> Option<i64> {
+        match self {
+            Self::Hour => Some(now + HOUR),
+            Self::Day => Some(now + DAY),
+            Self::Always => None,
+        }
     }
 }
 
@@ -136,6 +275,13 @@ pub fn connect_chats(
     for (name, choice) in [
         (PEEK, ChatChoice::Peek),
         (MARK_AS_READ, ChatChoice::MarkAsRead),
+        (PIN, ChatChoice::Pin),
+        (UNPIN, ChatChoice::Unpin),
+        (UNMUTE, ChatChoice::Unmute),
+        (MUTE_MENTIONS, ChatChoice::MuteMentions),
+        (ALLOW_MENTIONS, ChatChoice::AllowMentions),
+        (DETACH, ChatChoice::Detach),
+        (ATTACH, ChatChoice::Attach),
         (CLOSE, ChatChoice::Close),
     ] {
         let choose = choose.clone();
@@ -149,6 +295,17 @@ pub fn connect_chats(
             .build();
         window.add_action_entries([action]);
     }
+    let action = gio::ActionEntry::builder(MUTE)
+        .parameter_type(Some(&<(String, String, String)>::static_variant_type()))
+        .activate(move |_: &adw::ApplicationWindow, _, target| {
+            let target = target.and_then(Variant::get::<(String, String, String)>);
+            let Some((network, chat, name)) = target else { return };
+            if let Some(quiet) = Quiet::ALL.into_iter().find(|quiet| quiet.name() == name) {
+                choose(Place { network, chat }, ChatChoice::Mute(quiet));
+            }
+        })
+        .build();
+    window.add_action_entries([action]);
 }
 
 /// `choose` gets the network and what the user chose for it.
@@ -293,30 +450,51 @@ mod tests {
 
     #[test]
     fn the_menu_of_a_chat_offers_what_is_possible() {
-        let labels = |name: &str, unread, can_peek| {
+        const MUTE: [&str; 4] = ["M_ute", "For an _Hour", "For a _Day", "Until I _Unmute"];
+        let labels = |name: &str, unread, can_peek, mute: Option<bool>, section| {
             let chat = Chat {
                 name: name.to_owned(),
                 is_channel: name.starts_with('#'),
-                is_joined: true,
-                topic: String::new(),
                 unread,
-                mentions: 0,
-                seen: 0,
+                mute: mute.map(|has_mentions| Mute { until: None, has_mentions }),
+                section,
+                ..Chat::default()
             };
             let place = Place { network: "Test".to_owned(), chat: chat.name.clone() };
-            let target = format!("('Test', '{name}')");
+            let target = format!("('Test', '{name}'");
             let entries = entries(&ChatMenu::new(place, &chat, can_peek).model());
             let label = |entry: String| {
-                let (label, action) = entry.split_once(" win.").unwrap_or_default();
-                assert!(action.is_empty() || action.ends_with(&target), "{entry}");
+                let (label, action) = entry.split_once(" win.").unwrap_or((entry.trim(), ""));
+                assert!(action.is_empty() || action.contains(&target), "{entry}");
                 label.to_owned()
             };
             entries.into_iter().map(label).filter(|label| !label.is_empty()).collect::<Vec<_>>()
         };
-        assert_eq!(labels("#gtk", 3, true), ["_Peek", "_Mark as Read", "_Leave"]);
-        assert_eq!(labels("#gtk", 0, true), ["_Peek", "_Leave"]);
-        assert_eq!(labels("beth", 1, false), ["_Mark as Read", "_Close"]);
-        assert_eq!(labels("beth", 0, false), ["_Close"]);
+        let list = Section::Network;
+        let whole = [&["_Peek", "_Mark as Read", "_Pin to Top", "_Detach"], &MUTE[..], &["_Leave"]];
+        assert_eq!(labels("#gtk", 3, true, None, list), whole.concat());
+        let person = [&["_Pin to Top"], &MUTE[..], &["_Close"]].concat();
+        assert_eq!(labels("beth", 0, false, None, list), person);
+        let pin = Section::Pinned { place: 0 };
+        assert_eq!(
+            labels("#gtk", 0, false, Some(false), pin),
+            ["Un_pin", "Un_mute", "Mute _Mentions Too", "_Leave"],
+            "a pinned channel cannot disappear"
+        );
+        assert_eq!(
+            labels("#gtk", 0, false, Some(true), Section::Detached),
+            ["_Pin to Top", "_Attach", "Un_mute", "A_llow Mentions", "_Leave"]
+        );
+        assert_eq!(
+            labels("beth", 0, false, Some(true), list),
+            ["_Pin to Top", "Un_mute", "_Close"],
+            "each private message is for the user"
+        );
+    }
+
+    #[test]
+    fn a_quiet_time_ends_after_an_hour_or_a_day() {
+        assert_eq!(Quiet::ALL.map(|quiet| quiet.end(100)), [Some(3700), Some(86_500), None]);
     }
 
     #[test]

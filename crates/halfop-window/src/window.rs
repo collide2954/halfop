@@ -24,7 +24,7 @@ use crate::link::{self, Event, Link};
 use crate::lists::{self, Settle};
 use crate::login;
 use crate::memory::{self, Memory};
-use crate::menu::{self, ChatMenu, Choice, NetworkMenu};
+use crate::menu::{self, ChatMenu, Choice, Menu, NetworkMenu};
 use crate::mistake::{self, Details};
 use crate::model::{Background, Change, Model, OpenChat, Pane, Place};
 use crate::networks::Networks;
@@ -278,7 +278,7 @@ impl Window {
 
     fn sidebar(weak: &Weak<Self>) -> Sidebar {
         let (selected, entered, peeked) = (weak.clone(), weak.clone(), weak.clone());
-        let (folded, asked) = (weak.clone(), weak.clone());
+        let (folded, asked, attached) = (weak.clone(), weak.clone(), weak.clone());
         Sidebar::new(sidebar::Handlers {
             open: Box::new(move |place| {
                 if let Some(window) = selected.upgrade() {
@@ -298,6 +298,14 @@ impl Window {
                     window.show_chats();
                 }
             }),
+            show_detached: Box::new(move |network| {
+                if let Some(window) = attached.upgrade() {
+                    window.fold(|memory| &mut memory.open_detached, network);
+                    window.show_chats();
+                }
+            }),
+            // The window has no such pages yet.
+            open_page: Box::new(|_| ()),
             menu: Box::new(move |place| {
                 let window = asked.upgrade()?;
                 let model = window.model.borrow();
@@ -827,13 +835,6 @@ impl Window {
         self.show_card();
     }
 
-    fn show_chats(&self) {
-        let model = self.model.borrow();
-        let open = model.open.as_ref().map(|open| &open.place);
-        let memory = self.memory.borrow();
-        self.sidebar.show(&model.networks, open, &memory.folded_networks, &memory.drafts);
-    }
-
     /// Hides a part of a list or shows it again, and remembers that.
     fn fold(&self, part: impl Fn(&mut Memory) -> &mut BTreeSet<String>, name: &str) {
         let mut memory = self.memory.borrow_mut();
@@ -1156,12 +1157,7 @@ impl Window {
         let place = {
             let model = self.model.borrow();
             let open = model.open.as_ref().map(|open| &open.place);
-            let folded = &self.memory.borrow().folded_networks;
-            let is_shown = |place: &Place| {
-                let chat = model.chat(place);
-                chat.is_some_and(|chat| sidebar::is_shown(&place.network, chat, open, folded))
-            };
-            let places: Vec<_> = model.places().filter(is_shown).collect();
+            let places = self.listed();
             let index = places.iter().position(|place| Some(place) == open);
             index
                 .and_then(|index| index.checked_add_signed(by))
@@ -1183,7 +1179,11 @@ impl Window {
         let network = model.network(&place.network);
         let nick = network.map_or("", |network| &network.nick);
         self.conversation.field.set_chat(&field_hint(place), nick);
-        self.header.show_menu(network.filter(|_| place.chat.is_empty()).map(NetworkMenu::of));
+        self.header.show_menu(if place.chat.is_empty() {
+            network.map(|network| Menu::Network(NetworkMenu::of(network)))
+        } else {
+            chat.map(|chat| Menu::Chat(ChatMenu::for_open(place.clone(), chat)))
+        });
     }
 
     fn show_status(&self) {
@@ -1574,6 +1574,7 @@ fn add_breakpoints(
 }
 
 mod closing;
+mod list;
 mod opening;
 mod peek;
 #[cfg(test)]

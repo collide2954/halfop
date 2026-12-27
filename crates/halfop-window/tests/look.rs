@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use crate::systemd::Systemd;
 use halfop_link::{
-    Cause, Chat, Delivery, Hit, Kind, Line, Member, Mistake, Network, NetworkSettings, Notice,
-    Password, Preferences, Request, State, VERSION, decode, encode,
+    Cause, Chat, Delivery, Hit, Kind, Line, Member, Mistake, Mute, Network, NetworkSettings,
+    Notice, Password, Preferences, Request, Section, State, VERSION, decode, encode,
 };
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
@@ -63,6 +63,7 @@ fn chat(name: &str, topic: &str, unread: u32, mentions: u32) -> Chat {
         unread,
         mentions,
         seen: 9,
+        ..Chat::default()
     }
 }
 
@@ -438,6 +439,9 @@ const OPEN_CHAT_MENU: [&[&str]; 2] = [
     &["mousemove", "500", "400", "mousemove", "1200", "800"],
 ];
 
+/// The button for the menu of the open chat.
+const HEADER_MENU: &[&str] = &["mousemove", "932", "28", "click", "1"];
+
 /// Turns the wheel of the mouse until the last message is visible.
 const TO_END: [&str; 7] = ["mousemove", "350", "400", "click", "--repeat", "20", "5"];
 
@@ -521,6 +525,7 @@ fn scenes() -> Vec<Scene> {
     let mut scenes = chat_scenes(&full);
     scenes.extend(peek_scenes(&full));
     scenes.extend(about_scenes(&full));
+    scenes.extend(list_scenes(&full));
     scenes.extend(closing_scenes(&full));
     scenes.extend(search_scenes(&full));
     scenes.extend(form_scenes(&full));
@@ -649,6 +654,58 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
         Scene { name: "twelve-hours", has_24_hours: false, looks: ONE, ..full.clone() },
         Scene { name: "twelve-hours-narrow", has_24_hours: false, ..narrow.clone() },
         narrow,
+    ]
+}
+
+/// Two pinned chats, two quiet ones, and three detached channels.
+fn arranged() -> Vec<Network> {
+    let mut networks = networks(State::Online);
+    let quiet = Some(Mute { until: None, has_mentions: false });
+    let detached = |name: &str| Chat { section: Section::Detached, ..chat(name, "", 0, 0) };
+    for chat in networks.iter_mut().flat_map(|network| &mut network.chats) {
+        match chat.name.as_str() {
+            "#fedora" => chat.section = Section::Pinned { place: 0 },
+            "#debian" => chat.section = Section::Pinned { place: 1 },
+            "#gtk" => (chat.mute, chat.unread) = (quiet, 40),
+            "#rust" => chat.mute = quiet,
+            _ => {}
+        }
+    }
+    networks[0].chats.extend(["#fedora-devel", "#python"].map(detached));
+    networks[1].chats.extend([chat("#qemu", "", 2, 0), detached("#tor")]);
+    networks
+}
+
+/// The list as the user has arranged it.
+fn list_scenes(full: &Scene) -> Vec<Scene> {
+    let full = Scene { networks: arranged(), ..full.clone() };
+    let arrange = |chat: &str, section| {
+        let (network, chat) = ("Libera.Chat".to_owned(), chat.to_owned());
+        Request::Arrange { network, chat, section }
+    };
+    vec![
+        Scene { name: "arranged", looks: BOTH, ..full.clone() },
+        Scene {
+            name: "detached",
+            looks: BOTH,
+            steps: &[&["mousemove", "100", "309", "click", "1"], &AWAY],
+            ..full.clone()
+        },
+        // The menu in the header is the same as the one of the row.
+        Scene { name: "header-menu", looks: BOTH, steps: &[HEADER_MENU], ..full.clone() },
+        Scene {
+            name: "header-menu-mute",
+            looks: BOTH,
+            steps: &[HEADER_MENU, &["key", "u"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "detach",
+            looks: ONE,
+            steps: &[&["mousemove", "100", "195", "click", "3"], &["key", "d"], &AWAY],
+            asks: vec![arrange("#gtk", Section::Detached)],
+            ..full
+        },
     ]
 }
 
