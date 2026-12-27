@@ -109,9 +109,9 @@ fn the_answer_of_the_server_belongs_to_the_question() {
 #[test]
 fn an_endless_answer_stops() {
     let mut world = World::online();
-    world.say("#rust", "/list");
+    world.say("#rust", "/quote LINKS");
     for number in 0..1000 {
-        world.receive(&format!(":irc.test 322 ada #c{number} 5 :A topic"));
+        world.receive(&format!(":irc.test 364 ada s{number}.test irc.test :1 A server"));
     }
     let answers = answers(&mut world, "#rust");
     assert_eq!(answers.len(), 200);

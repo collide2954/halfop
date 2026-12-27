@@ -10,6 +10,7 @@ use halfop_link::{MOST_COUNTED, Network, NetworkSettings, Request};
 
 use crate::dialogs;
 use crate::form;
+use crate::irc_address::Address;
 use crate::menu::Choice;
 use crate::model::Place;
 use crate::setup::Setup;
@@ -50,6 +51,8 @@ impl Networks {
             Choice::Edit => self.ask(network, Wish::Edit),
             Choice::EditNick => self.ask(network, Wish::EditNick),
             Choice::Remove => self.ask(network, Wish::Remove),
+            // The window has the list of channels.
+            Choice::Browse => {}
             Choice::MarkAsRead => (self.send)(Request::SeeAll { network: Some(network) }),
             Choice::Connect => (self.send)(Request::Connect { network }),
             Choice::Disconnect(until) => (self.send)(Request::Disconnect { network, until }),
@@ -58,6 +61,14 @@ impl Networks {
 
     pub fn copy_address(&self, Place { network, chat }: Place) {
         self.ask(network, Wish::CopyAddress(chat));
+    }
+
+    /// Asks for a new network with the server of a link.
+    pub fn add_of(&self, networks: &[Network], address: &Address) {
+        self.add(networks);
+        if let Some((_, setup)) = &*self.form.borrow() {
+            setup.suggest(address);
+        }
     }
 
     /// Only the background part knows all settings.

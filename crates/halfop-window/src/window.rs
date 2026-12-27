@@ -12,12 +12,14 @@ use gtk::{gio, glib};
 use halfop_link::{Network, Notice, Request, State};
 
 use crate::arguments::Target;
+use crate::channels::Channels;
 use crate::color;
 use crate::conversation::{Conversation, Handlers, News};
 use crate::dialogs;
 use crate::drafts;
 use crate::form::{self, Form};
 use crate::header::Header;
+use crate::irc_address::Address;
 use crate::jump::{self, Jump};
 use crate::link::{self, Event, Link};
 use crate::lists::{self, Settle};
@@ -109,6 +111,12 @@ pub struct Window {
     is_wanted: Cell<bool>,
     /// What another program asks for, until the chats are known.
     target: RefCell<Option<Target>>,
+    /// The link of another program, until the networks are there.
+    address: RefCell<Option<Address>>,
+    /// The dialog with all channels of a network, while it is open.
+    channels: RefCell<Option<Rc<Channels>>>,
+    /// The first network without a channel. Its list opens once the network is online.
+    first: RefCell<Option<String>>,
     /// What stays on the disk, while the background part deletes all data.
     leftovers: RefCell<Option<Vec<String>>>,
     /// A line that the search found in a closed chat.
@@ -195,9 +203,7 @@ impl Window {
         let views = view_stack(&conversation, &search);
         views.add_named(&opening::page(), Some("no-chat"));
         let members = Self::members(weak);
-        let sender = link.clone();
-        let setup = Setup::new(Vec::new(), move |request| sender.send(request));
-        setup.explain();
+        let setup = Self::first_form(weak);
         let press = |weak: &Weak<Self>| {
             let weak = weak.clone();
             move |action| {
@@ -282,6 +288,9 @@ impl Window {
             this: weak.clone(),
             is_wanted: Cell::new(false),
             target: RefCell::default(),
+            address: RefCell::default(),
+            channels: RefCell::default(),
+            first: RefCell::default(),
             leftovers: RefCell::default(),
             found: RefCell::default(),
             wanted_line: Cell::default(),
@@ -503,6 +512,7 @@ impl Window {
             let Some(window) = weak.upgrade() else { return };
             match choice {
                 Choice::MarkAsRead => window.see_all(Some(network)),
+                Choice::Browse => window.browse(network, ""),
                 _ => window.networks.choose(network, choice),
             }
         });
@@ -687,6 +697,7 @@ impl Window {
                         self.open_again();
                         self.peek_again();
                         self.follow_target();
+                        self.follow_address();
                         self.show_sidebar();
                     }
                     Some(Change::Network { name, old }) => self.show_network(&name, old.as_deref()),
@@ -734,6 +745,7 @@ impl Window {
                         self.show_report(title, text);
                     }
                     Some(Change::Person { network, person }) => self.show_person(&network, &person),
+                    Some(Change::Channels(notice)) => self.hear_channels(notice),
                     Some(Change::Settings { settings, messages }) => {
                         self.answer_settings(settings, messages);
                     }
@@ -992,6 +1004,7 @@ impl Window {
         }
         let needs_connection = self.networks.finish(name);
         self.show_sidebar();
+        self.browse_first(name);
         let is_online = |network: &Network| network.state == State::Online;
         if needs_connection && self.model.borrow().network(name).is_some_and(is_online) {
             let toast = adw::Toast::builder()
@@ -1651,9 +1664,11 @@ fn add_breakpoints(
 }
 
 mod actions;
+mod browsing;
 mod closing;
 mod deeds;
 mod deletion;
+mod links;
 mod list;
 mod opening;
 mod peek;

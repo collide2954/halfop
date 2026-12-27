@@ -12,6 +12,7 @@ const EDIT: &str = "edit-network";
 const CONNECT: &str = "connect-network";
 const DISCONNECT: &str = "disconnect-network";
 const REMOVE: &str = "remove-network";
+const BROWSE: &str = "browse-channels";
 const SEE_ALL: &str = "mark-network-as-read";
 const PEEK: &str = "peek-chat";
 const MARK_AS_READ: &str = "mark-chat-as-read";
@@ -97,6 +98,8 @@ pub enum Choice {
     Disconnect(Option<i64>),
     /// Counts all its chats as read.
     MarkAsRead,
+    /// Shows all channels that the server has.
+    Browse,
     Remove,
 }
 
@@ -123,6 +126,11 @@ impl NetworkMenu {
             let reading = gio::Menu::new();
             reading.append_item(&entry(&gettext("_Mark All as Read"), SEE_ALL, &target));
             menu.append_section(None, &reading);
+        }
+        if self.is_active {
+            let channels = gio::Menu::new();
+            channels.append_item(&entry(&gettext("_Browse Channels…"), BROWSE, &target));
+            menu.append_section(None, &channels);
         }
         let change = gio::Menu::new();
         change.append_item(&entry(&gettext("_Edit…"), EDIT, &target));
@@ -336,6 +344,7 @@ pub fn connect(window: &adw::ApplicationWindow, choose: impl Fn(&str, Choice) + 
         (EDIT, Choice::Edit),
         (CONNECT, Choice::Connect),
         (REMOVE, Choice::Remove),
+        (BROWSE, Choice::Browse),
         (SEE_ALL, Choice::MarkAsRead),
     ] {
         let choose = choose.clone();
@@ -413,6 +422,7 @@ mod tests {
             state,
             offline_until: None,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             chats: Vec::new(),
         }
     }
@@ -462,6 +472,7 @@ mod tests {
             assert_eq!(
                 labels,
                 [
+                    "_Browse Channels…",
                     "_Edit…",
                     "_Disconnect",
                     "For an _Hour",

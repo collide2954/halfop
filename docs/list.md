@@ -46,3 +46,20 @@ Each network has a row such as "4 detached" that shows its hidden channels. `Ctr
 ## Copy the address of a channel
 
 "Copy Address" in the menu of a channel copies a link such as `ircs://irc.libera.chat/#gtk`. Other people can open it with their own chat program.
+
+## Open a link to a channel
+
+A click on a link such as `ircs://irc.libera.chat/#gtk` in your browser opens Halfop. If you are in the channel, it opens at once. Otherwise Halfop shows the network and the channel, and joins only after you confirm, because any website can contain such a link. If you do not have the network yet, the form for a new one opens with the address from the link.
+
+## Find a channel
+
+"Browse Channels…" in the menu of a network shows all public channels of that network. The command `/list` does the same.
+
+- The channels with the most members come first.
+- The search looks at names and topics. Each word that you type must fit.
+- `>100` in the search shows only channels with more than 100 members.
+- Enter joins the first channel, and a click joins any other. A channel that you are in already only opens.
+
+The list of a large network has thousands of channels, so Halfop asks for it once and stores it. The line below the title says how old it is. The button beside the search gets a new list, and the first look after a day does this by itself. Servers do not send channels with one or two members if they can leave them out.
+
+When you add your first network without a channel, this list opens after the connection.

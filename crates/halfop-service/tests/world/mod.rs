@@ -5,6 +5,7 @@ use halfop_irc::Moment;
 use halfop_link::{
     Chat, Delivery, Kind, Network, NetworkSettings, Notice, Request, State, VERSION,
 };
+use halfop_service::channel_lists::ChannelLists;
 use halfop_service::hub::{ConnectionId, Effect, Hub, WindowId};
 use halfop_service::settings::SettingsFile;
 use halfop_service::store::Store;
@@ -42,7 +43,9 @@ pub fn network() -> NetworkSettings {
 fn hub(folder: &Path, now: Moment) -> Hub {
     let store = Store::open(&folder.join("history.db")).unwrap();
     let file = SettingsFile::open(&folder.join("settings.toml"), &folder.join("good.toml"));
-    Hub::new(store, file, now).unwrap()
+    let mut hub = Hub::new(store, file, now).unwrap();
+    hub.lists = Some(ChannelLists::new(folder.join("channels")));
+    hub
 }
 
 impl World {

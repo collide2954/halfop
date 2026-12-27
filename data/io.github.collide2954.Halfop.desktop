@@ -3,11 +3,12 @@ Type=Application
 Name=Halfop
 GenericName=IRC Client
 Comment=Chat on IRC and stay connected while the window is closed
-Exec=halfop
+Exec=halfop %u
 Icon=io.github.collide2954.Halfop
 Terminal=false
 Categories=GTK;GNOME;Network;IRCClient;Chat;
 Keywords=irc;chat;channel;
+MimeType=x-scheme-handler/irc;x-scheme-handler/ircs;
 StartupNotify=true
 Actions=go-offline;quit;
 

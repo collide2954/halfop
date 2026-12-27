@@ -144,6 +144,7 @@ pub mod tests {
             state: State::Online,
             offline_until: None,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             chats: std::iter::once(Chat::default()).chain(chats).collect(),
         }
     }

@@ -33,6 +33,10 @@ pub struct Support {
     pub(crate) denied_tags: Vec<String>,
     /// The length of a line in bytes, with its line break and without its tags.
     pub line_length: usize,
+    /// A long list of channels does not end the connection.
+    pub(crate) has_safe_list: bool,
+    /// The list of channels can leave out those with few members.
+    pub(crate) lists_by_members: bool,
 }
 
 impl Default for Support {
@@ -49,6 +53,8 @@ impl Default for Support {
             account_ban: None,
             denied_tags: Vec::new(),
             line_length: 512,
+            has_safe_list: false,
+            lists_by_members: false,
         }
     }
 }
@@ -101,6 +107,8 @@ impl Support {
                 "CLIENTTAGDENY" => {
                     self.denied_tags = value.split(',').map(str::to_owned).collect();
                 }
+                "SAFELIST" => self.has_safe_list = true,
+                "ELIST" => self.lists_by_members = value.contains(['U', 'u']),
                 "LINELEN" => {
                     if let Ok(length) = value.parse::<usize>() {
                         self.line_length = length.clamp(512, 16_384);

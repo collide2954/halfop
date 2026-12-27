@@ -33,7 +33,7 @@ fn the_desktop_finds_the_window_by_its_name() {
     assert_eq!(between(&source, "const ID: &str = \"", "\""), ID);
     let entry = read(&format!("data/{ID}.desktop"));
     assert_eq!(between(&entry, "Icon=", "\n"), ID);
-    assert_eq!(between(&entry, "Exec=", "\n"), "halfop");
+    assert_eq!(between(&entry, "Exec=", "\n"), "halfop %u");
     let metainfo = read(&format!("data/{ID}.metainfo.xml"));
     assert_eq!(between(&metainfo, "<id>", "</id>"), ID);
     assert_eq!(

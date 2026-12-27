@@ -118,6 +118,8 @@ pub enum Change {
         messages: u64,
     },
     /// What is known about a person, for the card.
+    /// Something about the list of all channels, which the model does not keep.
+    Channels(Notice),
     Person {
         network: String,
         person: Box<Person>,
@@ -418,6 +420,9 @@ impl Model {
             }
             Notice::Report { title, text } => Some(Change::Report { title, text }),
             Notice::Person { network, person } => Some(Change::Person { network, person }),
+            Notice::Channels { .. } | Notice::ListState { .. } | Notice::ShowChannels { .. } => {
+                Some(Change::Channels(notice))
+            }
             Notice::History { .. }
             | Notice::Around { .. }
             | Notice::Newer { .. }
@@ -822,6 +827,7 @@ mod tests {
             state: State::Online,
             offline_until: None,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             chats: vec![chat("", 0), chat("#rust", 700), chat("ben", 0)],
         }
     }

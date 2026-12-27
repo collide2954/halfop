@@ -13,6 +13,7 @@ use halfop_link::{
     VERSION,
 };
 
+use crate::channel_lists::ChannelLists;
 use crate::mention::Keywords;
 use crate::notifications::{Change, Notifications, Subject};
 use crate::settings::SettingsFile;
@@ -23,6 +24,7 @@ mod chats;
 mod commands;
 mod encryption;
 mod list;
+mod listing;
 mod networks;
 mod people;
 mod presence;
@@ -36,6 +38,7 @@ pub use chats::{memory_report, repair_report};
 use chats::{ChatState, Late};
 use commands::Question;
 use encryption::Way;
+use listing::Listing;
 use people::People;
 use presence::Presence;
 use speech::Outgoing;
@@ -165,6 +168,7 @@ struct NetworkState {
     talk: Option<Talk>,
     question: Option<Question>,
     presence: Presence,
+    listing: Option<Listing>,
     people: People,
     writers: Vec<Writer>,
     /// The windows know this number of bytes for a message.
@@ -231,6 +235,8 @@ pub struct Hub {
     /// Somebody uses the computer.
     is_present: bool,
     effects: VecDeque<Effect>,
+    /// Without a place for the lists of channels, each list comes from the server.
+    pub lists: Option<ChannelLists>,
     /// The time of the last input.
     now: Moment,
     /// An update replaced the program on the disk.
@@ -260,6 +266,7 @@ impl Hub {
             reports: Vec::new(),
             last_connection: 0,
             effects: VecDeque::new(),
+            lists: None,
             now,
             is_replaced: false,
         };
@@ -412,6 +419,7 @@ impl Hub {
             | Request::Disconnect { ref network, .. }
             | Request::Join { ref network, .. }
             | Request::Close { ref network, .. }
+            | Request::Channels { ref network, .. }
             | Request::Person { ref network, .. }
             | Request::AskProgram { ref network, .. }
             | Request::ChangePerson { ref network, .. }
@@ -453,6 +461,10 @@ impl Hub {
             Request::Close { chat, .. } => self.close_chat(index, &chat, now),
             Request::Say { chat, text, is_plain, .. } => {
                 self.say(window, index, &chat, &text, is_plain, now);
+                Ok(())
+            }
+            Request::Channels { is_new, .. } => {
+                self.show_channels(window, index, is_new, now);
                 Ok(())
             }
             Request::Person { nick, .. } => {
@@ -716,6 +728,8 @@ impl Hub {
                 self.line(index, "", server_line(text, now), Kind::Server, now);
             }
             Event::Answer { text } => self.answered(index, text, now),
+            Event::Listed { channels } => self.channels_listed(index, channels),
+            Event::ListEnd { end } => self.list_ended(index, end, now),
             Event::Person(person) => self.person_found(index, person),
             Event::Program { nick, text } => self.program_found(index, &nick, &text),
             Event::MustEncrypt { port } => self.must_encrypt(index, port, now),
@@ -812,6 +826,7 @@ impl NetworkState {
             state: self.state.clone(),
             offline_until: self.end_of_pause(),
             misses_login: self.client.misses_login(),
+            host: self.settings.host.clone(),
             chats: self.chats.iter().map(|chat| chat.chat.clone()).collect(),
         }
     }

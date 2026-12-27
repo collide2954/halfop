@@ -10,6 +10,7 @@ use super::*;
 use crate::rows::Row;
 use crate::screen::{self, frames};
 
+mod browsing;
 mod deletion;
 mod list;
 mod messages;
@@ -96,6 +97,7 @@ impl Stage {
             state: State::Online,
             offline_until: None,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             chats: vec![chat(""), Chat { seen: SEEN, ..chat("#fedora") }, chat("#gtk")],
         };
         if let Some(hello) = hello {

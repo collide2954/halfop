@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 
+use crate::irc_address::Address;
 use crate::model::Place;
 
 /// A chat to open, and the line in it that the user wants to see.
@@ -15,6 +16,10 @@ pub struct Target {
 pub enum Wish {
     /// The window comes to the front, with this chat if there is one.
     Show(Option<Target>),
+    /// The window comes to the front and follows a link.
+    Follow(Address),
+    /// The window comes to the front and says that it cannot read this link.
+    Unreadable,
     /// Halfop leaves all networks, without a window.
     GoOffline,
     /// The window and the background part end.
@@ -26,6 +31,9 @@ pub fn read(arguments: &[OsString]) -> Wish {
     match arguments.get(1).and_then(|argument| argument.to_str()) {
         Some("--offline") => Wish::GoOffline,
         Some("--quit") => Wish::Quit,
+        Some(link) if link.contains("://") => {
+            Address::read(link).map_or(Wish::Unreadable, Wish::Follow)
+        }
         _ => Wish::Show(target(arguments)),
     }
 }
@@ -83,6 +91,15 @@ mod tests {
             target(&["halfop", "--open", "--quit", "--offline"]).unwrap().place.chat,
             "--offline"
         );
+    }
+
+    #[test]
+    fn a_link_of_a_browser_names_a_server_and_a_channel() {
+        let Wish::Follow(address) = wish(&["halfop", "irc://irc.libera.chat/fedora"]) else {
+            panic!("no link")
+        };
+        assert_eq!((address.host.as_str(), address.chat.as_str()), ("irc.libera.chat", "#fedora"));
+        assert_eq!(wish(&["halfop", "irc://irc.libera.chat/a%0Db"]), Wish::Unreadable);
     }
 
     #[test]

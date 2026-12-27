@@ -1,6 +1,7 @@
 //! The background part of Halfop. It keeps the connections open and the history on the disk, and any
 //! number of windows can show them.
 
+pub mod channel_lists;
 pub mod command;
 pub mod connection;
 pub mod crash;

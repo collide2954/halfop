@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use halfop_irc::{Form, Moment, is_service};
+use halfop_link::Notice;
 
 use super::speech::is_person;
 use super::{Hub, WindowId, server_line};
@@ -67,6 +68,12 @@ impl Hub {
             }
             Command::Join(channel) => self.join(window, index, channel, now),
             Command::Close(other) => self.close_chat(index, other.unwrap_or(chat), now),
+            Command::List(search) => {
+                let network = self.networks[index].settings.name.clone();
+                let search = search.unwrap_or_default().to_owned();
+                self.answer(window, Notice::ShowChannels { network, search });
+                Ok(())
+            }
             _ if !self.networks[index].client.is_online() => {
                 Err("This works only while the network is connected".to_owned())
             }

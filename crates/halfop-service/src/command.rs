@@ -26,6 +26,8 @@ pub enum Command<'a> {
     /// Disconnects from the network, with a text for the others.
     Quit(Option<&'a str>),
     WhoIs(&'a str),
+    /// Shows the list of channels, with a search in it.
+    List(Option<&'a str>),
     /// Invites a person to the current channel, or to the named one.
     Invite {
         nick: &'a str,
@@ -170,6 +172,7 @@ pub fn parse(text: &str) -> Result<Command<'_>, Wrong<'_>> {
         "unban" => needed.map(|who| Command::Ban { who, is_set: false }),
         "voice" => role('v', true),
         "whois" => needed.map(Command::WhoIs),
+        "list" => Ok(Command::List(option)),
         _ => Err(Wrong::Unknown(name)),
     }
 }

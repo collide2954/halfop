@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
+use crate::channel_lists::ChannelLists;
 use crate::connection::{self, Address};
 use crate::data;
 use crate::desktop::{self, SleepLock};
@@ -80,6 +81,8 @@ pub struct Paths {
     pub settings: PathBuf,
     /// A copy of the last settings without a mistake.
     pub good_settings: PathBuf,
+    /// The folder with the lists of channels, which the servers can send again.
+    pub lists: PathBuf,
 }
 
 impl Paths {
@@ -97,6 +100,7 @@ impl Paths {
             history: folder("XDG_DATA_HOME", ".local/share")?.join("halfop/history.db"),
             settings: folder("XDG_CONFIG_HOME", ".config")?.join("halfop/settings.toml"),
             good_settings: folder("XDG_STATE_HOME", ".local/state")?.join("halfop/settings.toml"),
+            lists: folder("XDG_CACHE_HOME", ".cache")?.join("halfop/channels"),
         })
     }
 }
@@ -122,6 +126,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
     };
     let file = SettingsFile::open(&paths.settings, &paths.good_settings);
     let mut hub = Hub::new(store, file, Moment::now())?;
+    hub.lists = Some(ChannelLists::new(paths.lists.clone()));
     if let Some(report) = report {
         hub.report(report);
     }

@@ -4,6 +4,7 @@ mod about;
 mod address;
 mod announce;
 mod arguments;
+mod channels;
 mod color;
 mod completion;
 mod conversation;
@@ -14,6 +15,7 @@ mod drafts;
 mod field;
 mod form;
 mod header;
+mod irc_address;
 mod jump;
 mod link;
 mod lists;
@@ -102,6 +104,18 @@ fn main() -> glib::ExitCode {
     app.connect_command_line(move |app, line| {
         let target = match arguments::read(&line.arguments()) {
             Wish::Show(target) => target,
+            Wish::Follow(address) => {
+                let window = window(app);
+                window.open_address(address);
+                window.present();
+                return glib::ExitCode::SUCCESS;
+            }
+            Wish::Unreadable => {
+                let window = window(app);
+                window.refuse_address();
+                window.present();
+                return glib::ExitCode::SUCCESS;
+            }
             Wish::Quit if known.borrow().is_some() => {
                 app.activate_action("quit", None);
                 return glib::ExitCode::SUCCESS;

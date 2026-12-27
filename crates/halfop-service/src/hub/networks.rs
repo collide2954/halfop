@@ -53,6 +53,7 @@ impl Hub {
             talk: None,
             question: None,
             presence: Presence::default(),
+            listing: None,
             people,
             writers: Vec::new(),
             room: 0,

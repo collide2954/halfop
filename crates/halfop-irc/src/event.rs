@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 
-use crate::{Person, Typing};
+use crate::{ListEnd, Listed, Person, Typing};
 
 /// A change that a program shows or stores.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +73,13 @@ pub enum Event {
     /// A text with a number from the server. It answers a command, or it is a part of the greeting.
     Answer {
         text: String,
+    },
+    /// A part of the list of all channels.
+    Listed {
+        channels: Vec<Listed>,
+    },
+    ListEnd {
+        end: ListEnd,
     },
     /// The answer to a question about a person.
     Person(Person),

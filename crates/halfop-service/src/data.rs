@@ -29,9 +29,10 @@ pub fn delete(paths: &Paths) -> Vec<String> {
             }
         }
     }
-    let reports = paths.reports();
-    note(&reports, fs::remove_dir_all(&reports));
-    for file in [&paths.history, &paths.settings, &paths.good_settings] {
+    for folder in [&paths.reports(), &paths.lists] {
+        note(folder, fs::remove_dir_all(folder));
+    }
+    for file in [&paths.history, &paths.settings, &paths.good_settings, &paths.lists] {
         // It fails if something else is there, which then stays.
         let _ = file.parent().map(fs::remove_dir);
     }
@@ -52,8 +53,9 @@ mod tests {
             history: data.join("history.db"),
             settings: config.join("settings.toml"),
             good_settings: state.join("settings.toml"),
+            lists: folder.path().join("cache/channels"),
         };
-        for path in [&data, &config, &state, &paths.reports()] {
+        for path in [&data, &config, &state, &paths.reports(), &paths.lists] {
             fs::create_dir_all(path).unwrap();
         }
         for file in ["history.db", "history.db-wal", "history.damaged-2026-12-27.db", "notes.txt"] {
@@ -63,12 +65,13 @@ mod tests {
         fs::write(&paths.good_settings, "").unwrap();
         fs::write(paths.reports().join("1.txt"), "").unwrap();
         fs::write(state.join("window.json"), "").unwrap();
+        fs::write(paths.lists.join("irc.test.list"), "").unwrap();
 
         assert_eq!(delete(&paths), [""; 0]);
         let left: Vec<_> =
             fs::read_dir(&data).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["notes.txt"]);
-        assert!(!config.exists() && !state.exists());
+        assert!(!config.exists() && !state.exists() && !folder.path().join("cache").exists());
         assert_eq!(delete(&paths), [""; 0], "nothing is there any more");
     }
 }

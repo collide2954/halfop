@@ -54,13 +54,9 @@ pub fn find(model: &Model, text: &str, last: &[Place]) -> Vec<Place> {
 ///
 /// They appear when no chat fits, or when the text has the sign of a channel.
 pub fn to_join(model: &Model, text: &str, is_unknown: bool) -> Vec<Place> {
-    let text = text.trim();
-    let has_sign = text.starts_with(['#', '&']);
-    let is_name = !text.contains([' ', ',', ':']) && text.chars().any(char::is_alphanumeric);
-    if !is_name || !(has_sign || is_unknown) {
+    let Some(channel) = channel(text).filter(|_| is_unknown || has_sign(text)) else {
         return Vec::new();
-    }
-    let channel = if has_sign { text.to_owned() } else { format!("#{text}") };
+    };
     let open = model.open.as_ref().map(|open| &open.place.network);
     let has_channel = |network: &Network| {
         network.chats.iter().any(|chat| chat.name.to_lowercase() == channel.to_lowercase())
@@ -73,6 +69,17 @@ pub fn to_join(model: &Model, text: &str, is_unknown: bool) -> Vec<Place> {
     networks.sort_by_key(|network| Some(&network.name) != open);
     let place = |network: &Network| Place { network: network.name.clone(), chat: channel.clone() };
     networks.into_iter().map(place).collect()
+}
+
+fn has_sign(text: &str) -> bool {
+    text.trim_start().starts_with(['#', '&'])
+}
+
+/// The channel that the text names, with or without its sign.
+pub fn channel(text: &str) -> Option<String> {
+    let name = text.trim();
+    let is_name = !name.contains([' ', ',', ':']) && name.chars().any(char::is_alphanumeric);
+    is_name.then(|| if has_sign(name) { name.to_owned() } else { format!("#{name}") })
 }
 
 fn worst(all: Fit, fit: Option<Fit>) -> Option<Fit> {
@@ -286,6 +293,7 @@ mod tests {
             state: State::Online,
             offline_until: None,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             nick: "ada".to_owned(),
             account: None,
             chats,

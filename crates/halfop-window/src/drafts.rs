@@ -253,6 +253,7 @@ mod tests {
             state: State::Online,
             offline_until: None,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             chats: vec![chat("#rust"), chat("#a{b}"), chat("#A[b]")],
         };
         let mut drafts = Drafts::default();

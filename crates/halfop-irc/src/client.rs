@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::delivery::Deliveries;
+use crate::list::{ListEnd, Request};
 use crate::nickserv::ServiceLogin;
 use crate::outbox::Outbox;
 use crate::person::Questions;
@@ -80,6 +81,8 @@ pub struct Client {
     lines: Lines,
     pub(crate) outbox: Outbox,
     pub(crate) typing: OwnTyping,
+    /// The list of all channels that the user has asked for.
+    pub(crate) list: Option<Request>,
     pub(crate) heard: Option<Instant>,
     asked: Option<Instant>,
 }
@@ -111,6 +114,7 @@ impl Client {
             lines: Lines::default(),
             outbox: Outbox::default(),
             typing: OwnTyping::default(),
+            list: None,
             heard: None,
             asked: None,
         }
@@ -146,6 +150,7 @@ impl Client {
     pub fn closed(&mut self) {
         let channels: Vec<_> = self.channels.values().map(|channel| channel.name.clone()).collect();
         self.end_deliveries();
+        self.end_list(ListEnd::Silent);
         self.reset();
         for channel in channels {
             self.event(Event::Left { channel });
@@ -173,6 +178,7 @@ impl Client {
         self.lines.clear();
         self.outbox = Outbox::default();
         self.typing = OwnTyping::default();
+        self.list = None;
         self.heard = None;
         self.asked = None;
     }
@@ -198,6 +204,7 @@ impl Client {
         self.check_deliveries(now.at);
         self.check_nickserv(now.at);
         self.continue_typing(now.at);
+        self.check_list(now.at);
         if let Some(asked) = self.asked {
             if now.at.duration_since(asked) >= PATIENCE {
                 self.asked = None;
@@ -232,6 +239,7 @@ impl Client {
             self.deliveries.next(),
             self.service_login.next_tick(),
             self.typing.next(),
+            self.list_limit(),
         ];
         others.into_iter().chain([quiet]).flatten().min()
     }

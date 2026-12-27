@@ -458,6 +458,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "system-search-symbolic",
         "system-users-symbolic",
         "user-bookmarks-symbolic",
+        "view-refresh-symbolic",
         "view-more-symbolic",
         "user-trash-symbolic",
     ]);

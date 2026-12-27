@@ -8,6 +8,7 @@ use gettextrs::gettext;
 use halfop_link::{NetworkSettings, Password, Request, is_nick};
 
 use crate::form::{Fields, Form, entry, password_entry, switch, text};
+use crate::irc_address::{Address, with_port};
 
 /// The networks of the list. The last entry of the form is any other server.
 const KNOWN: [(&str, &str); 6] = [
@@ -57,6 +58,19 @@ impl Setup {
         setup.connects.set_active(true);
         setup.connect(send);
         setup
+    }
+
+    /// Fills in the server and the channel of a link. The user still decides whether to connect.
+    pub fn suggest(&self, address: &Address) {
+        let place = KNOWN.iter().position(|(_, host)| address.is_on(host));
+        let is_new =
+            place.is_none_or(|place| !self.others.iter().any(|other| other == KNOWN[place].0));
+        let place = place.filter(|_| is_new && address.port.is_none_or(|port| port == TLS_PORT));
+        if place.is_none() {
+            self.server.set_text(&address.server());
+        }
+        self.network.set_selected(u32::try_from(place.unwrap_or(KNOWN.len())).unwrap_or_default());
+        self.channel.set_text(if address.is_channel() { &address.chat } else { "" });
     }
 
     /// The form for the settings of a network. `others` has the names of all other networks.
@@ -383,13 +397,7 @@ fn server_problem(server: &str) -> Option<String> {
 /// The server of a network as the user would type it.
 fn server(settings: &NetworkSettings) -> String {
     let NetworkSettings { host, port, tls, .. } = settings;
-    if *port == usual_port(*tls) {
-        host.clone()
-    } else if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
+    if *port == usual_port(*tls) { host.clone() } else { with_port(host, *port) }
 }
 
 const fn usual_port(tls: bool) -> u16 {

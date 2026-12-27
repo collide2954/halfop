@@ -156,6 +156,7 @@ fn explanation(command: &str, is_channel: bool) -> String {
         "invite" => gettext("Invite a person"),
         "join" => gettext("Join a channel"),
         "kick" => gettext("Remove a person"),
+        "list" => gettext("Browse the public channels"),
         "me" => gettext("Describe what you do"),
         "mode" => gettext("Change the channel modes"),
         "msg" => gettext("Write to a person"),
@@ -284,6 +285,7 @@ mod tests {
             state: State::Online,
             offline_until: None,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             chats: chats.iter().map(|name| chat(name)).collect(),
         }
     }

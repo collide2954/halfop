@@ -25,7 +25,7 @@ const fn command(name: &'static str, others: &'static [&'static str], scope: Sco
 }
 
 /// The commands of Halfop by their name.
-pub const COMMANDS: [Command; 23] = [
+pub const COMMANDS: [Command; 24] = [
     command("away", &[], Scope::Everywhere),
     command("back", &[], Scope::Everywhere),
     command("ban", &[], Scope::Moderation),
@@ -36,6 +36,7 @@ pub const COMMANDS: [Command; 23] = [
     command("invite", &[], Scope::Channel),
     command("join", &["j"], Scope::Everywhere),
     command("kick", &[], Scope::Moderation),
+    command("list", &["channels"], Scope::Everywhere),
     command("me", &[], Scope::Chat),
     command("mode", &[], Scope::Moderation),
     command("msg", &["query", "privmsg"], Scope::Everywhere),
@@ -52,10 +53,10 @@ pub const COMMANDS: [Command; 23] = [
 ];
 
 /// The commands of servers for which Halfop has no function. Some of them are only for the people who run a network.
-const FOR_SERVERS: [&str; 61] = [
+const FOR_SERVERS: [&str; 60] = [
     "accept", "admin", "cnotice", "connect", "cprivmsg", "dccallow", "die", "dline", "etrace",
     "gline", "globops", "help", "helpop", "info", "ison", "kill", "kline", "knock", "links",
-    "list", "locops", "lusers", "map", "metadata", "monitor", "motd", "names", "oper", "operwall",
+    "locops", "lusers", "map", "metadata", "monitor", "motd", "names", "oper", "operwall",
     "redact", "register", "rehash", "remove", "restart", "resv", "rules", "sajoin", "samode",
     "sanick", "sapart", "setname", "shun", "silence", "squit", "stats", "time", "trace", "undline",
     "ungline", "unkline", "unresv", "unxline", "userhost", "userip", "verify", "version",
@@ -133,7 +134,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), count);
         assert_eq!(find("LEAVE").unwrap().name, "close");
-        assert!(find("list").is_none() && is_for_server("LIST"));
+        assert!(find("links").is_none() && is_for_server("LINKS"));
     }
 
     #[test]

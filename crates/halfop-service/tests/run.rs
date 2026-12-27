@@ -24,6 +24,7 @@ fn paths(folder: &Path) -> Paths {
         history: folder.join("data/history.db"),
         settings: folder.join("config/settings.toml"),
         good_settings: folder.join("state/settings.toml"),
+        lists: folder.join("cache/channels"),
     }
 }
 

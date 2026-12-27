@@ -192,6 +192,7 @@ mod tests {
             state,
             offline_until,
             misses_login: false,
+            host: "irc.example.org".to_owned(),
             chats: Vec::new(),
         };
         Problem::of(&network, &Clock { zone: glib::TimeZone::utc(), has_24_hours })
@@ -222,6 +223,7 @@ mod tests {
             state: State::Online,
             offline_until: None,
             misses_login: true,
+            host: "irc.example.org".to_owned(),
             chats: Vec::new(),
         };
         let clock = Clock { zone: glib::TimeZone::utc(), has_24_hours: true };

@@ -213,6 +213,15 @@ says that, and the user selects a chat. The search and the message field are not
 - With fewer nick colors, each pair of colors stays different without the red or the green cones of the eye. A test
   measures it.
 
+## All channels
+
+- The list is a dialog with the search on top. The keyboard is in the search, and the arrow keys move through the channels.
+- The name, the number of members and the topic of a channel stand in two lines. A long topic ends after its second line.
+- The line below the title says how many channels there are, and how old the list is.
+- An earlier list stays visible until the next one is complete, so nothing moves below the pointer.
+- When a server refuses, a banner says why in the words of the server. The earlier list stays.
+- A search without a result offers to join a channel with that name.
+
 ## Hints
 
 - A button with only an icon has a tooltip, with the shortcut if there is one.

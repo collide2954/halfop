@@ -75,7 +75,7 @@ impl Client {
             "FAIL" | "WARN" | "NOTE" => {
                 self.event(Event::Server { text: last(message).to_owned() });
             }
-            command => self.handle_numeric(command, message),
+            command => self.handle_numeric(command, message, now),
         }
     }
 
@@ -415,7 +415,7 @@ impl Client {
         }
     }
 
-    fn handle_numeric(&mut self, name: &str, message: &Message) {
+    fn handle_numeric(&mut self, name: &str, message: &Message, now: Moment) {
         let Ok(number) = name.parse::<u16>() else { return };
         let chat = message.param(1);
         if number == 470 {
@@ -433,7 +433,7 @@ impl Client {
         if matches!(number, 401 | 440) && self.misses_nickserv(chat) {
             return;
         }
-        if self.hear_about(number, message) {
+        if self.hear_list(number, message, now) || self.hear_about(number, message) {
             return;
         }
         let is_chat = message.params.len() > 2

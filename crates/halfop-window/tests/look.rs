@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::systemd::Systemd;
 use halfop_link::{
-    Cause, Chat, Delivery, Hit, Keyword, Kind, Line, Member, Mistake, Mute, Network,
+    Cause, Chat, Delivery, Hit, Keyword, Kind, Line, ListedChannel, Member, Mistake, Mute, Network,
     NetworkSettings, Notice, Password, Preferences, Request, Section, State, VERSION, decode,
     encode,
 };
@@ -81,6 +81,7 @@ fn networks(state: State) -> Vec<Network> {
             state,
             offline_until: None,
             misses_login: false,
+            host: "irc.libera.chat".to_owned(),
             chats: vec![
                 chat("", "", 0, 0),
                 chat("#fedora", topic, 0, 0),
@@ -96,6 +97,7 @@ fn networks(state: State) -> Vec<Network> {
             state: State::Online,
             offline_until: None,
             misses_login: false,
+            host: "irc.oftc.net".to_owned(),
             chats: vec![chat("", "", 0, 0), chat("#debian", "", 3, 0)],
         },
     ]
@@ -400,6 +402,8 @@ struct Scene {
     problem: Option<&'static str>,
     /// What each search finds.
     hits: Vec<Hit>,
+    /// How the server answers the question for its channels.
+    listing: Listing,
     /// The people who write in the open chat.
     writers: &'static [&'static str],
     /// The window changes by itself for so long after the last step.
@@ -554,7 +558,7 @@ const PAUSE_WITH_KEYS: [&[&str]; 7] = [
     &["key", "Tab", "Tab", "Tab"],
     &["key", "Up"],
     &["key", "Menu"],
-    &["key", "Down", "Down"],
+    &["key", "Down", "Down", "Down"],
     &["key", "Return"],
     &["key", "Down", "Down", "Down"],
     &["key", "Return"],
@@ -606,6 +610,7 @@ fn scenes() -> Vec<Scene> {
         asks: Vec::new(),
         problem: None,
         hits: Vec::new(),
+        listing: Listing::Complete,
         writers: &[],
         rest: Duration::from_millis(500),
     };
@@ -629,6 +634,8 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(stopped_scenes(&full));
     scenes.extend(mistake_scenes(&full));
     scenes.extend(open_scenes(&full));
+    scenes.extend(link_scenes(&full));
+    scenes.extend(channel_scenes(&full));
     scenes.push(full);
     scenes
 }
@@ -1773,6 +1780,155 @@ fn open_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// How a list of channels stands.
+#[derive(Clone, Copy, Debug)]
+enum Listing {
+    Complete,
+    /// The server gives no list, and there is no earlier one.
+    Refused,
+    /// The server gives no list, and an earlier one is visible.
+    Kept,
+}
+
+fn list(network: &str, listing: Listing) -> Vec<Notice> {
+    let channel = |(name, members, topic): (&str, u32, &str)| ListedChannel {
+        name: name.to_owned(),
+        members,
+        topic: topic.to_owned(),
+    };
+    let channels = [
+        (
+            "#libera",
+            1_702,
+            "Welcome to Libera Chat! | Network help and services | Be kind to each other",
+        ),
+        (
+            "#linux",
+            2_412,
+            "Linux help and talk, for all distributions. Say what you tried, and wait for an answer. \
+          Long texts belong on a paste site | Rules: https://linux.chat/conduct | This channel has a public log",
+        ),
+        ("#python", 1_201, "Ask about Python | No homework | https://docs.python.org"),
+        (
+            "#fedora",
+            412,
+            "Fedora 45 is out | Read https://docs.fedoraproject.org before you ask | Be kind",
+        ),
+        ("#fedora-devel", 215, "The development of Fedora"),
+        ("#gtk", 180, "The GTK toolkit | https://gtk.org"),
+        ("#a-channel-with-a-very-long-name-that-does-not-fit-beside-its-number", 96, "A long name"),
+        ("#silent", 40, ""),
+    ];
+    let state = |time, is_loading, problem: Option<&str>| Notice::ListState {
+        network: network.to_owned(),
+        time,
+        is_loading,
+        problem: problem.map(str::to_owned),
+    };
+    let part = Notice::Channels {
+        network: network.to_owned(),
+        is_first: true,
+        channels: channels.map(channel).to_vec(),
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let earlier = Some(now - 2 * 60 * 60 - 60);
+    let text = "This command could not be completed because it has been used recently";
+    match listing {
+        Listing::Complete => vec![part, state(earlier, false, None)],
+        Listing::Refused => vec![state(None, false, Some(text))],
+        Listing::Kept => vec![part, state(earlier, false, Some(text))],
+    }
+}
+
+/// The list with all channels of a network.
+fn channel_scenes(full: &Scene) -> Vec<Scene> {
+    const OPEN: &[&str] = &["type", "/list "];
+    const ENTER: &[&str] = &["key", "Return"];
+    // A space ends the suggestions, so Enter sends the command.
+    let list = Scene {
+        name: "channels",
+        steps: const { &[OPEN, ENTER, &AWAY] },
+        rest: FOCUS_TIME,
+        ..full.clone()
+    };
+    vec![
+        Scene {
+            name: "channels-search",
+            looks: BOTH,
+            steps: const { &[OPEN, ENTER, &["type", "fedora >300"], &AWAY] },
+            ..list.clone()
+        },
+        Scene {
+            name: "channels-unknown",
+            looks: ONE,
+            steps: const { &[OPEN, ENTER, &["type", "halfop"], &AWAY] },
+            ..list.clone()
+        },
+        Scene { name: "channels-refused", looks: BOTH, listing: Listing::Refused, ..list.clone() },
+        Scene { name: "channels-kept", looks: BOTH, listing: Listing::Kept, ..list.clone() },
+        list,
+    ]
+}
+
+/// What a click on a link in another program does.
+fn link_scenes(full: &Scene) -> Vec<Scene> {
+    let network = || "Libera.Chat".to_owned();
+    let link = Scene {
+        name: "link",
+        looks: BOTH,
+        arguments: &["ircs://irc.libera.chat/silverblue"],
+        rest: FOCUS_TIME,
+        ..full.clone()
+    };
+    let mut offline = networks(State::Online);
+    offline[0].state = State::Offline;
+    vec![
+        Scene { name: "link-narrow", looks: NARROW, ..link.clone() },
+        Scene {
+            name: "link-offline",
+            looks: ONE,
+            networks: offline,
+            steps: &[&["key", "alt+j"]],
+            asks: vec![
+                Request::Connect { network: network() },
+                Request::Join { network: network(), channel: "#silverblue".to_owned() },
+            ],
+            ..link.clone()
+        },
+        // The user is already there.
+        Scene {
+            name: "link-joined",
+            looks: ONE,
+            arguments: &["irc://libera.chat/%23gtk"],
+            ..link.clone()
+        },
+        // The form still asks for the nick.
+        Scene {
+            name: "link-new",
+            looks: ONE,
+            arguments: &["irc://irc.hackint.org/halfop"],
+            ..link.clone()
+        },
+        Scene {
+            name: "link-first",
+            networks: Vec::new(),
+            looks: ONE,
+            has_own_size: true,
+            arguments: &["ircs://irc.example.org:7000/halfop"],
+            ..link.clone()
+        },
+        Scene {
+            name: "link-wrong",
+            looks: ONE,
+            arguments: &["irc://irc.libera.chat/%0D%0AQUIT"],
+            rest: Duration::ZERO,
+            ..link.clone()
+        },
+        link,
+    ]
+}
+
 /// What the played background part shares with the test.
 #[derive(Default)]
 struct Talk {
@@ -1862,6 +2018,10 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 let chat = Chat { seen: line, ..chat(&name, "", 0, 0) };
                 vec![Notice::Chat { network, chat }]
             }
+            Request::Say { network, text, .. } if text == "/list" => {
+                vec![Notice::ShowChannels { network, search: String::new() }]
+            }
+            Request::Channels { network, .. } => list(&network, scene.listing),
             Request::Say { network, chat, text, .. } => {
                 let line = scene.own_line(&chat, text);
                 vec![Notice::Line { network, chat, line }]

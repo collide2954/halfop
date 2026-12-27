@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -168,6 +168,12 @@ pub enum Request {
     Members {
         network: String,
         chat: String,
+    },
+    /// Requests the list of all channels that the server shows. An old list comes first, if there is one.
+    Channels {
+        network: String,
+        /// The user wants a new list from the server.
+        is_new: bool,
     },
     /// Requests what Halfop knows about a person. The answer comes again when the server has said more.
     Person {
@@ -367,6 +373,27 @@ pub enum Notice {
         chat: String,
         members: Vec<Member>,
     },
+    /// A part of the answer to [`Request::Channels`].
+    Channels {
+        network: String,
+        /// The channels before this part belong to another list.
+        is_first: bool,
+        channels: Vec<ListedChannel>,
+    },
+    /// The window opens the list of channels with this search, because its user asked for it.
+    ShowChannels {
+        network: String,
+        search: String,
+    },
+    /// What the window can say about the list of channels. It follows the parts.
+    ListState {
+        network: String,
+        /// When the list came from the server, in seconds since 1970.
+        time: Option<i64>,
+        is_loading: bool,
+        /// Why the server gives no new list.
+        problem: Option<String>,
+    },
     /// The answer to [`Request::Person`]. It comes to all windows after each change.
     Person {
         network: String,
@@ -383,6 +410,17 @@ pub enum Notice {
         chat: Option<String>,
         text: String,
     },
+}
+
+/// A channel in the list of all channels of a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ListedChannel {
+    pub name: String,
+    pub members: u32,
+    /// The topic without styles and colors.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub topic: String,
 }
 
 /// A mistake in the settings file.
@@ -670,6 +708,9 @@ pub struct Network {
     /// The network did not confirm the login, so the channels wait for [`Request::JoinAnyway`].
     #[serde(default)]
     pub misses_login: bool,
+    /// The name of the server, which finds the network of a link.
+    #[serde(default)]
+    pub host: String,
     pub chats: Vec<Chat>,
 }
 

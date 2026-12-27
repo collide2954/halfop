@@ -67,6 +67,7 @@ fn network() -> Network {
         state: State::Online,
         offline_until: None,
         misses_login: false,
+        host: "irc.example.org".to_owned(),
         chats: vec![channel],
     }
 }

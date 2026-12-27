@@ -29,7 +29,7 @@ impl Stage {
     }
 }
 
-fn button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+pub(super) fn button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
     let button = widget.downcast_ref::<gtk::Button>();
     let is_it = button.is_some_and(|button| button.label().is_some_and(|text| text == label));
     let mut children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
