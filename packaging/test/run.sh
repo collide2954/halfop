@@ -20,6 +20,11 @@ for _ in $(seq 60); do
   podman exec "$name" test -S /run/user/1000/bus 2>/dev/null && break
   sleep 1
 done
+if ! podman exec "$name" test -S /run/user/1000/bus; then
+  echo "FAIL  the session does not start"
+  podman exec "$name" journalctl --no-pager --unit systemd-logind --unit "user@1000" --lines 40 || true
+  exit 1
+fi
 session=(--user ada --workdir /tmp --env HOME=/home/ada --env LANG=C.UTF-8 --env XDG_RUNTIME_DIR=/run/user/1000
   --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus)
 if ! podman exec "${session[@]}" "$name" python3 /usr/local/lib/session.py /out; then
