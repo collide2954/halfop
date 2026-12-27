@@ -14,7 +14,7 @@ use halfop_link::{
 
 use crate::notifications::{Change, Notifications, Subject};
 use crate::settings::SettingsFile;
-use crate::store::Store;
+use crate::store::{Store, is_damage};
 
 mod chats;
 mod networks;
@@ -199,11 +199,10 @@ impl Hub {
             now,
             is_replaced: false,
         };
-        let reason = "Halfop ended before it could send this message";
-        hub.store.fail_waiting(reason).map_err(io::Error::other)?;
-        for settings in hub.file.networks().to_vec() {
-            let network = hub.new_network(settings).map_err(io::Error::other)?;
-            hub.networks.push(network);
+        if let Err(error) = hub.load() {
+            hub.replace_store(&error);
+            hub.networks.clear();
+            hub.load().map_err(io::Error::other)?;
         }
         for index in 0..hub.networks.len() {
             let network = &hub.networks[index];
@@ -212,6 +211,21 @@ impl Hub {
             }
         }
         Ok(hub)
+    }
+
+    /// Reads the networks with their chats.
+    fn load(&mut self) -> rusqlite::Result<()> {
+        match self.store.fail_waiting("Halfop ended before it could send this message") {
+            Err(error) if !is_damage(&error) => {
+                tracing::warn!(%error, "the unsent messages keep their state");
+            }
+            result => result?,
+        }
+        for settings in self.file.networks().to_vec() {
+            let network = self.new_network(settings)?;
+            self.networks.push(network);
+        }
+        Ok(())
     }
 
     pub fn next_effect(&mut self) -> Option<Effect> {
@@ -228,11 +242,12 @@ impl Hub {
             return;
         }
         self.windows.push(window);
-        let networks = self.networks.iter().map(NetworkState::view).collect();
-        self.answer(window, Notice::Networks { networks });
+        // A window without networks opens a form, but not after a mistake in the file.
         if let Some(mistake) = self.file.mistake().cloned() {
             self.answer(window, Notice::SettingsFile { mistake: Some(mistake) });
         }
+        let networks = self.networks.iter().map(NetworkState::view).collect();
+        self.answer(window, Notice::Networks { networks });
         for report in std::mem::take(&mut self.reports) {
             self.answer(window, report);
         }

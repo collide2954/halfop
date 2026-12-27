@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use halfop_irc::CaseMapping;
 use halfop_link::{Delivery, Kind, Line, MOST_COUNTED, Position};
-use rusqlite::{Connection, ErrorCode, OptionalExtension as _, Result, Row, params};
+use rusqlite::types::Value;
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension as _, Result, Row, params, params_from_iter,
+};
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
 const MIGRATIONS: [&str; 4] = [
@@ -116,8 +119,8 @@ pub struct Repair {
     /// The damaged file under its new name.
     pub kept: PathBuf,
     pub copied: u64,
-    /// The number of lines that cannot be read. It is not exact.
-    pub lost: u64,
+    /// The number of lines that cannot be read. Without a number, Halfop cannot tell.
+    pub lost: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -555,29 +558,41 @@ fn delete_old_backups(path: &Path) {
     }
 }
 
-/// Copies the readable rows of a damaged database. Returns the numbers of copied and of lost lines.
-fn copy(from: &Path, to: &Connection) -> Result<(u64, u64)> {
+/// Copies the readable rows of a damaged database. Returns the number of the copied lines, and of the lost ones if it
+/// is known.
+fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
     /// The rows of one attempt, and the attempts without any row before the end.
     const STEP: i64 = 500;
     const MOST_EMPTY: u32 = 200;
     let old = Connection::open(from)?;
     let change = to.unchecked_transaction()?;
-    copy_rows(&old, &change, "network", "id, name", 2);
-    copy_rows(&old, &change, "chat", "id, network, folded, name, is_channel, is_open, seen", 7);
-    let columns = "id, chat, time, nick, account, kind, who, text, is_own, is_mention, message";
-    let all = format!("SELECT {columns} FROM line WHERE id > ?1 AND id <= ?2");
-    let last = old.query_row("SELECT max(id) FROM line", [], |row| row.get::<_, Option<i64>>(0));
-    let end_of_all = last.map_or(i64::MAX - STEP, Option::unwrap_or_default);
+    copy_rows(&old, &change, "network", "network");
+    // The names are in the indexes too, so a broken page of a small table does not take all messages with it.
+    copy_rows(&old, &change, "network", "(SELECT id, name FROM network ORDER BY name)");
+    copy_rows(&old, &change, "chat", "chat");
+    copy_rows(
+        &old,
+        &change,
+        "chat",
+        "(SELECT id, network, folded, folded AS name, 1 AS is_open,
+          substr(folded, 1, 1) IN ('#', '&', '+', '!') AS is_channel
+          FROM chat ORDER BY network, folded)",
+    );
+    let columns = common_columns(&old, &change, "line", "line");
+    let count = "SELECT count(*) FROM line INDEXED BY line_by_time";
+    let all = old.query_row(count, [], |row| row.get::<_, i64>(0)).ok();
+    let newest = old.query_row("SELECT max(id) FROM line", [], |row| row.get::<_, Option<i64>>(0));
+    let end_of_all = newest.as_ref().map_or(i64::MAX - STEP, |newest| newest.unwrap_or_default());
     let (mut copied, mut missing, mut start, mut empty) = (0, 0, 0, 0);
     while start < end_of_all && empty < MOST_EMPTY {
         let end = start + STEP;
-        let count = if let Ok(count) = copy_lines(&old, &change, &all, start, end) {
+        let count = if let Ok(count) = copy_lines(&old, &change, &columns, start, end) {
             count
         } else {
             // One broken place hides the rows around it, so each row gets its own attempt.
             let mut count = 0;
             for id in start..end.min(end_of_all) {
-                match copy_lines(&old, &change, &all, id, id + 1) {
+                match copy_lines(&old, &change, &columns, id, id + 1) {
                     Ok(one) => count += one,
                     Err(_) => missing += 1,
                 }
@@ -589,19 +604,32 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, u64)> {
         start = end;
     }
     change.commit()?;
-    Ok((copied, missing))
+    let lost = match all.and_then(|all| u64::try_from(all).ok()) {
+        Some(all) => Some(all.saturating_sub(copied)),
+        None => newest.is_ok().then_some(missing),
+    };
+    Ok((copied, lost))
 }
 
-fn copy_rows(old: &Connection, new: &Connection, table: &str, columns: &str, count: usize) {
-    let marks = vec!["?"; count].join(", ");
+/// The columns of a table that a source has too. An old file has fewer of them.
+fn common_columns(old: &Connection, new: &Connection, table: &str, source: &str) -> Vec<String> {
+    let names = |database: &Connection, source: &str| -> Result<Vec<String>> {
+        let statement = database.prepare(&format!("SELECT * FROM {source}"))?;
+        Ok(statement.column_names().map(str::to_owned).collect())
+    };
+    let old = names(old, source).unwrap_or_default();
+    let new = names(new, table).unwrap_or_default();
+    new.into_iter().filter(|name| old.contains(name)).collect()
+}
+
+fn copy_rows(old: &Connection, new: &Connection, table: &str, source: &str) {
+    let columns = common_columns(old, new, table, source);
     let copy = || -> Result<()> {
-        let mut rows = old.prepare(&format!("SELECT {columns} FROM {table}"))?;
+        let mut rows = old.prepare(&format!("SELECT {} FROM {source}", columns.join(", ")))?;
         let mut rows = rows.query([])?;
-        let mut insert =
-            new.prepare(&format!("INSERT OR IGNORE INTO {table} ({columns}) VALUES ({marks})"))?;
+        let mut insert = new.prepare(&insertion(table, &columns))?;
         while let Some(row) = rows.next()? {
-            let values = (0..count).map(|index| row.get::<_, rusqlite::types::Value>(index));
-            insert.execute(rusqlite::params_from_iter(values.collect::<Result<Vec<_>>>()?))?;
+            insert.execute(params_from_iter(values(row, columns.len())?))?;
         }
         Ok(())
     };
@@ -611,23 +639,34 @@ fn copy_rows(old: &Connection, new: &Connection, table: &str, columns: &str, cou
     }
 }
 
-fn copy_lines(old: &Connection, new: &Connection, all: &str, start: i64, end: i64) -> Result<u64> {
-    let mut rows = old.prepare_cached(all)?;
-    let rows = rows.query_map([start, end], |row| {
-        (0..11).map(|index| row.get(index)).collect::<Result<Vec<rusqlite::types::Value>>>()
-    })?;
+fn copy_lines(
+    old: &Connection,
+    new: &Connection,
+    columns: &[String],
+    start: i64,
+    end: i64,
+) -> Result<u64> {
+    let names = columns.join(", ");
+    let mut rows =
+        old.prepare_cached(&format!("SELECT {names} FROM line WHERE id > ?1 AND id <= ?2"))?;
+    let rows = rows.query_map([start, end], |row| values(row, columns.len()))?;
     let rows = rows.collect::<Result<Vec<_>>>()?;
-    let mut insert = new.prepare_cached(
-        "INSERT OR IGNORE INTO line
-         (id, chat, time, nick, account, kind, who, text, is_own, is_mention, message)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-    )?;
+    let mut insert = new.prepare_cached(&insertion("line", columns))?;
     let mut count = 0;
     for row in rows {
         // A line whose chat is lost has no place.
-        count += insert.execute(rusqlite::params_from_iter(row)).unwrap_or_default() as u64;
+        count += insert.execute(params_from_iter(row)).unwrap_or_default() as u64;
     }
     Ok(count)
+}
+
+fn insertion(table: &str, columns: &[String]) -> String {
+    let marks = vec!["?"; columns.len()].join(", ");
+    format!("INSERT OR IGNORE INTO {table} ({}) VALUES ({marks})", columns.join(", "))
+}
+
+fn values(row: &Row<'_>, count: usize) -> Result<Vec<Value>> {
+    (0..count).map(|index| row.get(index)).collect()
 }
 
 fn read_line(row: &Row<'_>) -> Result<Line> {
@@ -799,8 +838,8 @@ mod tests {
         let error = store.lines(chat, None, 3000).unwrap_err();
         assert!(is_damage(&error), "{error}");
         let repair = store.repair().unwrap();
-        assert!(repair.copied > 2700 && repair.lost > 0, "{repair:?}");
-        assert_eq!(repair.copied + repair.lost, 3000);
+        assert!((2700..3000).contains(&repair.copied), "{repair:?}");
+        assert_eq!(repair.lost, Some(3000 - repair.copied));
         assert!(repair.kept.exists());
         let lines = store.lines(chat, None, 5000).unwrap();
         assert_eq!(lines.len() as u64, repair.copied);
@@ -811,8 +850,50 @@ mod tests {
         drop(store);
         fs::write(&path, "nonsense ".repeat(9000)).unwrap();
         let (store, repair) = Store::open_or_repair(&path).unwrap();
-        assert_eq!(repair.unwrap().copied, 0);
+        let repair = repair.unwrap();
+        assert_eq!((repair.copied, repair.lost), (0, None));
         assert!(store.open_chat("Test", "#rust", "#rust", true).is_ok());
+    }
+
+    #[test]
+    fn each_broken_page_costs_only_its_own_lines() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let store = Store::open(&path).unwrap();
+        let chat = store.open_chat("Test", "#rust", "#Rust", true).unwrap().id;
+        for time in 0..200 {
+            let delivery = if time == 199 { Delivery::Waiting } else { Delivery::Sent };
+            store.add_line(chat, &NewLine { delivery, ..line(time, "hello") }).unwrap();
+        }
+        let page = |name: &str| {
+            let find = "SELECT rootpage FROM sqlite_schema WHERE name = ?1";
+            let page = store.database.query_row(find, [name], |row| row.get::<_, u32>(0));
+            usize::try_from(page.unwrap()).unwrap()
+        };
+        let pages = ["network", "chat", "line", "line_by_time"].map(page);
+        store.database.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        drop(store);
+        let good = fs::read(&path).unwrap();
+        for (page, copied, name) in [
+            (pages[0], 200, "#Rust"),
+            // The index only has the name for comparisons.
+            (pages[1], 200, "#rust"),
+            (pages[2], 0, "#Rust"),
+            (pages[3], 200, "#Rust"),
+        ] {
+            let mut bytes = good.clone();
+            bytes[(page - 1) * 4096..page * 4096].fill(0xa5);
+            fs::write(&path, bytes).unwrap();
+            let mut store = Store::open(&path).unwrap();
+            let repair = store.repair().unwrap();
+            assert_eq!((repair.copied, repair.lost), (copied, Some(200 - copied)), "page {page}");
+            let chats = store.open_chats("Test").unwrap();
+            assert_eq!(chats[0].name, name);
+            if copied > 0 {
+                let last = store.lines(chats[0].id, None, 1).unwrap().remove(0);
+                assert_eq!(last.delivery, Delivery::Waiting);
+            }
+        }
     }
 
     #[test]

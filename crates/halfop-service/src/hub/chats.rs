@@ -1,5 +1,6 @@
 //! The chats of a network, with their lines and members.
 
+use std::io;
 use std::time::Duration;
 
 use halfop_irc::{Client, Moment};
@@ -555,7 +556,7 @@ impl Hub {
     pub(super) fn failure(&mut self, error: &rusqlite::Error) -> String {
         tracing::error!(%error, "the history cannot be read or written");
         if is_damage(error) {
-            self.repair();
+            self.repair(error);
             return "The history was damaged. Halfop repaired it, so try it again".to_owned();
         }
         match error.sqlite_error_code() {
@@ -570,17 +571,27 @@ impl Hub {
         }
     }
 
-    fn repair(&mut self) {
-        match self.store.repair() {
+    /// Repairs a damaged history. Any other problem leaves only the memory of the computer.
+    pub(super) fn replace_store(&mut self, error: &rusqlite::Error) {
+        let repair = if is_damage(error) {
+            self.store.repair()
+        } else {
+            Err(io::Error::other(error.to_string()))
+        };
+        match repair {
             Ok(repair) => self.report(repair_report(&repair)),
             Err(error) => {
-                tracing::error!(%error, "the history cannot be repaired");
+                tracing::error!(%error, "the history cannot be used");
                 if let Ok(store) = Store::in_memory() {
                     self.store = store;
                 }
                 self.report(memory_report(&error.to_string()));
             }
         }
+    }
+
+    fn repair(&mut self, error: &rusqlite::Error) {
+        self.replace_store(error);
         let now = self.now;
         for index in 0..self.networks.len() {
             let network = &self.networks[index];
@@ -604,9 +615,10 @@ impl Hub {
 pub fn repair_report(repair: &Repair) -> Notice {
     let Repair { kept, copied, lost } = repair;
     let lost = match lost {
-        0 => "No other message is known to be lost.".to_owned(),
-        1 => "One line is lost.".to_owned(),
-        lost => format!("About {lost} lines are lost."),
+        None => "Halfop cannot tell how many lines are lost.".to_owned(),
+        Some(0) => "No line is lost.".to_owned(),
+        Some(1) => "One line is lost.".to_owned(),
+        Some(lost) => format!("About {lost} lines are lost."),
     };
     Notice::Report {
         title: "The History Was Damaged".to_owned(),

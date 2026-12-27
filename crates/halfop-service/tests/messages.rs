@@ -243,6 +243,34 @@ fn a_locked_history_loses_no_line() {
 }
 
 #[test]
+fn a_history_with_damaged_pages_is_repaired_at_the_start() {
+    let mut world = World::online();
+    for number in 0..500 {
+        world.receive(&format!(":ben!b@test PRIVMSG #rust :line {number}"));
+    }
+    world.restart();
+    let path = world.folder.path().join("history.db");
+    let size = usize::try_from(std::fs::metadata(&path).unwrap().len()).unwrap();
+    let mut good = std::fs::read(&path).unwrap();
+    good.truncate(size);
+    // Each part of the file has its turn. The first page alone says what the file is.
+    for start in (4096..size).step_by(4096 * 2) {
+        let mut bytes = good.clone();
+        let end = size.min(start + 4096);
+        bytes[start..end].fill(b'x');
+        for name in ["history.db-wal", "history.db-shm"] {
+            let _ = std::fs::remove_file(world.folder.path().join(name));
+        }
+        std::fs::write(&path, bytes).unwrap();
+        world.restart();
+        assert_eq!(world.networks()[0].name, "Test", "damage at {start}");
+        world.accept();
+        world.receive(":ben!b@test PRIVMSG #rust :after the damage");
+        assert_eq!(world.history("#rust").last().unwrap(), "ben after the damage");
+    }
+}
+
+#[test]
 fn a_wrong_clock_does_not_change_the_order() {
     let mut world = World::empty();
     world.request(Request::AddNetwork { settings: network(), password: None });

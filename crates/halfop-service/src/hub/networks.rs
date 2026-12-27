@@ -137,7 +137,6 @@ impl Hub {
         self.apply(index, settings, now);
         self.show_network(index);
         if is_renamed {
-            self.answer(window, Notice::Open { network: new, chat: String::new() });
             self.tell(Notice::NetworkRemoved { network: name.to_owned() });
         }
     }
