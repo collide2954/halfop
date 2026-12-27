@@ -1,0 +1,26 @@
+[package]
+name = "halfop-window"
+description = "The window of Halfop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "halfop"
+path = "src/main.rs"
+
+[dependencies]
+adw.workspace = true
+async-channel.workspace = true
+gettext-rs.workspace = true
+gtk.workspace = true
+halfop-link.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

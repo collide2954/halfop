@@ -1,0 +1,159 @@
+/* The rules for these values are in docs/design.md, and src/design.rs checks them. */
+
+:root { --text: #333338; --quiet: #5f5f64; }
+@media (prefers-color-scheme: dark) { :root { --text: #ffffff; --quiet: #a5a5ab; } }
+@media (prefers-contrast: more) { :root { --text: #000006; --quiet: #434347; } }
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) { :root { --text: #ffffff; --quiet: #c9c9ce; } }
+
+/* The text of the library is transparent, and so are the links in it. */
+.chats, .messages, .members, .field, .status, .form { color: var(--text); }
+.quiet { color: var(--quiet); }
+.name { font-weight: 600; }
+
+/* The columns of the messages and of the field below them. */
+.time { min-width: 3em; font-size: 0.9em; font-feature-settings: "tnum"; }
+.twelve .time { min-width: 4.5em; }
+.nick { min-width: 8em; font-weight: 600; }
+.narrow .nick { min-width: 5em; }
+
+.messages { background: var(--view-bg-color); }
+.messages > row { padding: 0; min-height: 0; border-radius: 0; }
+.messages .line { padding: 1px 12px; }
+.messages > row:first-child .line { padding: 6px 12px 1px 12px; }
+.messages > row:hover { background: none; }
+.messages .day { padding: 12px 12px 3px 12px; }
+.messages > row:first-child .day { padding: 6px 12px 3px 12px; }
+.messages .mention { background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
+.messages .mark { min-height: 1px; background: var(--accent-bg-color); margin: 6px 0; }
+.messages link { color: var(--accent-color); }
+
+.field { padding: 6px 12px; border-top: 1px solid var(--border-color); background: var(--view-bg-color); }
+.field textview, .field textview text { background: none; }
+
+.status { padding: 3px 12px; border-bottom: 1px solid var(--border-color); background: var(--view-bg-color); }
+.action { min-height: 0; padding: 0 6px; font-weight: 600; color: var(--accent-color); }
+.topic > button { font-weight: normal; }
+.form dropdown > button { font-weight: normal; }
+.form checkbutton { padding: 3px 0; }
+
+.chats { padding: 0; }
+.chats > row { min-height: 0; padding: 3px 12px; margin: 0 6px; }
+.chats > row.network { margin: 12px 6px 0 6px; }
+.chats > row.network:first-child { margin: 0 6px; }
+.chats .count { font-size: 0.9em; font-feature-settings: "tnum"; }
+.chats .unread { font-weight: 600; }
+.chats .count.mention { color: var(--accent-color); }
+
+/* The count stands above the nicks, which follow a column for the sign of the role. */
+.people .count { padding: 6px 12px 3px 12px; font-size: 0.9em; }
+.members { background: none; }
+.members > row { min-height: 0; padding: 1px 12px; }
+.members > row:hover { background: none; }
+.members .sign { min-width: 0.9em; }
+
+/* Colors for people: 12 hues in two lightnesses. */
+.person-0 { color: #b23e46; }
+.person-1 { color: #932605; }
+.person-2 { color: #a74d02; }
+.person-3 { color: #774501; }
+.person-4 { color: #875f02; }
+.person-5 { color: #625101; }
+.person-6 { color: #696901; }
+.person-7 { color: #455c01; }
+.person-8 { color: #297613; }
+.person-9 { color: #076337; }
+.person-10 { color: #04755b; }
+.person-11 { color: #006058; }
+.person-12 { color: #0d7176; }
+.person-13 { color: #005d6d; }
+.person-14 { color: #0a6e92; }
+.person-15 { color: #02578b; }
+.person-16 { color: #2f64bc; }
+.person-17 { color: #3e45a3; }
+.person-18 { color: #6b56b9; }
+.person-19 { color: #663693; }
+.person-20 { color: #914aa1; }
+.person-21 { color: #812873; }
+.person-22 { color: #a84078; }
+.person-23 { color: #902047; }
+
+@media (prefers-color-scheme: dark) {
+  .person-0 { color: #f49191; }
+  .person-1 { color: #fec0b0; }
+  .person-2 { color: #ee9a69; }
+  .person-3 { color: #ffc48a; }
+  .person-4 { color: #d9a850; }
+  .person-5 { color: #ead070; }
+  .person-6 { color: #b6b857; }
+  .person-7 { color: #bfdf86; }
+  .person-8 { color: #87c47a; }
+  .person-9 { color: #8de9ae; }
+  .person-10 { color: #52caa5; }
+  .person-11 { color: #64ebdb; }
+  .person-12 { color: #30c8cf; }
+  .person-13 { color: #6ee4ff; }
+  .person-14 { color: #51bfee; }
+  .person-15 { color: #aad7fe; }
+  .person-16 { color: #84b2fd; }
+  .person-17 { color: #c3cefe; }
+  .person-18 { color: #b0a4f8; }
+  .person-19 { color: #dec4fe; }
+  .person-20 { color: #d398e0; }
+  .person-21 { color: #feb6ed; }
+  .person-22 { color: #ea91bc; }
+  .person-23 { color: #fdbdca; }
+}
+
+@media (prefers-contrast: more) {
+  .person-0 { color: #901c2b; }
+  .person-1 { color: #641300; }
+  .person-2 { color: #7b3702; }
+  .person-3 { color: #4f2c00; }
+  .person-4 { color: #644500; }
+  .person-5 { color: #403502; }
+  .person-6 { color: #4c4d04; }
+  .person-7 { color: #2c3c01; }
+  .person-8 { color: #155700; }
+  .person-9 { color: #004122; }
+  .person-10 { color: #035541; }
+  .person-11 { color: #003f39; }
+  .person-12 { color: #065256; }
+  .person-13 { color: #013d48; }
+  .person-14 { color: #07506b; }
+  .person-15 { color: #01385c; }
+  .person-16 { color: #10469b; }
+  .person-17 { color: #252380; }
+  .person-18 { color: #513899; }
+  .person-19 { color: #481271; }
+  .person-20 { color: #722c81; }
+  .person-21 { color: #5e0152; }
+  .person-22 { color: #871f5b; }
+  .person-23 { color: #67002c; }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  .person-0 { color: #feaaa9; }
+  .person-1 { color: #fdd8ce; }
+  .person-2 { color: #ffae81; }
+  .person-3 { color: #fedab8; }
+  .person-4 { color: #edbb64; }
+  .person-5 { color: #fae180; }
+  .person-6 { color: #c9cb6b; }
+  .person-7 { color: #cff096; }
+  .person-8 { color: #9ad78c; }
+  .person-9 { color: #9ef9be; }
+  .person-10 { color: #68ddb8; }
+  .person-11 { color: #76fbec; }
+  .person-12 { color: #4cdbe3; }
+  .person-13 { color: #adeefe; }
+  .person-14 { color: #6fd2ff; }
+  .person-15 { color: #cae5fd; }
+  .person-16 { color: #a3c5fe; }
+  .person-17 { color: #d9e0fd; }
+  .person-18 { color: #c3baff; }
+  .person-19 { color: #e9d9fe; }
+  .person-20 { color: #e7aaf5; }
+  .person-21 { color: #ffd1f3; }
+  .person-22 { color: #ffa3cf; }
+  .person-23 { color: #ffd5dd; }
+}

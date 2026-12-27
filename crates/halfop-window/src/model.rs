@@ -1,0 +1,394 @@
+//! The state of the networks and of the open chat.
+
+use std::collections::HashSet;
+
+use halfop_link::{Chat, Line, Member, Network, Notice, Position, Request};
+
+use crate::rows::Item;
+
+/// The number of lines in one request.
+const PAGE: u32 = 200;
+/// The largest answer of the background part.
+const LARGEST_PAGE: u32 = 1000;
+
+/// Names a chat in a network.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub network: String,
+    pub chat: String,
+}
+
+/// The chat that the window shows.
+#[derive(Debug)]
+pub struct OpenChat {
+    pub place: Place,
+    pub items: Vec<Item>,
+    /// The last line that the user had seen when the chat opened.
+    pub seen: i64,
+    /// The rows of people whose names are visible.
+    pub opened: HashSet<i64>,
+    pub members: Vec<Member>,
+    pub has_more: bool,
+    /// An answer with lines is on its way.
+    pub is_loading: bool,
+    /// The first answer has come.
+    pub is_ready: bool,
+}
+
+/// The part of the window that a notice changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Networks or chats came, went or changed.
+    Sidebar,
+    /// The open chat has other lines.
+    Lines,
+    /// Older lines came above the visible ones.
+    OlderLines,
+    Members,
+    /// An error without a chat of its own.
+    Problem(String),
+    /// The background part has another version.
+    OtherVersion,
+}
+
+#[derive(Debug, Default)]
+pub struct Model {
+    pub networks: Vec<Network>,
+    pub open: Option<OpenChat>,
+}
+
+impl Model {
+    pub fn network(&self, name: &str) -> Option<&Network> {
+        self.networks.iter().find(|network| network.name == name)
+    }
+
+    pub fn chat(&self, place: &Place) -> Option<&Chat> {
+        self.network(&place.network)?.chats.iter().find(|chat| chat.name == place.chat)
+    }
+
+    /// All chats in the order of the sidebar.
+    pub fn places(&self) -> impl Iterator<Item = Place> {
+        self.networks.iter().flat_map(|network| {
+            network
+                .chats
+                .iter()
+                .map(|chat| Place { network: network.name.clone(), chat: chat.name.clone() })
+        })
+    }
+
+    /// Opens a chat, and returns the requests for its content.
+    pub fn open(&mut self, place: Place) -> Vec<Request> {
+        let Some(chat) = self.chat(&place) else { return Vec::new() };
+        let limit = chat.unread.saturating_add(50).clamp(PAGE, LARGEST_PAGE);
+        let history = Request::History {
+            network: place.network.clone(),
+            chat: place.chat.clone(),
+            before: None,
+            limit,
+        };
+        // An answer without people for a private chat empties the list.
+        let members = Request::Members { network: place.network.clone(), chat: place.chat.clone() };
+        self.open = Some(OpenChat {
+            seen: chat.seen,
+            place,
+            items: Vec::new(),
+            opened: HashSet::new(),
+            members: Vec::new(),
+            has_more: false,
+            is_loading: true,
+            is_ready: false,
+        });
+        vec![history, members]
+    }
+
+    /// Requests the lines above the first one.
+    pub fn load_older(&mut self) -> Option<Request> {
+        let open = self.open.as_mut().filter(|open| open.has_more && !open.is_loading)?;
+        open.is_loading = true;
+        Some(Request::History {
+            network: open.place.network.clone(),
+            chat: open.place.chat.clone(),
+            before: open.first(),
+            limit: PAGE,
+        })
+    }
+
+    /// Reports the last line of the open chat as read.
+    pub fn see(&mut self) -> Option<Request> {
+        let open = self.open.as_ref()?;
+        let last = open.lines().map(|line| line.id).max()?;
+        let place = open.place.clone();
+        let network = self.networks.iter_mut().find(|network| network.name == place.network)?;
+        let chat = network.chats.iter_mut().find(|chat| chat.name == place.chat)?;
+        if last <= chat.seen {
+            return None;
+        }
+        // The answer confirms it. Until then, a second report would say the same.
+        chat.seen = last;
+        Some(Request::Seen { network: place.network, chat: place.chat, line: last })
+    }
+
+    pub fn apply(&mut self, notice: Notice, now: i64) -> Option<Change> {
+        match notice {
+            Notice::Hello { version, .. } => {
+                (version != halfop_link::VERSION).then_some(Change::OtherVersion)
+            }
+            Notice::Networks { networks } => {
+                self.networks = networks;
+                self.networks.iter_mut().for_each(|network| sort(&mut network.chats));
+                Some(Change::Sidebar)
+            }
+            Notice::Network { mut network } => {
+                sort(&mut network.chats);
+                match self.networks.iter_mut().find(|other| other.name == network.name) {
+                    Some(old) => *old = network,
+                    None => self.networks.push(network),
+                }
+                Some(Change::Sidebar)
+            }
+            Notice::NetworkRemoved { network } => {
+                self.networks.retain(|other| other.name != network);
+                self.open.take_if(|open| open.place.network == network);
+                Some(Change::Sidebar)
+            }
+            Notice::Chat { network, chat } => {
+                let network = self.networks.iter_mut().find(|other| other.name == network)?;
+                match network.chats.iter_mut().find(|other| other.name == chat.name) {
+                    Some(old) => *old = chat,
+                    None => network.chats.push(chat),
+                }
+                sort(&mut network.chats);
+                Some(Change::Sidebar)
+            }
+            Notice::ChatClosed { network, chat } => {
+                let place = Place { network, chat };
+                let network = self.networks.iter_mut().find(|other| other.name == place.network)?;
+                network.chats.retain(|other| other.name != place.chat);
+                self.open.take_if(|open| open.place == place);
+                Some(Change::Sidebar)
+            }
+            Notice::Line { network, chat, line } => {
+                // Without the first answer, the line would be there twice.
+                let open = self.opened(&network, &chat)?;
+                if open.is_ready {
+                    open.add(line);
+                }
+                open.is_ready.then_some(Change::Lines)
+            }
+            Notice::History { network, chat, lines, has_more } => {
+                let open = self.opened(&network, &chat)?;
+                open.has_more = has_more;
+                open.is_loading = false;
+                let is_first = !std::mem::replace(&mut open.is_ready, true);
+                open.items.splice(0..0, lines.into_iter().map(Item::Line));
+                Some(if is_first { Change::Lines } else { Change::OlderLines })
+            }
+            Notice::Members { network, chat, members } => {
+                self.opened(&network, &chat)?.members = members;
+                Some(Change::Members)
+            }
+            Notice::Problem { network, chat, text } => {
+                if let (Some(network), Some(chat)) = (network, chat)
+                    && let Some(open) = self.opened(&network, &chat)
+                {
+                    open.items.push(Item::Problem { time: now, text });
+                    return Some(Change::Lines);
+                }
+                Some(Change::Problem(text))
+            }
+        }
+    }
+
+    fn opened(&mut self, network: &str, chat: &str) -> Option<&mut OpenChat> {
+        self.open.as_mut().filter(|open| open.place.network == network && open.place.chat == chat)
+    }
+}
+
+impl OpenChat {
+    fn lines(&self) -> impl Iterator<Item = &Line> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Line(line) => Some(line),
+            Item::Problem { .. } => None,
+        })
+    }
+
+    fn first(&self) -> Option<Position> {
+        self.lines().next().map(Line::position)
+    }
+
+    /// Adds a line at its time. A server can send old lines late.
+    fn add(&mut self, line: Line) {
+        let position = line.position();
+        let is_before = |item: &Item| match item {
+            Item::Line(other) => other.position() <= position,
+            Item::Problem { time, .. } => *time <= position.time,
+        };
+        let place = self.items.iter().rposition(is_before).map_or(0, |place| place + 1);
+        self.items.insert(place, Item::Line(line));
+    }
+}
+
+/// The page of the network is first, then the channels, then the people.
+fn sort(chats: &mut [Chat]) {
+    chats.sort_by_key(|chat| (!chat.name.is_empty(), !chat.is_channel));
+}
+
+#[cfg(test)]
+mod tests {
+    use halfop_link::{Kind, State};
+
+    use super::*;
+
+    fn chat(name: &str, unread: u32) -> Chat {
+        Chat {
+            name: name.to_owned(),
+            is_channel: name.starts_with('#'),
+            is_joined: true,
+            topic: String::new(),
+            unread,
+            mentions: 0,
+            seen: 10,
+        }
+    }
+
+    fn network(name: &str) -> Network {
+        Network {
+            name: name.to_owned(),
+            nick: "ada".to_owned(),
+            account: None,
+            state: State::Online,
+            chats: vec![chat("ben", 0), chat("#rust", 700), chat("", 0)],
+        }
+    }
+
+    fn line(id: i64, time: i64) -> Line {
+        Line {
+            id,
+            time,
+            nick: "ben".to_owned(),
+            kind: Kind::Message,
+            text: id.to_string(),
+            is_own: false,
+            is_mention: false,
+        }
+    }
+
+    fn rust() -> Place {
+        Place { network: "Test".to_owned(), chat: "#rust".to_owned() }
+    }
+
+    fn model() -> Model {
+        let mut model = Model::default();
+        model.apply(Notice::Networks { networks: vec![network("Test")] }, 0);
+        model.open(rust());
+        model
+    }
+
+    fn history(model: &mut Model, lines: Vec<Line>, has_more: bool) -> Option<Change> {
+        let Place { network, chat } = rust();
+        model.apply(Notice::History { network, chat, lines, has_more }, 0)
+    }
+
+    fn new_line(model: &mut Model, line: Line) -> Option<Change> {
+        let Place { network, chat } = rust();
+        model.apply(Notice::Line { network, chat, line }, 0)
+    }
+
+    fn ids(model: &Model) -> Vec<i64> {
+        model.open.as_ref().unwrap().lines().map(|line| line.id).collect()
+    }
+
+    #[test]
+    fn a_network_has_its_page_then_channels_then_people() {
+        let names: Vec<_> = model().places().map(|place| place.chat).collect();
+        assert_eq!(names, ["", "#rust", "ben"]);
+    }
+
+    #[test]
+    fn an_opened_chat_asks_for_all_unread_lines() {
+        let requests = model().open(rust());
+        assert!(matches!(requests[0], Request::History { limit: 750, before: None, .. }));
+        assert!(matches!(requests[1], Request::Members { .. }));
+        let nowhere = Place { chat: "#gone".to_owned(), ..rust() };
+        assert_eq!(model().open(nowhere), []);
+    }
+
+    #[test]
+    fn a_line_that_comes_before_the_history_is_not_there_twice() {
+        let mut model = model();
+        assert_eq!(new_line(&mut model, line(12, 2)), None);
+        assert_eq!(history(&mut model, vec![line(11, 1), line(12, 2)], true), Some(Change::Lines));
+        assert_eq!(new_line(&mut model, line(13, 3)), Some(Change::Lines));
+        assert_eq!(ids(&model), [11, 12, 13]);
+    }
+
+    #[test]
+    fn older_lines_load_once_and_until_the_start() {
+        let mut model = model();
+        assert_eq!(model.load_older(), None, "the first answer is still on its way");
+        history(&mut model, vec![line(11, 5)], true);
+        let before = Some(Position { time: 5, id: 11 });
+        assert!(
+            matches!(model.load_older(), Some(Request::History { before: b, .. }) if b == before)
+        );
+        assert_eq!(model.load_older(), None);
+        assert_eq!(history(&mut model, vec![line(9, 4)], false), Some(Change::OlderLines));
+        assert_eq!(ids(&model), [9, 11]);
+        assert_eq!(model.load_older(), None);
+    }
+
+    #[test]
+    fn a_late_line_goes_to_its_time() {
+        let mut model = model();
+        history(&mut model, vec![line(11, 10), line(12, 30)], false);
+        new_line(&mut model, line(13, 20));
+        new_line(&mut model, line(14, 5));
+        assert_eq!(ids(&model), [14, 11, 13, 12]);
+    }
+
+    #[test]
+    fn the_end_of_a_chat_is_seen_once() {
+        let mut model = model();
+        assert_eq!(model.see(), None);
+        history(&mut model, vec![line(9, 1), line(12, 2)], false);
+        assert!(matches!(model.see(), Some(Request::Seen { line: 12, .. })));
+        assert_eq!(model.see(), None);
+    }
+
+    #[test]
+    fn a_problem_is_in_its_chat_or_nowhere() {
+        let mut model = model();
+        let Place { network, chat } = rust();
+        let text = "Not sent".to_owned();
+        let notice =
+            |chat| Notice::Problem { network: Some(network.clone()), chat, text: text.clone() };
+        assert_eq!(model.apply(notice(Some(chat)), 7), Some(Change::Lines));
+        assert_eq!(
+            model.open.as_ref().unwrap().items,
+            [Item::Problem { time: 7, text: text.clone() }]
+        );
+        assert_eq!(model.apply(notice(None), 7), Some(Change::Problem(text.clone())));
+        let other = Some("ben".to_owned());
+        assert_eq!(model.apply(notice(other), 7), Some(Change::Problem(text.clone())));
+    }
+
+    #[test]
+    fn a_closed_chat_is_no_longer_open() {
+        let mut model = model();
+        let Place { network, chat } = rust();
+        model.apply(Notice::ChatClosed { network, chat }, 0);
+        assert!(model.open.is_none());
+        assert_eq!(model.places().count(), 2);
+        model.open(Place { chat: "ben".to_owned(), ..rust() });
+        model.apply(Notice::NetworkRemoved { network: "Test".to_owned() }, 0);
+        assert!(model.open.is_none() && model.networks.is_empty());
+    }
+
+    #[test]
+    fn another_version_is_noticed() {
+        let hello = |version| Notice::Hello { version, program: String::new() };
+        let mut model = Model::default();
+        assert_eq!(model.apply(hello(halfop_link::VERSION), 0), None);
+        assert_eq!(model.apply(hello(halfop_link::VERSION + 1), 0), Some(Change::OtherVersion));
+    }
+}

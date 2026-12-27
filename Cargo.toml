@@ -11,8 +11,12 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/collide2954/halfop"
 
 [workspace.dependencies]
+adw = { package = "libadwaita", version = "0.9.2", features = ["v1_9"] }
+async-channel = "2.5.0"
 base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+gettext-rs = { version = "0.7.2", features = ["gettext-system"] }
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_20"] }
 halfop-irc = { path = "crates/halfop-irc" }
 halfop-link = { path = "crates/halfop-link" }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }

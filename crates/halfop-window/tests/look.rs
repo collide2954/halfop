@@ -1,0 +1,497 @@
+//! Draws each screen in each state, and compares it with its approved picture in `tests/look`.
+//!
+//! The test needs Xvfb, `ImageMagick`, `xdotool` and the fonts of Fedora, so it runs in the container of CI:
+//! `cargo test -p halfop-window --test look -- --ignored`. With `HALFOP_LOOK=approve`, it writes the pictures.
+
+#![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
+
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use halfop_link::{
+    Chat, Kind, Line, Member, Network, Notice, Request, State, VERSION, decode, encode,
+};
+
+/// The share of the pixels that may differ, because a font or a library changed a little.
+const TOLERANCE: f64 = 0.002;
+const LIMIT: Duration = Duration::from_secs(20);
+
+/// 28 December 2026, 20:14 in UTC.
+const START: i64 = 1_798_488_840_000;
+const MINUTE: i64 = 60_000;
+
+#[derive(Clone, Copy)]
+struct Look {
+    name: &'static str,
+    size: (u32, u32),
+    is_dark: bool,
+    has_high_contrast: bool,
+}
+
+const LIGHT: Look =
+    Look { name: "light", size: (1000, 680), is_dark: false, has_high_contrast: false };
+const DARK: Look = Look { name: "dark", is_dark: true, ..LIGHT };
+const LOOKS: [Look; 6] = [
+    LIGHT,
+    DARK,
+    Look { name: "light-contrast", has_high_contrast: true, ..LIGHT },
+    Look { name: "dark-contrast", has_high_contrast: true, ..DARK },
+    Look { name: "tiled", size: (700, 680), ..LIGHT },
+    Look { name: "phone", size: (360, 680), ..DARK },
+];
+
+fn chat(name: &str, topic: &str, unread: u32, mentions: u32) -> Chat {
+    Chat {
+        name: name.to_owned(),
+        is_channel: name.starts_with('#'),
+        is_joined: true,
+        topic: topic.to_owned(),
+        unread,
+        mentions,
+        seen: 9,
+    }
+}
+
+fn networks(state: State) -> Vec<Network> {
+    let topic = "Fedora 45 is out | Read https://docs.fedoraproject.org before you ask | Be kind";
+    vec![
+        Network {
+            name: "Libera.Chat".to_owned(),
+            nick: "ada".to_owned(),
+            account: Some("ada".to_owned()),
+            state,
+            chats: vec![
+                chat("", "", 0, 0),
+                chat("#fedora", topic, 0, 0),
+                chat("#gtk", "", 0, 0),
+                chat("#rust", "", 128, 0),
+                chat("beth", "", 1, 1),
+            ],
+        },
+        Network {
+            name: "OFTC".to_owned(),
+            nick: "ada".to_owned(),
+            account: Some("ada".to_owned()),
+            state: State::Online,
+            chats: vec![chat("", "", 0, 0), chat("#debian", "", 3, 0)],
+        },
+    ]
+}
+
+fn lines() -> Vec<Line> {
+    let texts: [(i64, &str, Kind, &str); 17] = [
+        (0, "adam", Kind::Message, "F45 updates are up, mesa is in there too"),
+        (0, "adam", Kind::Message, "you need a reboot after it"),
+        (0, "kevin", Kind::Message, "thanks"),
+        (1, "beth", Kind::Message, "does it fix the crash with two screens?"),
+        (
+            1,
+            "adam",
+            Kind::Message,
+            "yes, since 26.3.2. The notes are at https://bodhi.fedoraproject.org/updates/",
+        ),
+        (3, "erin", Kind::Join, ""),
+        (3, "carl", Kind::Quit, "bye"),
+        (3, "frida", Kind::Join, ""),
+        (
+            4,
+            "ada",
+            Kind::Message,
+            "It works here, on a laptop with one more screen over USB-C. The first start after the update took a minute, because it built the shader cache again.",
+        ),
+        (
+            5,
+            "frida",
+            Kind::Message,
+            "hi all, \u{2}first time\u{2} here. Is \u{11}rpm-ostree upgrade\u{11} enough?",
+        ),
+        (
+            6,
+            "adam",
+            Kind::Topic,
+            "Fedora 45 is out | Read https://docs.fedoraproject.org before you ask | Be kind",
+        ),
+        (6, "kevin", Kind::Action, "waves"),
+        (7, "a_very_long_nick_name", Kind::Message, "yes, and then a reboot"),
+        (8, "beth", Kind::Message, "ada: did you try it on Silverblue?"),
+        (8, "dana", Kind::Kick { who: "spammer".to_owned() }, "advertising"),
+        (9, "infobot", Kind::Notice, "Build 45.20261228.0 is ready"),
+        (9, "beth", Kind::Message, "no hurry"),
+    ];
+    let lines = (1..).zip(texts).map(|(id, (minute, nick, kind, text))| Line {
+        id,
+        time: START + minute * MINUTE,
+        nick: nick.to_owned(),
+        is_mention: text.starts_with("ada:"),
+        kind,
+        text: text.to_owned(),
+        is_own: nick == "ada",
+    });
+    lines.collect()
+}
+
+fn members() -> Vec<Member> {
+    let people = [
+        ("@", "adam", false),
+        ("@", "dana", false),
+        ("+", "beth", false),
+        ("", "a_very_long_nick_name", false),
+        ("", "ada", false),
+        ("", "erin", true),
+        ("", "frida", false),
+        ("", "infobot", false),
+        ("", "kevin", true),
+    ];
+    let members = people.into_iter().map(|(sign, nick, is_away)| Member {
+        nick: nick.to_owned(),
+        sign: sign.to_owned(),
+        is_away,
+    });
+    members.collect()
+}
+
+/// What the background part answers in a scene.
+#[derive(Clone)]
+struct Scene {
+    name: &'static str,
+    networks: Vec<Network>,
+    lines: Vec<Line>,
+    members: Vec<Member>,
+    looks: &'static [Look],
+    /// The version of the background part.
+    version: u32,
+    /// The window chooses its size.
+    has_own_size: bool,
+    /// What the user does, as arguments for `xdotool`.
+    steps: &'static [&'static [&'static str]],
+}
+
+/// The form suggests the name of the user, which is different on each computer. The keys go from the network to the
+/// nick, and then to the channel.
+const TYPE_NICK: [&[&str]; 3] = [&["key", "Tab", "ctrl+a"], &["type", "ada"], &["key", "Tab"]];
+const FILL_FORM: [&[&str]; 10] = [
+    &["key", "space"],
+    &["key", "End"],
+    &["key", "Return"],
+    &["key", "Tab"],
+    &["type", "irc.example.org"],
+    &["key", "Tab", "ctrl+a"],
+    &["type", "ada"],
+    &["key", "Tab", "Tab", "space"],
+    &["key", "Tab", "Tab"],
+    &["type", "secret"],
+];
+
+fn scenes() -> Vec<Scene> {
+    let full = Scene {
+        name: "chat",
+        networks: networks(State::Online),
+        lines: lines(),
+        members: members(),
+        looks: &LOOKS,
+        version: VERSION,
+        has_own_size: false,
+        steps: &[],
+    };
+    let form = Scene {
+        name: "form",
+        networks: Vec::new(),
+        looks: &LOOKS[..2],
+        has_own_size: true,
+        steps: &TYPE_NICK,
+        ..full.clone()
+    };
+    let waiting =
+        State::Waiting { until: START / 1000, reason: "The server does not answer".to_owned() };
+    let refused = State::Refused { reason: "Invalid password".to_owned() };
+    let narrow = &LOOKS[LOOKS.len() - 1..];
+    let both = &LOOKS[..2];
+    let light = &LOOKS[..1];
+    vec![
+        Scene { name: "form-narrow", looks: narrow, has_own_size: false, ..form.clone() },
+        Scene { name: "form-full", steps: &FILL_FORM, ..form.clone() },
+        form,
+        Scene {
+            name: "outdated",
+            version: VERSION + 1,
+            looks: both,
+            has_own_size: true,
+            ..full.clone()
+        },
+        // A click opens the names of the people who came and left.
+        Scene {
+            name: "names",
+            looks: light,
+            steps: &[&["mousemove", "470", "206", "click", "1", "mousemove", "1200", "800"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "topic",
+            looks: both,
+            steps: &[&["mousemove", "500", "28", "click", "1", "mousemove", "1200", "800"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "narrow-members",
+            looks: narrow,
+            steps: &[
+                &["mousemove", "100", "87", "click", "1", "mousemove", "1200", "800"],
+                &["key", "F9"],
+            ],
+            ..full.clone()
+        },
+        Scene { name: "menu", looks: both, steps: &[&["key", "F10"]], ..full.clone() },
+        // The line at the top has its button at the right end.
+        Scene {
+            name: "login",
+            networks: networks(refused.clone()),
+            members: Vec::new(),
+            looks: both,
+            steps: &[&["mousemove", "945", "62", "click", "1", "mousemove", "1200", "800"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "empty",
+            lines: Vec::new(),
+            members: members()[4..5].to_vec(),
+            looks: both,
+            ..full.clone()
+        },
+        Scene {
+            name: "waiting",
+            networks: networks(waiting),
+            members: Vec::new(),
+            looks: both,
+            ..full.clone()
+        },
+        Scene {
+            name: "refused",
+            networks: networks(refused),
+            members: Vec::new(),
+            looks: light,
+            ..full.clone()
+        },
+        // The chat is already selected, and a click still opens its page.
+        Scene {
+            name: "narrow-chat",
+            looks: narrow,
+            steps: &[&["mousemove", "100", "87", "click", "1", "mousemove", "1200", "800"]],
+            ..full.clone()
+        },
+        full,
+    ]
+}
+
+/// Answers the window as the background part would.
+fn play(listener: &UnixListener, scene: &Scene) {
+    let Ok((stream, _)) = listener.accept() else { return };
+    let mut writer = stream.try_clone().unwrap();
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { return };
+        let notices = match decode(&line).unwrap() {
+            Request::Hello { .. } if scene.version != VERSION => {
+                vec![Notice::Hello { version: scene.version, program: "Halfop".to_owned() }]
+            }
+            Request::Hello { .. } => vec![
+                Notice::Hello { version: VERSION, program: "Halfop".to_owned() },
+                Notice::Networks { networks: scene.networks.clone() },
+            ],
+            Request::History { network, chat, .. } => {
+                vec![Notice::History { network, chat, lines: scene.lines.clone(), has_more: false }]
+            }
+            Request::Members { network, chat } => {
+                vec![Notice::Members { network, chat, members: scene.members.clone() }]
+            }
+            _ => Vec::new(),
+        };
+        for notice in notices {
+            if writer.write_all(encode(&notice).unwrap().as_bytes()).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// A program that ends with the test.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn output(command: &mut Command) -> String {
+    let output = command.output().unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// Starts a display without a window manager, and returns its name.
+fn start_display() -> (Running, String) {
+    let mut display = Command::new("Xvfb")
+        .args(["-displayfd", "1", "-screen", "0", "1300x900x24", "-nolisten", "tcp"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut number = String::new();
+    BufReader::new(display.stdout.take().unwrap()).read_line(&mut number).unwrap();
+    (Running(display), format!(":{}", number.trim()))
+}
+
+fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    fs::create_dir_all(path("run/halfop")).unwrap();
+    fs::create_dir_all(path("config/gtk-4.0")).unwrap();
+    let settings = "[Settings]\ngtk-font-name=Adwaita Sans 11\ngtk-enable-animations=0\ngtk-cursor-blink=0\ngtk-decoration-layout=:close\n";
+    fs::write(path("config/gtk-4.0/settings.ini"), settings).unwrap();
+    let listener = UnixListener::bind(path("run/halfop/socket")).unwrap();
+    let played = scene.clone();
+    thread::spawn(move || play(&listener, &played));
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_halfop"));
+    // Without a bus, the window cannot find another one that is open.
+    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
+    command.env("DISPLAY", display).env("GDK_BACKEND", "x11").env("GSK_RENDERER", "cairo");
+    command.env("XDG_RUNTIME_DIR", path("run")).env("XDG_CONFIG_HOME", path("config"));
+    command.env("XDG_DATA_HOME", path("data")).env("XDG_CACHE_HOME", path("cache"));
+    command
+        .env("USER", "ada")
+        .env("LANG", "C.UTF-8")
+        .env("TZ", "UTC")
+        .env("GSETTINGS_BACKEND", "memory");
+    command.env("GTK_A11Y", "none").env("ADW_DISABLE_PORTAL", "1");
+    command
+        .env("ADW_DEBUG_COLOR_SCHEME", if look.is_dark { "prefer-dark" } else { "prefer-light" });
+    command.env("ADW_DEBUG_HIGH_CONTRAST", if look.has_high_contrast { "1" } else { "0" });
+    let mut program =
+        Running(command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+
+    let tool = |arguments: &[&str]| {
+        output(Command::new("xdotool").env("DISPLAY", display).args(arguments))
+    };
+    let end = Instant::now() + LIMIT;
+    let window = loop {
+        let windows = tool(&["search", "--onlyvisible", "--name", "Halfop$"]);
+        if let Some(window) = windows.lines().last() {
+            break window.to_owned();
+        }
+        assert!(Instant::now() < end, "no window");
+        thread::sleep(Duration::from_millis(50));
+    };
+    let (width, height) = (look.size.0.to_string(), look.size.1.to_string());
+    if !scene.has_own_size {
+        tool(&["windowsize", &window, &width, &height]);
+    }
+    tool(&["windowfocus", &window]);
+    tool(&["mousemove", "1200", "800"]);
+    for step in scene.steps {
+        thread::sleep(Duration::from_millis(400));
+        tool(step);
+    }
+    wait_until_still(display, &window, picture);
+    let _ = program.0.kill();
+    let mut messages = String::new();
+    program.0.stderr.take().unwrap().read_to_string(&mut messages).unwrap();
+    let warnings = messages.lines().filter(|line| line.contains("(halfop:"));
+    // The display server of the test has no window manager, which GDK notices.
+    let warnings: Vec<_> = warnings.filter(|line| !line.contains("Gdk-WARNING")).collect();
+    assert!(warnings.is_empty(), "{warnings:#?}");
+}
+
+/// Takes pictures until two of them are equal.
+fn wait_until_still(display: &str, window: &str, picture: &Path) {
+    // The window can still grow until here.
+    thread::sleep(Duration::from_millis(500));
+    // A menu has a window of its own above this one, so the picture shows the display behind the frame.
+    let text = output(Command::new("xdotool").env("DISPLAY", display).args([
+        "getwindowgeometry",
+        "--shell",
+        window,
+    ]));
+    let value = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)).unwrap();
+    let area = format!("{}x{}+{}+{}", value("WIDTH="), value("HEIGHT="), value("X="), value("Y="));
+    let take = || {
+        let mut command = Command::new("import");
+        command.env("DISPLAY", display).args([
+            "-window",
+            "root",
+            "-crop",
+            &area,
+            "+repage",
+            "-strip",
+            "-define",
+            "png:exclude-chunks=date,time",
+        ]);
+        assert!(command.arg(picture).status().unwrap().success());
+        fs::read(picture).unwrap()
+    };
+    let end = Instant::now() + LIMIT;
+    let mut last = take();
+    loop {
+        thread::sleep(Duration::from_millis(200));
+        let next = take();
+        if next == last {
+            return;
+        }
+        assert!(Instant::now() < end, "the window never comes to rest");
+        last = next;
+    }
+}
+
+/// The share of the pixels that differ. A picture of another size differs completely.
+fn difference(approved: &Path, new: &Path, marked: &Path) -> f64 {
+    let size = |path: &Path| output(Command::new("identify").args(["-format", "%w %h"]).arg(path));
+    let (one, two) = (size(approved), size(new));
+    if one != two || one.is_empty() {
+        return 1.0;
+    }
+    let mut command = Command::new("compare");
+    let result = command
+        .args(["-metric", "AE", "-fuzz", "4%"])
+        .args([approved, new, marked])
+        .output()
+        .unwrap();
+    let count = String::from_utf8_lossy(&result.stderr);
+    let count: f64 = count.split_whitespace().next().unwrap().parse().unwrap();
+    let pixels: f64 = one.split(' ').map(|side| side.parse::<f64>().unwrap()).product();
+    count / pixels
+}
+
+#[test]
+#[ignore = "needs the container of CI"]
+fn each_screen_looks_as_approved() {
+    let approved = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/look");
+    let result = std::env::var_os("HALFOP_LOOK_OUTPUT")
+        .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("look"), PathBuf::from);
+    fs::create_dir_all(&result).unwrap();
+    let is_approval = std::env::var_os("HALFOP_LOOK").is_some_and(|value| value == "approve");
+    let (_display, display) = start_display();
+    let mut problems = String::new();
+    for scene in scenes() {
+        for look in scene.looks {
+            let name = format!("{}-{}.png", scene.name, look.name);
+            let picture = result.join(&name);
+            draw(&display, &scene, *look, &picture);
+            if is_approval {
+                fs::create_dir_all(&approved).unwrap();
+                fs::copy(&picture, approved.join(&name)).unwrap();
+                continue;
+            }
+            let marked = result.join(format!("difference-{name}"));
+            let share = difference(&approved.join(&name), &picture, &marked);
+            if share > TOLERANCE {
+                writeln!(problems, "{name}: {:.2}% of the pixels differ", share * 100.0).unwrap();
+            }
+        }
+    }
+    assert!(problems.is_empty(), "Compare the pictures in {}:\n{problems}", result.display());
+}

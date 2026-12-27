@@ -1,0 +1,106 @@
+//! The window of Halfop. It shows what the background part has, and can close at any time.
+
+#[cfg(test)]
+mod design;
+mod field;
+mod header;
+mod link;
+mod lists;
+mod login;
+mod model;
+mod person;
+mod rows;
+mod setup;
+mod sidebar;
+mod status;
+mod text;
+mod window;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+
+use crate::window::Window;
+
+const ID: &str = "io.github.collide2954.Halfop";
+/// The folder with the translations of an installed Halfop.
+const TRANSLATIONS: &str = "/usr/share/locale";
+
+fn main() -> glib::ExitCode {
+    // Without translations, all texts stay in English.
+    gettextrs::setlocale(gettextrs::LocaleCategory::LcAll, "");
+    let _ = gettextrs::bindtextdomain("halfop", TRANSLATIONS);
+    let _ = gettextrs::textdomain("halfop");
+
+    let app = adw::Application::builder().application_id(ID).build();
+    app.connect_startup(|app| {
+        load_style();
+        // A topic or a message that gets the focus stays as it is.
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_label_select_on_focus(false);
+        }
+        // Both close the window and keep the connections. Only the menu ends the background part.
+        app.set_accels_for_action("win.close", &["<Control>w", "<Control>q"]);
+        for (action, keys) in [
+            ("win.next-chat", "<Alt>Down"),
+            ("win.previous-chat", "<Alt>Up"),
+            ("win.members", "F9"),
+        ] {
+            app.set_accels_for_action(action, &[keys]);
+        }
+    });
+    let current: Rc<RefCell<Option<Rc<Window>>>> = Rc::default();
+    let window = Rc::clone(&current);
+    app.connect_activate(move |app| {
+        let window = Rc::clone(window.borrow_mut().get_or_insert_with(|| Window::new(app)));
+        window.present();
+    });
+    let quit = gio::ActionEntry::builder("quit")
+        .activate(move |app: &adw::Application, _, _| {
+            if let Some(window) = &*current.borrow() {
+                window.quit();
+                window.frame.set_visible(false);
+            }
+            // The request needs a moment to reach the background part.
+            let app = app.clone();
+            glib::timeout_add_local_once(Duration::from_millis(300), move || app.quit());
+        })
+        .build();
+    app.add_action_entries([quit]);
+    app.run()
+}
+
+fn load_style() {
+    let provider = gtk::CssProvider::new();
+    // The desktop decides between light and dark, and the style sheet has colors for both.
+    let follow = {
+        let provider = provider.clone();
+        move |style: &adw::StyleManager| {
+            provider.set_prefers_color_scheme(if style.is_dark() {
+                gtk::InterfaceColorScheme::Dark
+            } else {
+                gtk::InterfaceColorScheme::Light
+            });
+            provider.set_prefers_contrast(if style.is_high_contrast() {
+                gtk::InterfaceContrast::More
+            } else {
+                gtk::InterfaceContrast::NoPreference
+            });
+        }
+    };
+    let style = adw::StyleManager::default();
+    follow(&style);
+    style.connect_dark_notify(follow.clone());
+    style.connect_high_contrast_notify(follow);
+    provider.load_from_string(include_str!("style.css"));
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
