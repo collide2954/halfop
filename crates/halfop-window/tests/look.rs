@@ -186,6 +186,34 @@ fn long_talk(last: i64, mention: Option<i64>) -> Vec<Line> {
     lines
 }
 
+/// The other busy channel, whose messages after the ninth are unread.
+fn rust_talk() -> Vec<Line> {
+    let texts = [
+        ("mara", "does anyone use the new trait solver already?"),
+        ("jonas", "yes, for a month now. Two crates needed a small change"),
+        ("mara", "which ones?"),
+        ("jonas", "one of my own, and an old version of a parser"),
+        ("kevin", "the build is faster here too"),
+        ("sofia", "I still wait for the next stable version"),
+        ("jonas", "that is in three weeks"),
+    ];
+    let line = |id: i64| {
+        let index = usize::try_from(id - 1).unwrap() % texts.len();
+        let is_mention = matches!(id, 12 | 90);
+        Line {
+            id,
+            time: START + (id - 120) * MINUTE,
+            nick: texts[index].0.to_owned(),
+            kind: Kind::Message,
+            text: if is_mention { "ada: and you?" } else { texts[index].1 }.to_owned(),
+            is_own: false,
+            is_mention,
+            delivery: Delivery::Sent,
+        }
+    };
+    (1..=9 + 128).map(line).collect()
+}
+
 /// Own messages: one is on its way, some wait for it, and others did not arrive.
 fn unsent() -> Vec<Line> {
     let failed = |reason: &str| Delivery::Failed { reason: reason.to_owned() };
@@ -337,6 +365,31 @@ struct Scene {
     rest: Duration,
 }
 
+impl Scene {
+    fn is_unread(&self, name: &str) -> bool {
+        let mut chats = self.networks.iter().flat_map(|network| &network.chats);
+        chats.any(|chat| chat.name == name && chat.unread > 0)
+    }
+
+    fn lines_of(&self, chat: &str) -> Vec<Line> {
+        if chat == "#rust" { rust_talk() } else { self.lines.clone() }
+    }
+
+    /// The message of the user, as the server sends it back.
+    fn own_line(&self, chat: &str, text: String) -> Line {
+        Line {
+            id: self.lines_of(chat).last().map_or(1, |line| line.id + 1),
+            time: START + 18 * MINUTE,
+            nick: "ada".to_owned(),
+            kind: Kind::Message,
+            text,
+            is_own: true,
+            is_mention: false,
+            delivery: Delivery::Sent,
+        }
+    }
+}
+
 /// The form suggests the name of the user, which is different on each computer. The keys go from the network to the
 /// nick, and then to the channel.
 const TYPE_NICK: [&[&str]; 3] = [&["key", "Tab", "ctrl+a"], &["type", "ada"], &["key", "Tab"]];
@@ -360,6 +413,28 @@ const ADD_NETWORK: [&[&str]; 2] = [&["mousemove", "20", "23", "click", "1"], &AW
 /// A click on the first channel in a narrow window.
 const OPEN_CHAT: [&[&str]; 1] =
     [&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]];
+
+/// A click with `Alt` on the channel with many new messages.
+const PEEK: &[&[&str]] = &[&[
+    "keydown",
+    "alt",
+    "mousemove",
+    "60",
+    "180",
+    "click",
+    "1",
+    "keyup",
+    "alt",
+    "mousemove",
+    "1200",
+    "800",
+]];
+/// A right click on the same channel.
+const OPEN_CHAT_MENU: [&[&str]; 2] = [
+    &["mousemove", "60", "180", "click", "3"],
+    // The menu has to notice that the pointer leaves it.
+    &["mousemove", "500", "400", "mousemove", "1200", "800"],
+];
 
 /// Turns the wheel of the mouse until the last message is visible.
 const TO_END: [&str; 7] = ["mousemove", "350", "400", "click", "--repeat", "20", "5"];
@@ -442,6 +517,7 @@ fn scenes() -> Vec<Scene> {
         rest: Duration::from_millis(500),
     };
     let mut scenes = chat_scenes(&full);
+    scenes.extend(peek_scenes(&full));
     scenes.extend(search_scenes(&full));
     scenes.extend(form_scenes(&full));
     scenes.extend(network_scenes(&full));
@@ -532,6 +608,66 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
         Scene { name: "twelve-hours", has_24_hours: false, looks: ONE, ..full.clone() },
         Scene { name: "twelve-hours-narrow", has_24_hours: false, ..narrow.clone() },
         narrow,
+    ]
+}
+
+/// The card with a chat that stays unread. Only what the user writes or marks counts as read.
+fn peek_scenes(full: &Scene) -> Vec<Scene> {
+    let seen = |chat: &str, line| {
+        let (network, chat) = ("Libera.Chat".to_owned(), chat.to_owned());
+        Request::Seen { network, chat, line }
+    };
+    let peek = Scene { name: "peek", steps: PEEK, ..full.clone() };
+    vec![
+        Scene { name: "chat-menu", looks: BOTH, steps: &OPEN_CHAT_MENU, ..full.clone() },
+        // The keyboard alone opens the card, moves it to the next unread chat, and marks that as read.
+        Scene {
+            name: "peek-moved",
+            looks: ONE,
+            steps: &[
+                &["key", "ctrl+k"],
+                &["type", "rust"],
+                &["key", "alt+Return"],
+                &["key", "alt+Down"],
+                &AWAY,
+            ],
+            ..full.clone()
+        },
+        Scene {
+            name: "peek-read",
+            looks: ONE,
+            steps: const { &[OPEN_CHAT_MENU[0], OPEN_CHAT_MENU[1], &["key", "p"], &["key", "alt+m"]] },
+            asks: vec![seen("#rust", 137)],
+            ..full.clone()
+        },
+        Scene {
+            name: "peek-sent",
+            looks: BOTH,
+            steps: const { &[PEEK[0], &["type", "not yet, but soon"], &["key", "Return"], &AWAY] },
+            asks: vec![
+                Request::Say {
+                    network: "Libera.Chat".to_owned(),
+                    chat: "#rust".to_owned(),
+                    text: "not yet, but soon".to_owned(),
+                    is_plain: false,
+                },
+                seen("#rust", 138),
+            ],
+            ..full.clone()
+        },
+        Scene {
+            name: "peek-closed",
+            looks: ONE,
+            steps: const { &[PEEK[0], &["type", "a word"], &["key", "Escape"], &AWAY] },
+            ..full.clone()
+        },
+        Scene {
+            name: "peek-outside",
+            looks: ONE,
+            steps: const { &[PEEK[0], &["mousemove", "900", "400", "click", "1"], &AWAY] },
+            ..full.clone()
+        },
+        peek,
     ]
 }
 
@@ -648,6 +784,8 @@ fn network_scenes(full: &Scene) -> Vec<Scene> {
     let remove =
         Scene { name: "remove", steps: CLICK_REMOVE, asks: vec![asks_settings()], ..menu.clone() };
     let removal = Request::RemoveNetwork { network: network(), deletes_history: true };
+    // The next chat opens, and its new messages are visible.
+    let opened = Request::Seen { network: "OFTC".to_owned(), chat: "#debian".to_owned(), line: 17 };
     vec![
         // The page of a network has the same menu, and the keyboard alone reaches both.
         Scene { name: "network-page", steps: &PAUSE_WITH_KEYS[..2], ..menu.clone() },
@@ -690,7 +828,7 @@ fn network_scenes(full: &Scene) -> Vec<Scene> {
             steps: const {
                 &[OPEN_REMOVE[0], OPEN_REMOVE[1], &["key", "alt+d"], &["key", "alt+r"], &AWAY]
             },
-            asks: vec![asks_settings(), removal],
+            asks: vec![asks_settings(), removal, opened],
             ..remove.clone()
         },
         remove,
@@ -1074,17 +1212,28 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 | Request::Around { .. }
                 | Request::Newer { .. }
         );
-        if !is_usual {
+        // A chat without unread messages counts as read all the time.
+        let is_unread = |name: &str| scene.is_unread(name);
+        let marks = matches!(&request, Request::Seen { chat, .. } if is_unread(chat));
+        if !is_usual || marks {
             talk.asks.lock().unwrap().push(request.clone());
         }
         let notices = match request {
             Request::Hello { .. } => greet(scene),
             Request::History { network, chat, before, limit } => {
-                let is_older = |line: &&Line| before.is_none_or(|before| line.position() < before);
-                let mut lines: Vec<_> = scene.lines.iter().filter(is_older).cloned().collect();
+                let mut lines = scene.lines_of(&chat);
+                lines.retain(|line| before.is_none_or(|before| line.position() < before));
                 let start = lines.len().saturating_sub(usize::try_from(limit).unwrap());
                 let lines = lines.split_off(start);
                 vec![Notice::History { network, chat, lines, has_more: start > 0 }]
+            }
+            Request::Seen { network, chat: name, line } if is_unread(&name) => {
+                let chat = Chat { seen: line, ..chat(&name, "", 0, 0) };
+                vec![Notice::Chat { network, chat }]
+            }
+            Request::Say { network, chat, text, .. } => {
+                let line = scene.own_line(&chat, text);
+                vec![Notice::Line { network, chat, line }]
             }
             Request::Around { network, chat, line, limit } => {
                 let place = scene.lines.iter().position(|other| other.id == line).unwrap();
