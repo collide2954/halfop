@@ -11,11 +11,12 @@ name=halfop-test-$$
 trap 'podman rm --force --time 0 "$name" >/dev/null 2>&1 || true; rm -rf "$context"' EXIT
 mkdir "$context/packages"
 cp "$package" "$context/packages/halfop.rpm"
-cp "$here/session.py" "$context"
+cp "$here/session.py" "$here/contacts.py" "$context"
 podman build --quiet --build-arg "SYSTEM=$image" --tag "$name" --file "$here/Containerfile" "$context"
 
-# Without a network, a mistake in the test cannot reach a real IRC server.
-podman run --detach --network none --name "$name" --systemd=always --security-opt label=disable --volume "$out:/out" "$name" >/dev/null
+# Without a network, a mistake in the test cannot reach a real IRC server. `contacts.py` needs the right.
+podman run --detach --network none --cap-add NET_ADMIN --name "$name" --systemd=always \
+  --security-opt label=disable --volume "$out:/out" "$name" >/dev/null
 for _ in $(seq 60); do
   podman exec "$name" test -S /run/user/1000/bus 2>/dev/null && break
   sleep 1
@@ -25,6 +26,7 @@ if ! podman exec "$name" test -S /run/user/1000/bus; then
   podman exec "$name" journalctl --no-pager --unit systemd-logind --unit "user@1000" --lines 40 || true
   exit 1
 fi
+podman exec --detach "$name" sh -c 'exec python3 /usr/local/lib/contacts.py >/out/contacts.log 2>&1'
 session=(--user ada --workdir /tmp --env HOME=/home/ada --env LANG=C.UTF-8 --env XDG_RUNTIME_DIR=/run/user/1000
   --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus)
 if ! podman exec "${session[@]}" "$name" python3 /usr/local/lib/session.py /out; then

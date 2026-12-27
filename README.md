@@ -61,6 +61,7 @@ sound = true
 
 Each push builds the package, installs it in a container of both systems, and uses it there with a real IRC server. The
 test types into the window, closes it, takes the server away, crashes the background part, logs out and logs in again.
+It fails if Halfop contacts anything except that server.
 
 A container cannot test a real login screen, a computer that goes to sleep, or a real graphics card.
 

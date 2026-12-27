@@ -14,8 +14,10 @@ RUN if command -v rpm-ostree >/dev/null; then \
     fi && \
     rpm --verify halfop && ldd /usr/bin/halfop /usr/libexec/halfop-service | (! grep "not found")
 # Silverblue has some of the tools already.
-RUN for tool in adwaita-sans-fonts ImageMagick libsecret ngircd openssl python3-gobject-base systemd xdotool \
-      xorg-x11-server-Xvfb; do rpm --quiet --query "$tool" || tools="$tools $tool"; done; \
+RUN for tool in adwaita-sans-fonts ImageMagick iproute libsecret nftables ngircd openssl \
+      python3-gobject-base systemd xdotool xorg-x11-server-Xvfb; do \
+      rpm --quiet --query "$tool" || tools="$tools $tool"; \
+    done; \
     if command -v rpm-ostree >/dev/null; then rpm-ostree install $tools; else dnf install -y $tools; fi
 # Silverblue creates these folders at its first start, which has not happened in an image.
 RUN mkdir -p "$(realpath -m /home)" "$(realpath -m /root)" "$(realpath -m /usr/local/lib)"
@@ -29,5 +31,7 @@ RUN cd /etc/pki/ca-trust/source/anchors && \
     chmod 644 /etc/halfop-test.* && update-ca-trust
 RUN useradd --create-home --uid 1000 ada && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/ada && \
     systemctl set-default multi-user.target
-COPY session.py /usr/local/lib/session.py
+# The network of the test leads nowhere, so NetworkManager would tell Halfop that the computer is offline.
+RUN systemctl mask NetworkManager.service
+COPY session.py contacts.py /usr/local/lib/
 CMD ["/sbin/init"]

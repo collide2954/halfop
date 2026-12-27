@@ -23,6 +23,8 @@ OUT = Path(sys.argv[1])
 DISPLAY = ":9"
 SCREEN = {"DISPLAY": DISPLAY, "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo"}
 LIMIT = 30
+# Nobody has this address and this name.
+FORBIDDEN = ["198.51.100.7", "forbidden.test"]
 # The title of the notification after the last crash.
 STOPPED = "Halfop stopped"
 
@@ -115,6 +117,13 @@ def log_in():
 
 def log_out():
     run("systemctl", "--user", "start", "test-shutdown.target")
+
+
+def contacts():
+    """Whom the programs of the user contacted, apart from the IRC server. `contacts.py` notes that."""
+    with socket.socket(socket.AF_UNIX) as link:
+        link.connect("/run/contacts")
+        return json.loads(link.makefile(encoding="utf-8").read())
 
 
 def open_keyring():
@@ -308,14 +317,14 @@ def test_crashes(beth, desktop):
     time.sleep(3)
     # A start by the window would set this back to 0.
     assert value("NRestarts") == "1", unit("status")
-    window.picture("7-crashed")
+    window.picture("8-crashed")
     window.type("that was short")
     window.keys("Return")
     beth.wait(r"^:ada!\S+ PRIVMSG #fedora :that was short")
     step("the background part returns after a crash, and the open window finds it")
 
     crash_until_it_stays_off(beth, desktop, crashes=1)
-    window.picture("8-stopped")
+    window.picture("9-stopped")
     step("after five crashes, it stays off with one notification, also with an open window")
     desktop.click(STOPPED)
     beth.wait(r"^:ada!\S+ JOIN :?#fedora")
@@ -328,13 +337,31 @@ def test_crashes(beth, desktop):
     desktop.click(STOPPED)
     window = Window(is_open=True)
     beth.wait(r"^:ada!\S+ JOIN :?#fedora")
-    window.picture("9-clicked")
+    window.picture("10-clicked")
     step("without a window, the click opens one")
     return window
 
 
+def test_contacts():
+    """All steps before this one must have contacted nobody else."""
+    assert contacts() == [], contacts()
+    step("Halfop contacts only the IRC server of the user")
+
+    # The same check fails when Halfop contacts somebody else, by name or by address.
+    with (HOME / ".config/halfop/settings.toml").open("a") as settings:
+        for host in FORBIDDEN:
+            settings.write(f'\n[[network]]\nname = "{host}"\nhost = "{host}"\nnick = "ada"\n')
+    window = Window()
+    expected = [f"{FORBIDDEN[0]} tcp 6697", f"the name {FORBIDDEN[1]}"]
+    wait(lambda: contacts() == expected, "the test does not see a forbidden contact")
+    window.keys("ctrl+q")
+    window.ended()
+    step("the test sees a forbidden contact")
+
+
 def test():
     step(f"the system is {run('sh', '-c', '. /etc/os-release; echo $PRETTY_NAME')}")
+    wait(Path("/run/contacts").exists, "nobody notes the contacts")
     display = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1300x900x24", "-noreset"], stderr=subprocess.DEVNULL)
     desktop = Desktop()
     keyring = open_keyring()
@@ -377,10 +404,14 @@ def test():
     window.picture("4-reopened")
     assert stored()[-3:] == ["does it work?", "yes, it does", "are you still there, ada?"], stored()
     step("the window opens again with all messages")
+    window.keys("ctrl+f")
+    window.type("still there")
+    window.picture("5-found")
+    window.keys("Escape")
 
     server.terminate()
     server.wait()
-    window.picture("5-lost")
+    window.picture("6-lost")
     server = start_server()
     beth = Person("beth")
     beth.wait(r"^:ada!\S+ JOIN :?#fedora")
@@ -393,7 +424,7 @@ def test():
     wait(lambda: unread() == 60, "the messages do not count as unread")
     window = Window()
     wait(lambda: 0 < unread() < 60, "the window does not open at the first new message")
-    window.picture("6-unread")
+    window.picture("7-unread")
     left = unread()
     beth.say("one more")
     wait(lambda: unread() == left + 1, "a message counts as read before it is visible")
@@ -432,6 +463,8 @@ def test():
     for text in ("does it work?", "still there", "that was short"):
         assert text not in journal, "the journal has messages"
     step("the journal has the connections and no messages")
+
+    test_contacts()
     server.terminate()
     keyring.terminate()
     display.terminate()
