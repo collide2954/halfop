@@ -39,11 +39,13 @@ mod tests {
         let looks = [("ffffff", 4.5), ("1d1d20", 4.5), ("ffffff", 7.0), ("1d1d20", 7.0)];
         assert_eq!(colors.len(), COLORS as usize * looks.len());
         let looks = looks.into_iter().zip([LIGHT, DARK, LIGHT, DARK].into_iter().zip(fields()));
-        for (colors, ((gray, least), (grays, selected))) in
-            colors.chunks(COLORS as usize).zip(looks)
+        // The card of a person is a dialog.
+        let cards = ["fafafb", "222226"].into_iter().cycle();
+        for ((colors, ((gray, least), (grays, selected))), card) in
+            colors.chunks(COLORS as usize).zip(looks).zip(cards)
         {
             // A nick also stands in a selected message, and in the list of members, on the gray of a sidebar.
-            let others = [parts(grays[2]), selected];
+            let others = [parts(grays[2]), selected, parts(card)];
             for background in message_backgrounds(gray).into_iter().chain(others) {
                 for color in colors {
                     let contrast = contrast(parts(color), background);
