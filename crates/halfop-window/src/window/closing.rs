@@ -87,7 +87,7 @@ impl Window {
     }
 
     fn close(self: &Rc<Self>) -> glib::Propagation {
-        self.keep_draft();
+        self.keep_drafts();
         let closing = {
             let model = self.model.borrow();
             on_close(model.preferences.as_ref(), &model.networks)

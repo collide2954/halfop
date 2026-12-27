@@ -183,6 +183,16 @@ impl Layout {
     }
 }
 
+#[expect(clippy::cast_possible_truncation, reason = "no window is that large")]
+pub fn pixel(value: f64) -> i32 {
+    value.round() as i32
+}
+
+/// Whether the keyboard is in this part of the window.
+pub fn has_focus(part: &impl IsA<gtk::Widget>) -> bool {
+    part.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
+}
+
 /// Shows the whole text of a label in a tooltip while the label has too little space for it.
 pub fn explain_cut(label: &gtk::Label) {
     label.set_has_tooltip(true);

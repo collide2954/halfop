@@ -1,15 +1,20 @@
-//! The menu of a network, which the sidebar and the page of the network have.
+//! The menu of a network, which the sidebar and the page of the network have, and the menu of a chat in the sidebar.
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib::Variant;
 use gtk::{gio, glib};
-use halfop_link::{Network, State};
+use halfop_link::{Chat, Network, State};
+
+use crate::model::Place;
 
 const EDIT: &str = "edit-network";
 const CONNECT: &str = "connect-network";
 const DISCONNECT: &str = "disconnect-network";
 const REMOVE: &str = "remove-network";
+const PEEK: &str = "peek-chat";
+const MARK_AS_READ: &str = "mark-chat-as-read";
+const CLOSE: &str = "close-chat";
 
 const HOUR: i64 = 60 * 60;
 /// The hour at which a new day starts for a person.
@@ -21,6 +26,25 @@ pub struct NetworkMenu {
     network: String,
     /// There is a connection, or Halfop tries to get one.
     is_active: bool,
+}
+
+/// What decides the entries of the menu of a chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMenu {
+    place: Place,
+    is_channel: bool,
+    is_unread: bool,
+    /// The window does not show the chat yet.
+    can_peek: bool,
+}
+
+/// What the user chose for a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatChoice {
+    Peek,
+    MarkAsRead,
+    /// Leaves a channel, or closes a private chat.
+    Close,
 }
 
 /// What the user chose for a network.
@@ -70,10 +94,61 @@ impl NetworkMenu {
     }
 }
 
+impl ChatMenu {
+    pub const fn new(place: Place, chat: &Chat, can_peek: bool) -> Self {
+        Self { place, is_channel: chat.is_channel, is_unread: chat.unread > 0, can_peek }
+    }
+
+    pub fn model(&self) -> gio::Menu {
+        let target = (&self.place.network, &self.place.chat).to_variant();
+        let reading = gio::Menu::new();
+        if self.can_peek {
+            // Translators: Shows a chat for a moment. It does not count as read.
+            reading.append_item(&entry(&gettext("_Peek"), PEEK, &target));
+        }
+        if self.is_unread {
+            reading.append_item(&entry(&gettext("_Mark as Read"), MARK_AS_READ, &target));
+        }
+        let menu = gio::Menu::new();
+        if reading.n_items() > 0 {
+            menu.append_section(None, &reading);
+        }
+        let end = gio::Menu::new();
+        // Translators: Leaves a channel.
+        let close = if self.is_channel { gettext("_Leave") } else { gettext("_Close") };
+        end.append_item(&entry(&close, CLOSE, &target));
+        menu.append_section(None, &end);
+        menu
+    }
+}
+
 fn entry(label: &str, action: &str, target: &Variant) -> gio::MenuItem {
     let entry = gio::MenuItem::new(Some(label), None);
     entry.set_action_and_target_value(Some(&format!("win.{action}")), Some(target));
     entry
+}
+
+/// `choose` gets the chat and what the user chose for it.
+pub fn connect_chats(
+    window: &adw::ApplicationWindow,
+    choose: impl Fn(Place, ChatChoice) + Clone + 'static,
+) {
+    for (name, choice) in [
+        (PEEK, ChatChoice::Peek),
+        (MARK_AS_READ, ChatChoice::MarkAsRead),
+        (CLOSE, ChatChoice::Close),
+    ] {
+        let choose = choose.clone();
+        let action = gio::ActionEntry::builder(name)
+            .parameter_type(Some(&<(String, String)>::static_variant_type()))
+            .activate(move |_: &adw::ApplicationWindow, _, place| {
+                if let Some((network, chat)) = place.and_then(Variant::get::<(String, String)>) {
+                    choose(Place { network, chat }, choice);
+                }
+            })
+            .build();
+        window.add_action_entries([action]);
+    }
 }
 
 /// `choose` gets the network and what the user chose for it.
@@ -214,6 +289,34 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn the_menu_of_a_chat_offers_what_is_possible() {
+        let labels = |name: &str, unread, can_peek| {
+            let chat = Chat {
+                name: name.to_owned(),
+                is_channel: name.starts_with('#'),
+                is_joined: true,
+                topic: String::new(),
+                unread,
+                mentions: 0,
+                seen: 0,
+            };
+            let place = Place { network: "Test".to_owned(), chat: chat.name.clone() };
+            let target = format!("('Test', '{name}')");
+            let entries = entries(&ChatMenu::new(place, &chat, can_peek).model());
+            let label = |entry: String| {
+                let (label, action) = entry.split_once(" win.").unwrap_or_default();
+                assert!(action.is_empty() || action.ends_with(&target), "{entry}");
+                label.to_owned()
+            };
+            entries.into_iter().map(label).filter(|label| !label.is_empty()).collect::<Vec<_>>()
+        };
+        assert_eq!(labels("#gtk", 3, true), ["_Peek", "_Mark as Read", "_Leave"]);
+        assert_eq!(labels("#gtk", 0, true), ["_Peek", "_Leave"]);
+        assert_eq!(labels("beth", 1, false), ["_Mark as Read", "_Close"]);
+        assert_eq!(labels("beth", 0, false), ["_Close"]);
     }
 
     #[test]

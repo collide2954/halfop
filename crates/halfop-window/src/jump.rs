@@ -114,10 +114,12 @@ pub struct Jump {
 }
 
 impl Jump {
-    /// `search` returns the chats for a text, each with its row. `open` gets the chosen chat.
+    /// `search` returns the chats for a text, each with its row. `open` gets the chosen chat, and `peek` gets one that
+    /// the user wants to see without opening it.
     pub fn new(
         search: impl Fn(&str) -> Vec<(Place, gtk::ListBoxRow)> + 'static,
         open: impl Fn(Place) + 'static,
+        peek: impl Fn(Place) + 'static,
     ) -> Rc<Self> {
         let entry = gtk::SearchEntry::builder()
             .placeholder_text(gettext("A chat or a new channel"))
@@ -149,6 +151,7 @@ impl Jump {
             .build();
         let jump = Rc::new(Self { dialog, entry, list, places: RefCell::default() });
         jump.connect(search, open);
+        jump.connect_keys(peek);
         jump
     }
 
@@ -173,12 +176,8 @@ impl Jump {
 
         let weak = Rc::downgrade(self);
         let choose = Rc::new(move |row: Option<&gtk::ListBoxRow>| {
-            let Some(jump) = weak.upgrade() else { return };
-            let index = row.and_then(|row| usize::try_from(row.index()).ok());
-            let place = index.and_then(|index| jump.places.borrow().get(index).cloned());
-            if let Some(place) = place {
-                jump.dialog.close();
-                open(place);
+            if let Some(jump) = weak.upgrade() {
+                jump.choose(row, &open);
             }
         });
         let chosen = Rc::clone(&choose);
@@ -190,16 +189,33 @@ impl Jump {
         self.entry.connect_stop_search(move |_| {
             dialog.close();
         });
-        self.select_with_keys();
     }
 
-    /// The arrows move the selection, while the entry keeps the focus.
-    fn select_with_keys(self: &Rc<Self>) {
+    /// Closes the list, and passes on the chat of a row.
+    fn choose(&self, row: Option<&gtk::ListBoxRow>, run: &impl Fn(Place)) {
+        let index = row.and_then(|row| usize::try_from(row.index()).ok());
+        let place = index.and_then(|index| self.places.borrow().get(index).cloned());
+        if let Some(place) = place {
+            self.dialog.close();
+            run(place);
+        }
+    }
+
+    /// The arrows move the selection, while the entry keeps the focus. Alt and Enter only peek at the selected chat.
+    fn connect_keys(self: &Rc<Self>, peek: impl Fn(Place) + 'static) {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, state| {
             let by = match key {
+                gdk::Key::Return | gdk::Key::KP_Enter
+                    if state.contains(gdk::ModifierType::ALT_MASK) =>
+                {
+                    if let Some(jump) = weak.upgrade() {
+                        jump.choose(jump.list.selected_row().as_ref(), &peek);
+                    }
+                    return glib::Propagation::Stop;
+                }
                 gdk::Key::Down | gdk::Key::KP_Down => 1,
                 gdk::Key::Up | gdk::Key::KP_Up => -1,
                 _ => return glib::Propagation::Proceed,

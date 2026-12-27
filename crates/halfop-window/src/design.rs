@@ -32,14 +32,16 @@ fn properties() -> Vec<(String, String)> {
 /// The code of the window without this file, and without tests.
 fn sources() -> Vec<(String, String)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let files = fs::read_dir(folder).unwrap().map(|file| file.unwrap().path());
+    let files = [folder.clone(), folder.join("window")];
+    let files = files.iter().flat_map(|folder| fs::read_dir(folder).unwrap());
     files
+        .map(|file| file.unwrap().path())
         .filter(|path| path.extension().is_some_and(|end| end == "rs"))
-        .filter(|path| !path.ends_with("design.rs"))
+        .filter(|path| !path.ends_with("design.rs") && !path.ends_with("window/tests.rs"))
         .map(|path| {
             let text = fs::read_to_string(&path).unwrap();
             let code = text.split("#[cfg(test)]").next().unwrap().to_owned();
-            (path.file_name().unwrap().to_string_lossy().into_owned(), code)
+            (path.strip_prefix(&folder).unwrap().to_string_lossy().into_owned(), code)
         })
         .collect()
 }
@@ -386,6 +388,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "dialog-warning-symbolic",
         "document-edit-symbolic",
         "go-down-symbolic",
+        "go-previous-symbolic",
         "list-add-symbolic",
         "network-offline-symbolic",
         "network-server-symbolic",

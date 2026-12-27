@@ -57,6 +57,10 @@
 .field button { min-width: 22px; min-height: 22px; padding: 0; }
 .line button { min-height: 24px; padding: 0 12px; font-weight: normal; }
 
+/* The card with a chat that stays unread, and the darker area around it. */
+.peek { border-radius: 9px; }
+.shade { background: var(--shade-color); }
+
 .topic > button, .people > button label { font-weight: normal; }
 
 /* The rows of both lists have the height, the gaps and the shape of GNOME, so no rule here changes them. */

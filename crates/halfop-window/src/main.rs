@@ -20,6 +20,7 @@ mod menu;
 mod mistake;
 mod model;
 mod networks;
+mod peek;
 mod person;
 mod results;
 mod rows;

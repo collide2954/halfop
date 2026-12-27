@@ -23,10 +23,11 @@ use crate::link::{self, Event, Link};
 use crate::lists::{self, Settle};
 use crate::login;
 use crate::memory::{self, Memory};
-use crate::menu::{self, Choice, NetworkMenu};
+use crate::menu::{self, ChatMenu, Choice, NetworkMenu};
 use crate::mistake::{self, Details};
-use crate::model::{Background, Change, Model, OpenChat, Place};
+use crate::model::{Background, Change, Model, OpenChat, Pane, Place};
 use crate::networks::Networks;
+use crate::peek::Card;
 use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Plan};
@@ -68,6 +69,10 @@ pub struct Window {
     blank: StatusPage,
     header: Header,
     conversation: Rc<Conversation>,
+    /// The card with a chat that stays unread.
+    card: Rc<Card>,
+    /// What had the focus before the card.
+    before: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     search: Rc<SearchPage>,
     /// Shows the conversation or the search.
     views: gtk::Stack,
@@ -153,7 +158,15 @@ impl Window {
             self.show_members();
         }
         if old.has_lines {
-            self.show_lines();
+            self.show_changed_lines();
+        }
+    }
+
+    /// The conversation of a part of the window, with the rows that it shows.
+    fn talk(&self, pane: Pane) -> (&Rc<Conversation>, &RefCell<Rows>) {
+        match pane {
+            Pane::Chat => (&self.conversation, &self.rows),
+            Pane::Peek => (&self.card.conversation, &self.card.rows),
         }
     }
 
@@ -166,7 +179,7 @@ impl Window {
     fn build(app: &adw::Application, link: Link, memory: Memory, weak: &Weak<Self>) -> Self {
         let sidebar = Self::sidebar(weak);
         let layout = lists::Layout::default();
-        let conversation = Self::conversation(&layout, weak);
+        let conversation = Self::conversation(&layout, weak, Pane::Chat);
         let clock = Clock { zone: glib::TimeZone::local(), has_24_hours: true };
         let search = Self::search(&layout, clock.clone(), &link, weak);
         let views = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
@@ -202,7 +215,8 @@ impl Window {
         let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.banner.upcast_ref()], &side);
         let list_view = toolbar_view(&[menu_bar().upcast_ref()], &sidebar.view);
         let split = list_and_chat(&list_view, &chat_view);
-        let pages = page_stack(&blank.page, &setup.form, &split);
+        let card = Self::card(&split, [&list_view, &chat_view], weak);
+        let pages = page_stack(&blank.page, &setup.form, &card.view);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&pages));
         let frame = adw::ApplicationWindow::builder()
@@ -237,6 +251,8 @@ impl Window {
             blank,
             header,
             conversation,
+            card,
+            before: RefCell::default(),
             search,
             views,
             members,
@@ -260,66 +276,76 @@ impl Window {
     }
 
     fn sidebar(weak: &Weak<Self>) -> Sidebar {
-        let (selected, entered) = (weak.clone(), weak.clone());
+        let (selected, entered, peeked) = (weak.clone(), weak.clone(), weak.clone());
         let (folded, asked) = (weak.clone(), weak.clone());
-        Sidebar::new(
-            move |place| {
+        Sidebar::new(sidebar::Handlers {
+            open: Box::new(move |place| {
                 if let Some(window) = selected.upgrade() {
+                    window.close_peek();
                     window.header.search.set_active(false);
                     window.start_chat(place, None);
                 }
-            },
-            move || {
+            }),
+            enter: Box::new(move || {
                 if let Some(window) = entered.upgrade() {
                     window.enter_chat();
                 }
-            },
-            move |network| {
+            }),
+            fold: Box::new(move |network| {
                 if let Some(window) = folded.upgrade() {
                     window.fold(|memory| &mut memory.folded_networks, network);
                     window.show_chats();
                 }
-            },
-            move |place| {
-                let window = asked.upgrade().filter(|_| place.chat.is_empty())?;
+            }),
+            menu: Box::new(move |place| {
+                let window = asked.upgrade()?;
                 let model = window.model.borrow();
-                model.network(&place.network).map(|network| NetworkMenu::of(network).model())
-            },
-        )
+                if place.chat.is_empty() {
+                    return model.network(&place.network).map(|it| NetworkMenu::of(it).model());
+                }
+                let chat = model.chat(place)?;
+                Some(ChatMenu::new(place.clone(), chat, window.can_peek(place)).model())
+            }),
+            peek: Box::new(move |place| {
+                if let Some(window) = peeked.upgrade() {
+                    window.peek(place);
+                }
+            }),
+        })
     }
 
-    fn conversation(layout: &lists::Layout, weak: &Weak<Self>) -> Rc<Conversation> {
+    fn conversation(layout: &lists::Layout, weak: &Weak<Self>, pane: Pane) -> Rc<Conversation> {
         let (clicked, typed, moved) = (weak.clone(), weak.clone(), weak.clone());
         let (settled, stopped, go_on) = (weak.clone(), weak.clone(), weak.clone());
         let handlers = Handlers {
             open_people: Box::new(move |first| {
                 if let Some(window) = clicked.upgrade() {
-                    window.toggle_people(first);
+                    window.toggle_people(pane, first);
                 }
             }),
             send: Box::new(move || {
                 if let Some(window) = typed.upgrade() {
-                    window.send_text();
+                    window.send_text(pane);
                 }
             }),
             settle: Box::new(move |choice, lines| {
                 if let Some(window) = settled.upgrade() {
-                    window.settle(choice, &lines);
+                    window.settle(pane, choice, &lines);
                 }
             }),
             stop: Box::new(move || {
                 if let Some(window) = stopped.upgrade() {
-                    window.stop_sending();
+                    window.stop_sending(pane);
                 }
             }),
             moved: Box::new(move || {
                 if let Some(window) = moved.upgrade() {
-                    window.moved();
+                    window.moved(pane);
                 }
             }),
             go_on: Box::new(move || {
                 if let Some(window) = go_on.upgrade() {
-                    window.go_on();
+                    window.go_on(pane);
                 }
             }),
         };
@@ -396,12 +422,7 @@ impl Window {
                 window.show_search(button.is_active());
             }
         });
-        let weak = Rc::downgrade(self);
-        self.conversation.field.connect_changed(move || {
-            if let Some(window) = weak.upgrade() {
-                window.keep_draft_soon();
-            }
-        });
+        self.connect_fields();
         self.connect_closing();
         self.connect_typing();
         // A narrow window shows the members above the chat, and a click beside them closes them.
@@ -414,6 +435,7 @@ impl Window {
             }
         });
 
+        self.connect_chat_menu();
         let weak = Rc::downgrade(self);
         menu::connect(&self.frame, move |network, choice| {
             if let Some(window) = weak.upgrade() {
@@ -443,8 +465,8 @@ impl Window {
         };
         action("add-network", Self::add_network);
         action("jump", Self::jump);
-        action("next-chat", |window| window.step(1));
-        action("previous-chat", |window| window.step(-1));
+        action("next-chat", |window| window.step_pane(1));
+        action("previous-chat", |window| window.step_pane(-1));
         action("search", |window| {
             if window.page.get() != Some(Page::Chats) {
                 return;
@@ -463,21 +485,25 @@ impl Window {
         action("close", |window| window.frame.close());
     }
 
-    /// Gives letters to the message field, or to the search while it is open.
+    /// Gives letters to the visible message field, or to the search while it is open.
     fn connect_typing(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        typing::connect(&self.frame, move || {
-            let window = weak.upgrade()?;
-            let is_visible = window.page.get() == Some(Page::Chats)
-                && (window.split.shows_content() || !window.split.is_collapsed());
-            if !is_visible {
-                None
-            } else if window.header.search.is_active() {
-                window.search.enter()
-            } else {
-                Some(window.conversation.field.enter())
-            }
-        });
+        typing::connect(&self.frame, move || weak.upgrade()?.enter_text());
+    }
+
+    /// Moves the focus to the place for text, if there is one.
+    fn enter_text(&self) -> Option<gtk::Widget> {
+        let is_visible = self.page.get() == Some(Page::Chats)
+            && (self.split.shows_content() || !self.split.is_collapsed());
+        if self.is_peeking() {
+            Some(self.card.conversation.field.enter())
+        } else if !is_visible {
+            None
+        } else if self.header.search.is_active() {
+            self.search.enter()
+        } else {
+            Some(self.conversation.field.enter())
+        }
     }
 
     /// Follows the setting of the desktop for 12 or 24 hours.
@@ -495,13 +521,15 @@ impl Window {
             let Some(window) = weak.upgrade() else { return };
             let has_24_hours = settings.string("clock-format") != "12h";
             window.clock.borrow_mut().has_24_hours = has_24_hours;
-            window.conversation.set_twelve_hours(!has_24_hours);
-            // Each row has a time.
-            if let Some(open) = &mut window.model.borrow_mut().open {
-                open.change(0);
+            for pane in Pane::ALL {
+                window.talk(pane).0.set_twelve_hours(!has_24_hours);
+                // Each row has a time.
+                if let Some(open) = window.model.borrow_mut().pane_mut(pane) {
+                    open.change(0);
+                }
             }
             window.search.set_clock(window.clock.borrow().clone());
-            window.show_lines();
+            window.show_changed_lines();
             window.show_status();
         };
         read(&settings);
@@ -602,15 +630,17 @@ impl Window {
                 }
                 self.forget_drafts(&notice);
                 let now = glib::real_time() / 1000;
-                let is_read = self.frame.is_active() && self.conversation.shows_end();
+                let is_read = self.can_read_chat() && self.conversation.shows_end();
                 self.model.borrow_mut().is_read = is_read;
                 let change = self.model.borrow_mut().apply(notice, now);
+                self.send_requests();
                 match change {
                     Some(Change::Background(background)) => self.meet(background),
                     Some(Change::Networks) => {
                         self.release_forms();
                         self.follow_mistake();
                         self.open_again();
+                        self.peek_again();
                         self.follow_target();
                         self.show_sidebar();
                     }
@@ -619,35 +649,29 @@ impl Window {
                         self.old.update(|old| Old { has_chats: true, ..old });
                         self.follow_found();
                     }
-                    Some(Change::FirstLines) => {
-                        self.show_waiting();
-                        self.fill_rows();
-                        self.conversation.open(self.rows.borrow().list());
-                        self.conversation.report();
-                        self.follow_line();
+                    Some(Change::FirstLines(pane)) => {
+                        self.show_first_lines(pane);
                     }
                     Some(Change::Lines) => {
                         self.old.update(|old| Old { has_lines: true, ..old });
                     }
                     Some(Change::LinesAround(line)) => {
-                        self.show_waiting();
-                        self.fill_rows();
+                        self.show_waiting(Pane::Chat);
+                        self.fill_rows(Pane::Chat);
                         self.conversation.show(0, self.rows.borrow().list(), true);
                         self.wanted_line.set(Some(line));
                         self.follow_line();
                     }
                     Some(Change::LineGone) => {
                         self.wanted_line.take();
-                        self.go_on();
+                        self.go_on(Pane::Chat);
                         self.show_problem(&gettext("This message is no longer in the history"));
                     }
-                    Some(Change::OlderLines) => {
-                        self.fill_rows();
-                        self.conversation.show_older(self.rows.borrow().list());
-                        self.follow_line();
+                    Some(Change::OlderLines(pane)) => {
+                        self.show_older_lines(pane);
                     }
-                    Some(Change::NewerLines) => {
-                        self.show_lines();
+                    Some(Change::NewerLines(pane)) => {
+                        self.show_lines(pane);
                         self.follow_line();
                     }
                     Some(Change::Members) => {
@@ -655,7 +679,9 @@ impl Window {
                     }
                     Some(Change::Open(place)) => {
                         // A person who writes stays where they are.
-                        if self.conversation.field.text().trim().is_empty() {
+                        let is_writing = |pane| !self.talk(pane).0.field.text().trim().is_empty();
+                        let shown = if self.is_peeking() { Pane::Peek } else { Pane::Chat };
+                        if !is_writing(shown) {
                             self.start_chat(place, None);
                             self.enter_chat();
                             self.show_sidebar();
@@ -694,6 +720,29 @@ impl Window {
                 let text = gettext("Halfop stopped because it crashed several times");
                 self.explain(&Problem::warning(text, Some(Action::Restart)));
             }
+        }
+    }
+
+    fn show_first_lines(&self, pane: Pane) {
+        self.show_waiting(pane);
+        self.fill_rows(pane);
+        let (conversation, rows) = self.talk(pane);
+        conversation.open(rows.borrow().list());
+        conversation.report();
+        self.follow_line();
+    }
+
+    fn show_older_lines(&self, pane: Pane) {
+        self.fill_rows(pane);
+        let (conversation, rows) = self.talk(pane);
+        conversation.show_older(rows.borrow().list());
+        self.follow_line();
+    }
+
+    /// Sends what the last notice made necessary.
+    fn send_requests(&self) {
+        for request in self.model.borrow_mut().take_requests() {
+            self.link.send(request);
         }
     }
 
@@ -745,7 +794,13 @@ impl Window {
     fn notices(&self) -> &adw::ToastOverlay {
         let is_hidden = self.page.get() != Some(Page::Chats)
             || self.split.is_collapsed() && !self.split.shows_content();
-        if is_hidden { &self.toasts } else { &self.conversation.notices }
+        if self.is_peeking() {
+            &self.card.conversation.notices
+        } else if is_hidden {
+            &self.toasts
+        } else {
+            &self.conversation.notices
+        }
     }
 
     fn show_sidebar(self: &Rc<Self>) {
@@ -765,6 +820,7 @@ impl Window {
         self.show_header();
         self.show_status();
         self.show_offline();
+        self.show_card();
     }
 
     fn show_chats(&self) {
@@ -790,7 +846,11 @@ impl Window {
     }
 
     /// Opens a chat again at its newest messages, after the user read an old part of it.
-    fn go_on(&self) {
+    fn go_on(&self, pane: Pane) {
+        if pane == Pane::Peek {
+            self.peek_again();
+            return;
+        }
         let place = self.model.borrow().open.as_ref().map(|open| open.place.clone());
         let Some(place) = place else { return };
         self.model.borrow_mut().open = None;
@@ -860,6 +920,10 @@ impl Window {
 
     /// Shows the search in the place of the chat, or goes back to the chat.
     fn show_search(&self, is_shown: bool) {
+        // The search is below the card.
+        if is_shown {
+            self.close_peek();
+        }
         self.views.set_visible_child_name(if is_shown { "search" } else { "chat" });
         if is_shown {
             let model = self.model.borrow();
@@ -931,6 +995,7 @@ impl Window {
 
     /// Moves from the list to the open chat, which has a page of its own in a narrow window.
     fn enter_chat(&self) {
+        self.close_peek();
         self.header.search.set_active(false);
         self.split.set_show_content(true);
         self.conversation.field.focus();
@@ -942,7 +1007,7 @@ impl Window {
         }
         self.wanted_line.take();
         self.remember_chat();
-        self.show_draft(&place);
+        self.show_draft(Pane::Chat, &place);
         let requests = self.model.borrow_mut().open(place, line);
         for request in requests {
             self.link.send(request);
@@ -956,43 +1021,62 @@ impl Window {
     }
 
     /// Keeps the text in the field for its chat, and shows the draft of the next one.
-    fn show_draft(&self, place: &Place) {
-        if self.memory.borrow().drafts.is_current(place) {
+    fn show_draft(&self, pane: Pane, place: &Place) {
+        if self.memory.borrow().drafts.is_current(pane, place) {
             return;
         }
-        self.keep_draft();
+        self.keep_drafts();
         let draft = self.memory.borrow().drafts.of(place).to_owned();
         // The field is empty for a moment, which says nothing about the draft of either chat.
-        self.memory.borrow_mut().drafts.set_current(None);
-        self.conversation.field.set_text(&draft);
-        self.memory.borrow_mut().drafts.set_current(Some(place));
+        self.memory.borrow_mut().drafts.set_current(pane, None);
+        self.talk(pane).0.field.set_text(&draft);
+        self.memory.borrow_mut().drafts.set_current(pane, Some(place));
     }
 
-    fn keep_draft(&self) {
-        let text = self.conversation.field.text();
-        self.change_memory(|memory| memory.drafts.keep(&text));
+    fn keep_drafts(&self) {
+        for pane in Pane::ALL {
+            let text = self.talk(pane).0.field.text();
+            let mut changed = None;
+            self.change_memory(|memory| {
+                changed = memory.drafts.keep(pane, &text);
+                changed.is_some()
+            });
+            if let Some(place) = changed {
+                self.share_draft(pane, &place, &text);
+            }
+        }
+    }
+
+    /// The same chat can be in both panes, and then both fields have its draft.
+    fn share_draft(&self, from: Pane, place: &Place, text: &str) {
+        let others = Pane::ALL.into_iter().filter(|pane| *pane != from);
+        for pane in others.filter(|pane| self.memory.borrow().drafts.is_current(*pane, place)) {
+            self.memory.borrow_mut().drafts.set_current(pane, None);
+            self.talk(pane).0.field.set_text(text);
+            self.memory.borrow_mut().drafts.set_current(pane, Some(place));
+        }
     }
 
     /// A chat that closes takes its draft with it.
     fn forget_drafts(&self, notice: &Notice) {
         if matches!(notice, Notice::ChatClosed { .. } | Notice::NetworkRemoved { .. }) {
-            self.keep_draft();
+            self.keep_drafts();
             let model = self.model.borrow();
             self.change_memory(|memory| memory.drafts.follow(notice, &model.networks));
         }
     }
 
     /// Keeps the draft while the user writes it, because a window can end without a warning.
-    fn keep_draft_soon(self: &Rc<Self>) {
-        if self.conversation.field.text().is_empty() {
+    fn keep_draft_soon(self: &Rc<Self>, pane: Pane) {
+        if self.talk(pane).0.field.text().is_empty() {
             // A sent text must not come back.
-            self.keep_draft();
+            self.keep_drafts();
         } else if !self.is_keeping.replace(true) {
             let weak = Rc::downgrade(self);
             glib::timeout_add_local_once(DRAFT_PAUSE, move || {
                 if let Some(window) = weak.upgrade() {
                     window.is_keeping.set(false);
-                    window.keep_draft();
+                    window.keep_drafts();
                 }
             });
         }
@@ -1000,10 +1084,12 @@ impl Window {
 
     /// Gives a text back that was not sent. It stands above what the user wrote since then.
     fn return_text(&self, place: &Place, text: &str) {
-        self.keep_draft();
+        self.keep_drafts();
         let text = drafts::join(text, self.memory.borrow().drafts.of(place));
-        if self.memory.borrow().drafts.is_current(place) {
-            self.conversation.field.set_text(&text);
+        let is_shown = |pane: &Pane| self.memory.borrow().drafts.is_current(*pane, place);
+        if let Some(pane) = Pane::ALL.into_iter().find(is_shown) {
+            self.talk(pane).0.field.set_text(&text);
+            self.keep_drafts();
         } else {
             self.change_memory(|memory| memory.drafts.set(place, &text));
             self.show_chats();
@@ -1045,20 +1131,32 @@ impl Window {
             let new = new.into_iter().map(|place| (jump::row_to_join(&place), place));
             known.chain(new).map(|(row, place)| (place, row)).collect()
         };
-        let jump = Jump::new(search, move |place| {
-            let Some(window) = other.upgrade() else { return };
-            if window.model.borrow().chat(&place).is_some() {
-                window.start_chat(place, None);
-                window.enter_chat();
-            } else {
-                // The channel opens once the user is in it.
-                window.link.send(Request::Join { network: place.network, channel: place.chat });
+        let peek = Rc::downgrade(self);
+        let open = move |place| {
+            if let Some(window) = other.upgrade() {
+                window.open_or_join(place);
+            }
+        };
+        let jump = Jump::new(search, open, move |place| {
+            if let Some(window) = peek.upgrade() {
+                window.peek(place);
             }
         });
         jump.dialog.present(Some(&self.frame));
         // The list lives as long as its dialog.
         let keep = RefCell::new(Some(Rc::clone(&jump)));
         jump.dialog.connect_closed(move |_| drop(keep.take()));
+    }
+
+    /// Goes to a chat, or joins a channel that is not there yet.
+    fn open_or_join(&self, place: Place) {
+        if self.model.borrow().chat(&place).is_some() {
+            self.start_chat(place, None);
+            self.enter_chat();
+        } else {
+            // The channel opens once the user is in it.
+            self.link.send(Request::Join { network: place.network, channel: place.chat });
+        }
     }
 
     fn step(&self, by: isize) {
@@ -1089,14 +1187,9 @@ impl Window {
         let name = if place.chat.is_empty() { &place.network } else { &place.chat };
         self.frame.set_title(Some(&format!("{name} – Halfop")));
         self.header.show(name, chat.map_or("", |chat| &chat.topic));
-        let hint = if place.chat.is_empty() {
-            gettext("Command, such as /join #fedora")
-        } else {
-            gettext("Message {chat}").replace("{chat}", name)
-        };
         let network = model.network(&place.network);
         let nick = network.map_or("", |network| &network.nick);
-        self.conversation.field.set_chat(&hint, nick);
+        self.conversation.field.set_chat(&field_hint(place), nick);
         self.header.show_menu(network.filter(|_| place.chat.is_empty()).map(NetworkMenu::of));
     }
 
@@ -1171,54 +1264,72 @@ impl Window {
         }
     }
 
-    /// Brings the rows of the open chat up to date, and returns the number of rows that stay at the top.
-    fn fill_rows(&self) -> usize {
+    /// Brings the rows of a chat up to date, and returns the number of rows that stay at the top.
+    fn fill_rows(&self, pane: Pane) -> usize {
+        let (conversation, rows) = self.talk(pane);
         let mut model = self.model.borrow_mut();
-        let mut rows = self.rows.borrow_mut();
-        let Some(open) = &mut model.open else {
+        let mut rows = rows.borrow_mut();
+        let Some(open) = model.pane_mut(pane) else {
             *rows = Rows::default();
             return 0;
         };
-        self.conversation.set_end(!open.has_newer);
+        conversation.set_end(!open.has_newer);
         open.fill(&mut rows, &self.clock.borrow())
     }
 
-    fn show_waiting(&self) {
-        let waiting = self.model.borrow().open.as_ref().map_or(0, OpenChat::waiting);
-        self.conversation.field.show_waiting(waiting);
+    fn show_waiting(&self, pane: Pane) {
+        let waiting = self.model.borrow().pane(pane).map_or(0, OpenChat::waiting);
+        self.talk(pane).0.field.show_waiting(waiting);
     }
 
-    fn show_lines(&self) {
-        let is_ready = self.model.borrow().open.as_ref().is_some_and(|open| open.is_ready);
-        let stay = self.fill_rows();
-        self.conversation.show(stay, &self.rows.borrow().list()[stay..], is_ready);
-        self.show_waiting();
-        self.conversation.report();
+    fn show_changed_lines(&self) {
+        for pane in Pane::ALL {
+            // Without a chat, the rows of the last one go away.
+            if self.model.borrow().pane(pane).is_none_or(OpenChat::is_changed) {
+                self.show_lines(pane);
+            }
+        }
+    }
+
+    fn show_lines(&self, pane: Pane) {
+        let is_ready = self.model.borrow().pane(pane).is_some_and(|open| open.is_ready);
+        let stay = self.fill_rows(pane);
+        let (conversation, rows) = self.talk(pane);
+        conversation.show(stay, &rows.borrow().list()[stay..], is_ready);
+        self.show_waiting(pane);
+        conversation.report();
     }
 
     /// The user sees other messages than before.
-    fn moved(&self) {
-        if self.conversation.is_near_start() {
-            let request = self.model.borrow_mut().load_older(self.conversation.is_full());
+    fn moved(&self, pane: Pane) {
+        let (conversation, _) = self.talk(pane);
+        if conversation.is_near_start() {
+            let request = self.model.borrow_mut().load_older(pane, conversation.is_full());
             if let Some(request) = request {
                 self.link.send(request);
             }
         }
-        if self.conversation.is_near_end() {
-            let request = self.model.borrow_mut().load_newer();
+        if conversation.is_near_end() {
+            let request = self.model.borrow_mut().load_newer(pane);
             if let Some(request) = request {
                 self.link.send(request);
             }
         }
-        self.see();
+        self.see(pane);
     }
 
-    /// Marks the messages as read that are visible in the active window, and offers those below.
-    fn see(&self) {
-        let conversation = &self.conversation;
+    /// Whether a visible message in the open chat counts as read. Below the card, nothing does.
+    fn can_read_chat(&self) -> bool {
+        self.frame.is_active() && !self.is_peeking()
+    }
+
+    /// Offers the messages below the visible ones, and marks the visible ones as read in the open chat.
+    fn see(&self, pane: Pane) {
+        let (conversation, _) = self.talk(pane);
         let last = if conversation.follows() { None } else { conversation.last_visible() };
+        let is_seen = pane == Pane::Chat && self.can_read_chat();
         let mut model = self.model.borrow_mut();
-        let Some(open) = &mut model.open else { return };
+        let Some(open) = model.pane_mut(pane) else { return };
         if conversation.follows() || last.is_some() {
             open.reach(last);
         }
@@ -1236,19 +1347,18 @@ impl Window {
             news = News { count: unread, is_for_user: mentions > 0, ..news };
         }
         conversation.show_news(news);
-        if self.frame.is_active()
-            && let Some(request) = model.see()
-        {
+        if is_seen && let Some(request) = model.see() {
             self.link.send(request);
         }
     }
 
-    fn toggle_people(&self, first: i64) {
-        if let Some(open) = &mut self.model.borrow_mut().open {
+    fn toggle_people(&self, pane: Pane, first: i64) {
+        if let Some(open) = self.model.borrow_mut().pane_mut(pane) {
             open.toggle_people(first);
         }
-        self.fill_rows();
-        self.conversation.show_in_place(self.rows.borrow().list());
+        self.fill_rows(pane);
+        let (conversation, rows) = self.talk(pane);
+        conversation.show_in_place(rows.borrow().list());
     }
 
     fn show_members(&self) {
@@ -1276,19 +1386,21 @@ impl Window {
         }
     }
 
+    fn place_in(&self, pane: Pane) -> Option<Place> {
+        self.model.borrow().pane(pane).map(|open| open.place.clone())
+    }
+
     /// Sends the text in the field. A long one needs an answer first.
-    fn send_text(self: &Rc<Self>) {
-        let Some(place) = self.model.borrow().open.as_ref().map(|open| open.place.clone()) else {
-            return;
-        };
-        match sending::plan(&self.conversation.field.text()) {
+    fn send_text(self: &Rc<Self>, pane: Pane) {
+        let Some(place) = self.place_in(pane) else { return };
+        match sending::plan(&self.talk(pane).0.field.text()) {
             Plan::Nothing => {}
-            Plan::Send(text) => self.send(&place, text),
+            Plan::Send(text) => self.send(pane, &place, text),
             Plan::Ask(text) => {
                 let weak = Rc::downgrade(self);
                 let question = sending::question(&text.clone(), move || {
                     if let Some(window) = weak.upgrade() {
-                        window.send(&place, text);
+                        window.send(pane, &place, text);
                     }
                 });
                 question.present(Some(&self.frame));
@@ -1299,24 +1411,26 @@ impl Window {
         }
     }
 
-    fn send(&self, place: &Place, text: sending::Text) {
+    fn send(&self, pane: Pane, place: &Place, text: sending::Text) {
         if !self.link.is_open() {
             // The line above the messages says why.
             self.show_problem(&gettext("Not sent, because Halfop does not run in the background"));
             return;
         }
+        if pane == Pane::Peek {
+            self.model.borrow_mut().answered = Some(place.clone());
+        }
         let sending::Text { content, is_plain, .. } = text;
         let Place { network, chat } = place.clone();
         self.link.send(Request::Say { network, chat, text: content, is_plain });
-        self.conversation.field.clear();
-        self.conversation.go_to_end();
+        let (conversation, _) = self.talk(pane);
+        conversation.field.clear();
+        conversation.go_to_end();
     }
 
     /// Sends messages again that did not arrive, or forgets them.
-    fn settle(&self, choice: Settle, lines: &[i64]) {
-        let Some(place) = self.model.borrow().open.as_ref().map(|open| open.place.clone()) else {
-            return;
-        };
+    fn settle(&self, pane: Pane, choice: Settle, lines: &[i64]) {
+        let Some(place) = self.place_in(pane) else { return };
         for &line in lines {
             let Place { network, chat } = place.clone();
             self.link.send(match choice {
@@ -1324,15 +1438,14 @@ impl Window {
                 Settle::Discard => Request::Discard { network, chat, line },
             });
         }
-        self.conversation.field.focus();
+        self.talk(pane).0.field.focus();
     }
 
-    fn stop_sending(&self) {
-        if let Some(open) = &self.model.borrow().open {
-            let Place { network, chat } = open.place.clone();
+    fn stop_sending(&self, pane: Pane) {
+        if let Some(Place { network, chat }) = self.place_in(pane) {
             self.link.send(Request::StopSending { network, chat });
         }
-        self.conversation.field.focus();
+        self.talk(pane).0.field.focus();
     }
 
     fn add_network(self: &Rc<Self>) {
@@ -1340,6 +1453,15 @@ impl Window {
         if !model.networks.is_empty() {
             self.networks.add(&model.networks);
         }
+    }
+}
+
+/// The name of the message field of a chat.
+fn field_hint(place: &Place) -> String {
+    if place.chat.is_empty() {
+        gettext("Command, such as /join #fedora")
+    } else {
+        gettext("Message {chat}").replace("{chat}", &place.chat)
     }
 }
 
@@ -1378,11 +1500,7 @@ fn list_and_chat(list: &adw::ToolbarView, chat: &adw::ToolbarView) -> adw::Navig
 }
 
 /// The pages of the window, which are one text, the form for the first network, and the chats.
-fn page_stack(
-    blank: &adw::StatusPage,
-    setup: &Form,
-    chats: &adw::NavigationSplitView,
-) -> gtk::Stack {
+fn page_stack(blank: &adw::StatusPage, setup: &Form, chats: &gtk::Overlay) -> gtk::Stack {
     let pages = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
     let blank = toolbar_view(&[adw::HeaderBar::new().upcast_ref()], blank);
     pages.add_named(&blank, Some("blank"));
@@ -1460,5 +1578,6 @@ fn add_breakpoints(
 }
 
 mod closing;
+mod peek;
 #[cfg(test)]
 mod tests;

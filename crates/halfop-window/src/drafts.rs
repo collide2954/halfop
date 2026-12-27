@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use halfop_link::{Network, Notice};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::model::Place;
+use crate::model::{Pane, Place};
 
 /// The text for each chat, below its network.
 type Texts = BTreeMap<String, BTreeMap<String, String>>;
@@ -14,13 +14,13 @@ type Texts = BTreeMap<String, BTreeMap<String, String>>;
 #[serde(from = "Texts")]
 pub struct Drafts {
     texts: Texts,
-    /// The chat of the text in the field.
-    current: Option<Place>,
+    /// The chat of the text in the field of each pane.
+    current: [Option<Place>; 2],
 }
 
 impl From<Texts> for Drafts {
     fn from(texts: Texts) -> Self {
-        Self { texts, current: None }
+        Self { texts, current: [None, None] }
     }
 }
 
@@ -34,18 +34,19 @@ impl Drafts {
         self.texts.get(network).is_some_and(|chats| chats.contains_key(chat))
     }
 
-    pub fn is_current(&self, place: &Place) -> bool {
-        self.current.as_ref() == Some(place)
+    pub fn is_current(&self, pane: Pane, place: &Place) -> bool {
+        self.current[pane as usize].as_ref() == Some(place)
     }
 
-    /// Says for which chat the text in the field is. Without a chat, [`Self::keep`] does nothing.
-    pub fn set_current(&mut self, place: Option<&Place>) {
-        self.current = place.cloned();
+    /// Says for which chat the text in a field is. Without a chat, [`Self::keep`] does nothing.
+    pub fn set_current(&mut self, pane: Pane, place: Option<&Place>) {
+        self.current[pane as usize] = place.cloned();
     }
 
-    /// Takes the text of the field as the draft of its chat, and says whether that changed the draft.
-    pub fn keep(&mut self, text: &str) -> bool {
-        self.current.clone().is_some_and(|place| self.set(&place, text))
+    /// Takes the text of a field as the draft of its chat, and returns the chat if that changed the draft.
+    pub fn keep(&mut self, pane: Pane, text: &str) -> Option<Place> {
+        let place = self.current[pane as usize].clone()?;
+        self.set(&place, text).then_some(place)
     }
 
     /// Replaces a draft, and says whether that changed it. A text without letters is no draft.
@@ -72,7 +73,7 @@ impl Drafts {
 
     /// Gives a network another name, and says whether it had drafts.
     pub fn rename(&mut self, old: &str, new: &str) -> bool {
-        if let Some(place) = self.current.as_mut().filter(|place| place.network == old) {
+        for place in self.current.iter_mut().flatten().filter(|place| place.network == old) {
             new.clone_into(&mut place.network);
         }
         let Some(chats) = self.texts.remove(old) else { return false };
@@ -87,7 +88,9 @@ impl Drafts {
         match notice {
             Notice::ChatClosed { network, chat } => {
                 let place = Place { network: network.clone(), chat: chat.clone() };
-                self.current.take_if(|current| *current == place);
+                for current in &mut self.current {
+                    current.take_if(|current| *current == place);
+                }
                 let draft = self.of(&place).to_owned();
                 if !draft.is_empty()
                     && let Some(twin) = twin(&place, networks)
@@ -98,7 +101,9 @@ impl Drafts {
                 self.remove(&place)
             }
             Notice::NetworkRemoved { network } => {
-                self.current.take_if(|current| current.network == *network);
+                for current in &mut self.current {
+                    current.take_if(|current| current.network == *network);
+                }
                 self.texts.remove(network).is_some()
             }
             _ => false,
@@ -188,12 +193,27 @@ mod tests {
     #[test]
     fn a_sent_or_an_empty_text_is_no_draft() {
         let mut drafts = Drafts::default();
-        assert!(!drafts.keep("a word"), "the field has no chat yet");
-        drafts.set_current(Some(&place("#fedora")));
-        assert!(drafts.keep("a word") && !drafts.keep("a word"));
+        assert_eq!(drafts.keep(Pane::Chat, "a word"), None, "the field has no chat yet");
+        drafts.set_current(Pane::Chat, Some(&place("#fedora")));
+        assert_eq!(drafts.keep(Pane::Chat, "a word"), Some(place("#fedora")));
+        assert_eq!(drafts.keep(Pane::Chat, "a word"), None);
         assert_eq!(drafts.of(&place("#fedora")), "a word");
-        assert!(drafts.keep(" \n"));
+        assert!(drafts.keep(Pane::Chat, " \n").is_some());
         assert!(!drafts.has("Test", "#fedora") && drafts.texts.is_empty());
+    }
+
+    #[test]
+    fn a_chat_has_the_same_draft_in_the_card() {
+        let mut drafts = Drafts::default();
+        drafts.set_current(Pane::Chat, Some(&place("#fedora")));
+        drafts.set_current(Pane::Peek, Some(&place("#gtk")));
+        drafts.keep(Pane::Chat, "one");
+        drafts.keep(Pane::Peek, "two");
+        assert_eq!((drafts.of(&place("#fedora")), drafts.of(&place("#gtk"))), ("one", "two"));
+        drafts.set_current(Pane::Peek, Some(&place("#fedora")));
+        drafts.keep(Pane::Peek, "one and more");
+        assert!(drafts.is_current(Pane::Chat, &place("#fedora")));
+        assert_eq!(drafts.of(&place("#fedora")), "one and more");
     }
 
     #[test]
@@ -201,13 +221,17 @@ mod tests {
         let mut drafts = Drafts::default();
         drafts.set(&place("#gtk"), "one");
         drafts.set(&place("#rust"), "two");
-        drafts.set_current(Some(&place("#fedora")));
-        drafts.keep("three");
+        drafts.set_current(Pane::Chat, Some(&place("#fedora")));
+        drafts.keep(Pane::Chat, "three");
         let closed =
             |chat: &str| Notice::ChatClosed { network: "Test".to_owned(), chat: chat.to_owned() };
         assert!(drafts.follow(&closed("#gtk"), &[]) && !drafts.follow(&closed("#gtk"), &[]));
         assert!(drafts.follow(&closed("#fedora"), &[]));
-        assert!(!drafts.keep("three"), "the text in the field belongs to no chat");
+        assert_eq!(
+            drafts.keep(Pane::Chat, "three"),
+            None,
+            "the text in the field belongs to no chat"
+        );
         assert!(drafts.has("Test", "#rust"));
         assert!(drafts.follow(&Notice::NetworkRemoved { network: "Test".to_owned() }, &[]));
         assert!(drafts.texts.is_empty());
@@ -234,8 +258,8 @@ mod tests {
             chats: vec![chat("#rust"), chat("#a{b}"), chat("#A[b]")],
         };
         let mut drafts = Drafts::default();
-        drafts.set_current(Some(&place("#A[b]")));
-        drafts.keep("a word");
+        drafts.set_current(Pane::Peek, Some(&place("#A[b]")));
+        drafts.keep(Pane::Peek, "a word");
         let closed = Notice::ChatClosed { network: "Test".to_owned(), chat: "#A[b]".to_owned() };
         assert!(drafts.follow(&closed, &[network]));
         assert_eq!(drafts.of(&place("#a{b}")), "a word");

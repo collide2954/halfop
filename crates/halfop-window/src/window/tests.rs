@@ -10,6 +10,8 @@ use super::*;
 use crate::rows::Row;
 use crate::screen::{self, frames};
 
+mod peek;
+
 const LIMIT: Duration = Duration::from_secs(30);
 /// The last line of the first channel that the user has read.
 const SEEN: i64 = 10_000;
@@ -22,6 +24,10 @@ struct Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
+        // The library crashes later if the window goes away while a page of a narrow window still moves.
+        if self.window.split.is_collapsed() && !std::thread::panicking() {
+            frames(&self.window.frame, 60);
+        }
         self.window.frame.destroy();
     }
 }

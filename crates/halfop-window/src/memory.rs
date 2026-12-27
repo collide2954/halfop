@@ -75,7 +75,7 @@ mod tests {
     use halfop_link::Notice;
 
     use super::*;
-    use crate::model::Place;
+    use crate::model::{Pane, Place};
 
     #[test]
     fn the_window_looks_the_same_after_a_restart() {
@@ -102,11 +102,14 @@ mod tests {
         let mut memory = Memory::default();
         assert!(!memory.rename_network("Test", "Work"), "nothing to keep");
         toggle(&mut memory.folded_networks, "Test");
-        memory.drafts.set_current(Some(&place("Test")));
-        memory.drafts.keep("a word");
+        memory.drafts.set_current(Pane::Chat, Some(&place("Test")));
+        memory.drafts.keep(Pane::Chat, "a word");
         assert!(memory.rename_network("Test", "Work"));
         assert!(memory.folded_networks.iter().eq(["Work"]));
-        assert!(memory.drafts.is_current(&place("Work")), "the field has the same chat");
+        assert!(
+            memory.drafts.is_current(Pane::Chat, &place("Work")),
+            "the field has the same chat"
+        );
         // The old name goes away after the new one has come.
         memory.drafts.follow(&Notice::NetworkRemoved { network: "Test".to_owned() }, &[]);
         assert_eq!(memory.drafts.of(&place("Work")), "a word");
