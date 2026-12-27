@@ -81,7 +81,7 @@ impl Settings {
             .title(gettext("Settings"))
             .search_enabled(true)
             // The names of all pages fit beside each other, and the window has the same height with each page.
-            .content_width(780)
+            .content_width(860)
             .content_height(560)
             .build();
         let keywords = Keywords::new(&dialog, &rows);

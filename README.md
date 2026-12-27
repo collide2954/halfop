@@ -14,6 +14,7 @@ Halfop is at an early stage and has no release yet. This works today:
 - A local history of every message, with a [search](docs/search.md)
 - A [list of chats](docs/list.md) in your own order, with pinned, muted and detached ones
 - A [peek](docs/peek.md) at a chat, which stays unread
+- [Settings](docs/settings.md) for keywords, colors, shortcuts and the size of the text
 - A menu for each [message](docs/messages.md), and a copy of several messages with their times and nicks
 - A new connection after sleep or a lost network
 
@@ -51,17 +52,9 @@ cargo build && cargo run --bin halfop
 
 ## Settings
 
-The window writes `~/.config/halfop/settings.toml`. You can also edit that file, and Halfop reads each change while its
-window is open. These settings are only in the file so far:
-
-```toml
-[window]
-when-closed = "stay-connected" # or "quit". Without an answer, the window asks
-
-[notifications]
-show-text = false # names the person and the chat, without the message
-sound = true
-```
+"Settings" in the main menu has the settings that people change most, and its search finds the others. The window writes
+`~/.config/halfop/settings.toml`. You can also edit that file, and Halfop reads each change while its window is open.
+[The settings](docs/settings.md) explains both.
 
 ## Crashes
 

@@ -6,6 +6,7 @@
 
 | Setting | Effect |
 |---|---|
+| Text size | The size of the messages and the field. The rest of the window follows the desktop |
 | Monospace font | All letters have the same width, so code and tables keep their columns |
 | Fewer nick colors | 12 colors that stay different for people who see red or green poorly, in place of 24 |
 | Copy of several messages | A copy has the time, the nick and the text, or only a part of them |

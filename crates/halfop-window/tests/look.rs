@@ -575,7 +575,7 @@ const OPEN_SEARCH: &[&str] = &["key", "ctrl+f"];
 const FOCUS_TIME: Duration = Duration::from_secs(4);
 
 /// The time until a message that the user wanted to see looks like the others again.
-const ATTENTION: Duration = Duration::from_secs(3);
+const ATTENTION: Duration = Duration::from_secs(4);
 
 /// The mouse pointer far away from everything that it could change.
 const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
@@ -739,6 +739,7 @@ fn shortcut_scenes(full: &Scene) -> Vec<Scene> {
                 &["key", "ctrl+j"],
                 &AWAY,
             ],
+            rest: FOCUS_TIME,
             preferences: changed,
             ..full.clone()
         },
@@ -748,7 +749,7 @@ fn shortcut_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[&["key", "ctrl+question"], &AWAY],
             ..full.clone()
         },
-        Scene { name: "large-text", looks: &LOOKS, preferences: large, ..full.clone() },
+        Scene { name: "large-text", looks: BOTH, preferences: large, ..full.clone() },
     ]
 }
 
