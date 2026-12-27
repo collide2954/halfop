@@ -1,0 +1,325 @@
+//! The messages between the window of Halfop and its background part.
+//!
+//! Both sides write one JSON object on each line of a Unix socket. The window sends a [`Request`], and
+//! the background part sends a [`Notice`]. The first message of each side names the [`VERSION`].
+
+use std::fmt::{self, Debug, Formatter};
+use std::path::PathBuf;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// It rises with each change that an older program cannot read.
+pub const VERSION: u32 = 1;
+
+/// The socket of the background part, in a folder that only the user can open.
+pub fn socket_path() -> Option<PathBuf> {
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").filter(|folder| !folder.is_empty())?;
+    Some(PathBuf::from(folder).join("halfop").join("socket"))
+}
+
+/// Writes a message with its line break.
+pub fn encode<M: Serialize>(message: &M) -> serde_json::Result<String> {
+    let mut line = serde_json::to_string(message)?;
+    line.push('\n');
+    Ok(line)
+}
+
+pub fn decode<M: DeserializeOwned>(line: &str) -> serde_json::Result<M> {
+    serde_json::from_str(line)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Request {
+    Hello {
+        version: u32,
+    },
+    AddNetwork {
+        settings: NetworkSettings,
+        password: Option<Password>,
+    },
+    RemoveNetwork {
+        network: String,
+    },
+    Connect {
+        network: String,
+    },
+    Disconnect {
+        network: String,
+    },
+    Join {
+        network: String,
+        channel: String,
+    },
+    /// Leaves a channel or closes a conversation. The history stays.
+    Close {
+        network: String,
+        chat: String,
+    },
+    /// Sends a text, or runs a command such as `/me waves`.
+    Say {
+        network: String,
+        chat: String,
+        text: String,
+    },
+    /// Asks for the newest lines, or for those before a line.
+    History {
+        network: String,
+        chat: String,
+        before: Option<Position>,
+        limit: u32,
+    },
+    Members {
+        network: String,
+        chat: String,
+    },
+    /// The user has seen all lines up to this one.
+    Seen {
+        network: String,
+        chat: String,
+        line: i64,
+    },
+    /// Ends the connections and the background part.
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Notice {
+    Hello {
+        version: u32,
+        program: String,
+    },
+    /// All networks with their chats. It follows the greeting.
+    Networks {
+        networks: Vec<Network>,
+    },
+    /// A network is new, or its nick or its state has changed.
+    Network {
+        network: Network,
+    },
+    NetworkRemoved {
+        network: String,
+    },
+    /// A chat is new or has changed.
+    Chat {
+        network: String,
+        chat: Chat,
+    },
+    ChatClosed {
+        network: String,
+        chat: String,
+    },
+    /// A new line at the end of a chat.
+    Line {
+        network: String,
+        chat: String,
+        line: Line,
+    },
+    /// The answer to [`Request::History`], from the oldest line to the newest.
+    History {
+        network: String,
+        chat: String,
+        lines: Vec<Line>,
+        has_more: bool,
+    },
+    /// The answer to [`Request::Members`]. It comes again after each change while the window shows them.
+    Members {
+        network: String,
+        chat: String,
+        members: Vec<Member>,
+    },
+    /// Something that the user asked for did not work.
+    Problem {
+        network: Option<String>,
+        chat: Option<String>,
+        text: String,
+    },
+}
+
+/// The settings of a network, as they are in the settings file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct NetworkSettings {
+    /// The name in the sidebar. No other network has it.
+    pub name: String,
+    pub host: String,
+    #[serde(default = "tls_port")]
+    pub port: u16,
+    #[serde(default = "yes")]
+    pub tls: bool,
+    pub nick: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_nick: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_name: Option<String>,
+    /// The account for the login. The keyring has its password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    /// Connects by itself when the background part starts.
+    #[serde(default = "yes")]
+    pub connect: bool,
+}
+
+const fn tls_port() -> u16 {
+    6697
+}
+
+const fn yes() -> bool {
+    true
+}
+
+/// A password on its way to the keyring. Its debug text hides it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Password(pub String);
+
+impl Debug for Password {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(..)")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Network {
+    pub name: String,
+    pub nick: String,
+    pub state: State,
+    pub chats: Vec<Chat>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    Offline,
+    Connecting,
+    Online,
+    /// The connection is lost. The next attempt is at this time, in seconds since 1970.
+    Waiting {
+        until: i64,
+        reason: String,
+    },
+    /// Another attempt needs a change by the user.
+    Refused {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Chat {
+    /// The channel or the person. An empty name is the page of the network, with the texts of the server.
+    pub name: String,
+    pub is_channel: bool,
+    /// The user is in the channel. For a conversation, it is always true.
+    pub is_joined: bool,
+    pub topic: String,
+    /// The number of messages that the user has not seen.
+    pub unread: u32,
+    /// How many of these mention the user.
+    pub mentions: u32,
+    /// The last line that the user has seen.
+    pub seen: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Line {
+    pub id: i64,
+    /// Milliseconds since 1970.
+    pub time: i64,
+    pub nick: String,
+    pub kind: Kind,
+    pub text: String,
+    #[serde(default)]
+    pub is_own: bool,
+    #[serde(default)]
+    pub is_mention: bool,
+}
+
+impl Line {
+    pub const fn position(&self) -> Position {
+        Position { time: self.time, id: self.id }
+    }
+}
+
+/// The place of a line in a chat. Lines are in the order of their time, and then of their ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Position {
+    pub time: i64,
+    pub id: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    Message,
+    Action,
+    Notice,
+    Join,
+    Leave,
+    Quit,
+    Nick,
+    Kick {
+        who: String,
+    },
+    Mode,
+    Topic,
+    /// A text of the server on the page of the network.
+    Server,
+}
+
+impl Kind {
+    /// A person wrote the line, so it counts as unread.
+    pub const fn is_text(&self) -> bool {
+        matches!(self, Self::Message | Self::Action | Self::Notice)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Member {
+    pub nick: String,
+    /// The sign of the highest role, such as `@`, or an empty text.
+    pub sign: String,
+    pub is_away: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_is_one_line() {
+        let request = Request::Say {
+            network: "Test".to_owned(),
+            chat: "#rust".to_owned(),
+            text: "one\ntwo".to_owned(),
+        };
+        let line = encode(&request).unwrap();
+        assert_eq!(line.matches('\n').count(), 1);
+        assert_eq!(decode::<Request>(&line).unwrap(), request);
+    }
+
+    #[test]
+    fn a_password_stays_out_of_the_debug_text() {
+        let password = Some(Password("secret".to_owned()));
+        assert!(!format!("{password:?}").contains("secret"));
+    }
+
+    #[test]
+    fn settings_need_only_a_name_a_host_and_a_nick() {
+        let json = r#"{"name": "Test", "host": "irc.test", "nick": "ada"}"#;
+        let settings: NetworkSettings = decode(json).unwrap();
+        assert!(settings.tls && settings.connect);
+        assert_eq!(settings.port, 6697);
+        assert!(
+            decode::<NetworkSettings>(r#"{"name": "a", "host": "b", "nick": "c", "tsl": false}"#)
+                .is_err()
+        );
+    }
+}

@@ -1,0 +1,12 @@
+//! The background part of Halfop. It keeps the connections open and the history on the disk, and any
+//! number of windows can show them.
+
+pub mod command;
+pub mod connection;
+pub mod desktop;
+pub mod hub;
+pub mod mention;
+pub mod run;
+pub mod secrets;
+pub mod settings;
+pub mod store;

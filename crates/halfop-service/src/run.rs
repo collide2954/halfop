@@ -1,0 +1,338 @@
+//! Connects the hub with the servers, the windows and the system.
+
+use std::collections::HashMap;
+use std::fs::{self, DirBuilder, Permissions};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use halfop_irc::Moment;
+use halfop_link::{Notice, Password, Request};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::{Instant, sleep_until, timeout};
+
+use crate::connection::{self, Address};
+use crate::desktop;
+use crate::hub::{ConnectionId, Effect, Hub, WindowId};
+use crate::secrets::Secrets;
+use crate::settings::SettingsFile;
+use crate::store::Store;
+
+/// A message of a window is never this long.
+const LINE_LIMIT: u64 = 1024 * 1024;
+/// The time for the goodbye to all servers.
+const GOODBYE_LIMIT: Duration = Duration::from_secs(2);
+
+/// Something that happened outside the hub.
+#[derive(Debug)]
+pub enum Input {
+    Request(WindowId, Request),
+    WindowClosed(WindowId),
+    Connected(ConnectionId),
+    Received(ConnectionId, Vec<u8>),
+    Disconnected(ConnectionId, String),
+    Password(ConnectionId, Result<Option<Password>, String>),
+    /// Something that the user asked for did not work.
+    Problem(String),
+    /// The computer woke up, or its network is back.
+    Wake,
+}
+
+/// Where the background part keeps its files.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub socket: PathBuf,
+    pub history: PathBuf,
+    pub settings: PathBuf,
+}
+
+impl Paths {
+    /// The usual places of the desktop.
+    pub fn of_user() -> io::Result<Self> {
+        let missing = |name| io::Error::new(ErrorKind::NotFound, format!("{name} is not set"));
+        let folder = |name, inside: &str| {
+            let given = std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
+            given
+                .or_else(|| std::env::home_dir().map(|home| home.join(inside)))
+                .ok_or_else(|| missing("HOME"))
+        };
+        Ok(Self {
+            socket: halfop_link::socket_path().ok_or_else(|| missing("XDG_RUNTIME_DIR"))?,
+            history: folder("XDG_DATA_HOME", ".local/share")?.join("halfop/history.db"),
+            settings: folder("XDG_CONFIG_HOME", ".config")?.join("halfop/settings.toml"),
+        })
+    }
+}
+
+/// Runs until the user quits or the session ends.
+pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Result<()> {
+    let listener = listen(&paths.socket).await?;
+    let store = Store::open(&paths.history)?;
+    let file = SettingsFile::open(&paths.settings)?;
+    let hub = Hub::new(store, file, Moment::now())?;
+    let (sender, inputs) = unbounded_channel();
+    if uses_desktop {
+        tokio::spawn(desktop::watch(sender.clone()));
+    }
+    let (keyring, tasks) = unbounded_channel();
+    tokio::spawn(use_keyring(secrets, tasks, sender.clone()));
+    let runtime = Runtime {
+        hub,
+        keyring,
+        uses_desktop,
+        sender,
+        windows: HashMap::new(),
+        connections: HashMap::new(),
+        exits: false,
+    };
+    let result = runtime.run(listener, inputs).await;
+    let _ = fs::remove_file(&paths.socket);
+    result
+}
+
+/// Opens the socket. An old one stays behind after a crash, so only one that answers is in use.
+async fn listen(path: &Path) -> io::Result<UnixListener> {
+    let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    if UnixStream::connect(path).await.is_ok() {
+        return Err(io::Error::new(ErrorKind::AddrInUse, "Halfop already runs"));
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Work on the keyring. It is done in order, so a new password is stored before a login reads it.
+#[derive(Debug)]
+enum KeyringTask {
+    Load(ConnectionId, String),
+    Store(String, Password),
+    Delete(String),
+}
+
+async fn use_keyring(
+    secrets: Secrets,
+    mut tasks: UnboundedReceiver<KeyringTask>,
+    inputs: UnboundedSender<Input>,
+) {
+    while let Some(task) = tasks.recv().await {
+        let input = match task {
+            KeyringTask::Load(connection, network) => {
+                Input::Password(connection, secrets.load(&network).await)
+            }
+            KeyringTask::Store(network, password) => {
+                match secrets.store(&network, password).await {
+                    Ok(()) => continue,
+                    Err(error) => {
+                        Input::Problem(format!("The keyring did not take the password: {error}"))
+                    }
+                }
+            }
+            KeyringTask::Delete(network) => match secrets.delete(&network).await {
+                Ok(()) => continue,
+                Err(error) => {
+                    Input::Problem(format!("The keyring did not delete the password: {error}"))
+                }
+            },
+        };
+        if inputs.send(input).is_err() {
+            break;
+        }
+    }
+}
+
+struct Runtime {
+    hub: Hub,
+    keyring: UnboundedSender<KeyringTask>,
+    uses_desktop: bool,
+    sender: UnboundedSender<Input>,
+    windows: HashMap<WindowId, UnboundedSender<String>>,
+    connections: HashMap<ConnectionId, UnboundedSender<Vec<u8>>>,
+    exits: bool,
+}
+
+impl Runtime {
+    async fn run(
+        mut self,
+        listener: UnixListener,
+        mut inputs: UnboundedReceiver<Input>,
+    ) -> io::Result<()> {
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut last_window = 0;
+        self.apply();
+        while !self.exits {
+            let next = self.hub.next_tick().map(Instant::from_std);
+            let tick = async {
+                match next {
+                    Some(next) => sleep_until(next).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                Some(input) = inputs.recv() => self.handle(input),
+                window = listener.accept() => {
+                    last_window += 1;
+                    self.add_window(WindowId(last_window), window?.0);
+                }
+                () = tick => self.hub.tick(Moment::now()),
+                _ = terminate.recv() => self.quit(),
+                _ = interrupt.recv() => self.quit(),
+            }
+            self.apply();
+        }
+        self.say_goodbye(inputs).await;
+        Ok(())
+    }
+
+    fn quit(&mut self) {
+        self.hub.request(WindowId(0), Request::Quit, Moment::now());
+    }
+
+    fn handle(&mut self, input: Input) {
+        let now = Moment::now();
+        match input {
+            Input::Request(window, request) => self.hub.request(window, request, now),
+            Input::WindowClosed(window) => {
+                self.windows.remove(&window);
+                self.hub.window_closed(window);
+            }
+            Input::Connected(connection) => self.hub.connected(connection, now),
+            Input::Received(connection, bytes) => self.hub.received(connection, &bytes, now),
+            Input::Disconnected(connection, reason) => {
+                self.connections.remove(&connection);
+                self.hub.disconnected(connection, reason, now);
+            }
+            Input::Password(connection, answer) => self.hub.password(connection, answer, now),
+            Input::Problem(text) => self.hub.problem(None, None, None, text),
+            Input::Wake => self.hub.wake(now),
+        }
+    }
+
+    fn apply(&mut self) {
+        while let Some(effect) = self.hub.next_effect() {
+            match effect {
+                Effect::Notice { to, notice } => self.tell(to, &notice),
+                Effect::CloseWindow { window } => {
+                    self.windows.remove(&window);
+                }
+                Effect::Open { connection, host, port, tls } => {
+                    let address = Address { host, port, tls };
+                    let sender = connection::open(connection, address, self.sender.clone());
+                    self.connections.insert(connection, sender);
+                }
+                Effect::Send { connection, bytes } => {
+                    if let Some(sender) = self.connections.get(&connection) {
+                        // A connection that just ended reports that itself.
+                        let _ = sender.send(bytes);
+                    }
+                }
+                Effect::Close { connection } => {
+                    self.connections.remove(&connection);
+                }
+                Effect::LoadPassword { connection, network } => {
+                    let _ = self.keyring.send(KeyringTask::Load(connection, network));
+                }
+                Effect::StorePassword { network, password } => {
+                    let _ = self.keyring.send(KeyringTask::Store(network, password));
+                }
+                Effect::DeletePassword { network } => {
+                    let _ = self.keyring.send(KeyringTask::Delete(network));
+                }
+                Effect::StartAtLogin { is_on } => {
+                    if self.uses_desktop {
+                        tokio::spawn(async move {
+                            if let Err(error) = desktop::start_at_login(is_on).await {
+                                tracing::warn!(%error, "the start at login cannot be changed");
+                            }
+                        });
+                    }
+                }
+                Effect::Exit => self.exits = true,
+            }
+        }
+    }
+
+    fn tell(&mut self, to: Option<WindowId>, notice: &Notice) {
+        let line = match halfop_link::encode(notice) {
+            Ok(line) => line,
+            Err(error) => {
+                tracing::error!(%error, "a notice cannot be written");
+                return;
+            }
+        };
+        match to {
+            Some(window) => {
+                if let Some(sender) = self.windows.get(&window) {
+                    let _ = sender.send(line);
+                }
+            }
+            None => {
+                for sender in self.windows.values() {
+                    let _ = sender.send(line.clone());
+                }
+            }
+        }
+    }
+
+    fn add_window(&mut self, window: WindowId, stream: UnixStream) {
+        let (sender, mut lines) = unbounded_channel::<String>();
+        self.windows.insert(window, sender);
+        let inputs = self.sender.clone();
+        let (reader, mut writer) = stream.into_split();
+        tokio::spawn(async move {
+            while let Some(line) = lines.recv().await {
+                if writer.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let count = (&mut reader).take(LINE_LIMIT).read_line(&mut line).await;
+                if !matches!(count, Ok(count) if count > 0) {
+                    break;
+                }
+                match halfop_link::decode(&line) {
+                    Ok(request) => {
+                        if inputs.send(Input::Request(window, request)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "a window sent something unknown");
+                        break;
+                    }
+                }
+            }
+            let _ = inputs.send(Input::WindowClosed(window));
+        });
+    }
+
+    /// Waits until each server has the goodbye, or for a short time.
+    async fn say_goodbye(self, mut inputs: UnboundedReceiver<Input>) {
+        let mut open = self.connections.len();
+        drop(self.connections);
+        let _ = timeout(GOODBYE_LIMIT, async {
+            while open > 0 {
+                match inputs.recv().await {
+                    Some(Input::Disconnected(..)) => open -= 1,
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        })
+        .await;
+    }
+}
