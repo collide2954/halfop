@@ -3,6 +3,7 @@
 //! A mistake in the file does not stop Halfop. The last good settings stay in use, and nothing writes to
 //! the file until the user has repaired it.
 
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,8 @@ use std::time::SystemTime;
 use std::{fs, mem};
 
 use halfop_link::{
-    ConnectionSettings, MessageSettings, Mistake, NetworkSettings, NotificationSettings,
-    Preferences, PrivacySettings, WindowSettings, is_nick,
+    ConnectionSettings, MessageSettings, Mistake, NetworkSettings, NotificationSettings, Place,
+    Preferences, PreferencesMistake, PrivacySettings, WindowSettings, is_nick,
 };
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Table, TableLike};
@@ -36,10 +37,12 @@ type Stamp = (SystemTime, u64);
 #[derive(Debug, Default)]
 struct Good {
     document: DocumentMut,
-    content: Content,
+    networks: Vec<NetworkSettings>,
+    preferences: Preferences,
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// The file as it stands on the disk.
+#[derive(Debug, Deserialize)]
 struct Content {
     #[serde(default)]
     network: Vec<NetworkSettings>,
@@ -54,6 +57,8 @@ struct Content {
     privacy: PrivacySettings,
     #[serde(default)]
     connections: ConnectionSettings,
+    #[serde(default)]
+    shortcuts: BTreeMap<String, String>,
 }
 
 impl SettingsFile {
@@ -123,10 +128,8 @@ impl SettingsFile {
 
     fn take(&mut self, good: Good) {
         self.document = good.document;
-        let Content { network, window, messages, notifications, privacy, connections } =
-            good.content;
-        self.networks = network;
-        self.preferences = Preferences { window, messages, notifications, privacy, connections };
+        self.networks = good.networks;
+        self.preferences = good.preferences;
     }
 
     fn save_copy(&self) {
@@ -294,19 +297,23 @@ fn parse(text: &str) -> Result<Good, Wrong> {
             return Err((place, problem));
         }
     }
-    for (index, keyword) in content.notifications.keywords.iter().enumerate() {
-        if let Err(problem) = keyword.compile() {
-            let place = document
-                .get("notifications")
-                .and_then(|part| part.get("keywords")?.get(index))
-                .and_then(Item::span);
-            return Err((place, problem));
-        }
+    let Content { network, window, messages, notifications, privacy, connections, shortcuts } =
+        content;
+    let preferences =
+        Preferences { window, messages, notifications, privacy, connections, shortcuts };
+    if let Some(PreferencesMistake { place, text }) = preferences.mistake() {
+        let item = match place {
+            Place::Keyword(index) => {
+                document.get("notifications").and_then(|part| part.get("keywords")?.get(index))
+            }
+            Place::Shortcut(action) => document.get("shortcuts").and_then(|part| part.get(&action)),
+        };
+        return Err((item.and_then(Item::span), text));
     }
     let document = text
         .parse()
         .map_err(|error: toml_edit::TomlError| (error.span(), first_line(error.message())))?;
-    Ok(Good { document, content })
+    Ok(Good { document, networks: network, preferences })
 }
 
 /// The first problem in the settings of a network, with the key that has it.

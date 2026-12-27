@@ -5,9 +5,10 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::gio;
 
+use super::preferences::{larger, smaller};
 use super::{Page, Window};
 use crate::sidebar::Side;
-use crate::{about, width};
+use crate::{about, shortcuts, width};
 
 impl Window {
     pub(super) fn add_actions(self: &Rc<Self>) {
@@ -30,6 +31,7 @@ impl Window {
         action("narrower-list", |window| window.change_width(-width::STEP));
         action("wider-list", |window| window.change_width(width::STEP));
         action("next-chat", |window| window.step_pane(1));
+        action("next-unread", Self::next_unread);
         action("previous-chat", |window| window.step_pane(-1));
         action("search", |window| {
             if window.page.get() != Some(Page::Chats) || window.model.borrow().open.is_none() {
@@ -47,6 +49,10 @@ impl Window {
             people.set_active(!people.is_active());
         });
         action("settings", Self::open_settings);
+        action("shortcuts", |window| shortcuts::show(&window.frame));
+        action("larger-text", |window| window.change_text_size(larger));
+        action("smaller-text", |window| window.change_text_size(smaller));
+        action("usual-text", |window| window.change_text_size(|_| 100));
         action("close", |window| window.frame.close());
         action("about", |window| about::show(&window.frame));
     }

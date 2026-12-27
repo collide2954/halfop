@@ -328,8 +328,7 @@ impl Hub {
     }
 
     pub(super) fn change_preferences(&mut self, window: WindowId, preferences: Preferences) {
-        let mut keywords = preferences.notifications.keywords.iter();
-        let wrong = keywords.find_map(|keyword| keyword.compile().err());
+        let wrong = preferences.mistake().map(|mistake| mistake.text);
         let wrong = wrong.or_else(|| {
             self.file.set_preferences(preferences).err().map(|error| error.to_string())
         });

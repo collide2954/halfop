@@ -85,6 +85,8 @@ pub struct Window {
     setup: Setup,
     networks: Networks,
     settings: Settings,
+    /// The size of the messages, which the user can change.
+    text_size: gtk::CssProvider,
     mistake: Details,
     background: Cell<Background>,
     /// When the user replaced the background part. It is away for a moment.
@@ -267,6 +269,7 @@ impl Window {
             setup,
             networks,
             settings: Window::settings(weak),
+            text_size: text_size(),
             background: Cell::default(),
             restart: Cell::default(),
             last: RefCell::default(),
@@ -1500,6 +1503,16 @@ impl Window {
     }
 }
 
+/// The style that changes only the size of the messages and of the text in the field.
+fn text_size() -> gtk::CssProvider {
+    let provider = gtk::CssProvider::new();
+    if let Some(display) = gtk::gdk::Display::default() {
+        let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
+        gtk::style_context_add_provider_for_display(&display, &provider, priority);
+    }
+    provider
+}
+
 /// The name of the message field of a chat.
 fn field_hint(place: &Place) -> String {
     if place.chat.is_empty() {
@@ -1582,6 +1595,7 @@ fn menu_bar() -> adw::HeaderBar {
     menu.append_section(None, &end);
     let help = gio::Menu::new();
     help.append(Some(&gettext("_Settings")), Some("win.settings"));
+    help.append(Some(&gettext("_Keyboard Shortcuts")), Some("win.shortcuts"));
     help.append(Some(&gettext("_About Halfop")), Some("win.about"));
     menu.append_section(None, &help);
     let button = gtk::MenuButton::builder()

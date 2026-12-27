@@ -7,6 +7,7 @@ use gettextrs::{gettext, ngettext};
 
 use crate::color::Theme;
 use crate::menu::Menu;
+use crate::shortcuts::{Changes, hint, of};
 use crate::{address, lists, text};
 
 #[derive(Debug)]
@@ -61,7 +62,7 @@ impl Header {
             .child(&count)
             .css_classes(["flat", "people"])
             .visible(false)
-            .tooltip_text(gettext("Members (F9)"))
+            .tooltip_text(gettext("Members"))
             .build();
         let menu = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
@@ -71,7 +72,7 @@ impl Header {
         menu.update_property(&[gtk::accessible::Property::Label(&gettext("Chat Menu"))]);
         let search = gtk::ToggleButton::builder()
             .icon_name("system-search-symbolic")
-            .tooltip_text(gettext("Search (Ctrl+F)"))
+            .tooltip_text(gettext("Search"))
             .build();
         search.update_property(&[gtk::accessible::Property::Label(&gettext("Search"))]);
         let bar = adw::HeaderBar::builder().show_title(false).build();
@@ -112,6 +113,14 @@ impl Header {
             self.menu.update_property(&[gtk::accessible::Property::Label(&menu.title())]);
         }
         self.shown.replace(menu);
+    }
+
+    /// Names the keys of the user in the hints.
+    pub fn show_keys(&self, changes: &Changes) {
+        let people = hint(&gettext("Members"), of(changes, "members").as_ref());
+        self.people.set_tooltip_text(Some(&people));
+        let search = hint(&gettext("Search"), of(changes, "search").as_ref());
+        self.search.set_tooltip_text(Some(&search));
     }
 
     /// Shows how many people are there. A place without people has no button for them.

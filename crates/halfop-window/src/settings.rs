@@ -5,11 +5,12 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use halfop_link::{CopyFormat, Network, Preferences, Request, WhenClosed};
+use halfop_link::{CopyFormat, Network, Preferences, Request, TEXT_SIZES, WhenClosed};
 
 use crate::form;
 
 mod keywords;
+mod shortcuts;
 
 use keywords::Keywords;
 
@@ -23,6 +24,8 @@ pub struct Handlers {
     /// Passes a request to the background part.
     pub send: Box<dyn Fn(Request)>,
     pub add_network: Box<dyn Fn()>,
+    /// Takes the shortcuts away while the user chooses new ones, or gives them back.
+    pub pause_shortcuts: Box<dyn Fn(bool)>,
     /// Asks whether to delete all data.
     pub delete_all: Box<dyn Fn()>,
     /// Opens the form of a network.
@@ -87,6 +90,7 @@ impl Settings {
         dialog.add(&notifications(&rows, &keywords.group));
         dialog.add(&privacy(&rows));
         dialog.add(&connections(&rows, &network_rows.group));
+        dialog.add(&shortcuts::page(&rows));
         // The search of the library knows only the groups that are visible when their page comes into the dialog.
         for group in rows.advanced.take() {
             group.set_visible(false);
@@ -282,7 +286,12 @@ fn messages(rows: &Rc<Rows>) -> adw::PreferencesPage {
         &gettext("12 colors that stay different for people who see red or green poorly"),
         |preferences| &mut preferences.messages.few_colors,
     );
-    page.add(&group("", &[monospace.upcast_ref(), few_colors.upcast_ref()]));
+    let size = rows.choice(
+        &gettext("Text si_ze"),
+        TEXT_SIZES.into_iter().map(|size| (size, format!("{size}%"))).collect(),
+        |preferences| &mut preferences.messages.text_size,
+    );
+    page.add(&group("", &[size.upcast_ref(), monospace.upcast_ref(), few_colors.upcast_ref()]));
     let copy = rows.choice(
         &gettext("_Copy of several messages"),
         vec![
@@ -327,10 +336,8 @@ fn privacy(rows: &Rc<Rows>) -> adw::PreferencesPage {
         &mut preferences.privacy.quit_text
     });
     add_advanced(rows, &page, &[quit.upcast_ref()]);
-    let delete = adw::ButtonRow::builder()
-        .title(gettext("_Delete All Data…"))
-        .use_underline(true)
-        .build();
+    let delete =
+        adw::ButtonRow::builder().title(gettext("_Delete All Data…")).use_underline(true).build();
     delete.add_css_class("destructive-action");
     let handlers = Rc::clone(&rows.handlers);
     delete.connect_activated(move |_| (handlers.delete_all)());

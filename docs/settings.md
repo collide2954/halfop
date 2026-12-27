@@ -31,9 +31,17 @@ Halfop does not tell others that you are typing until you allow it. "Message whe
 
 A click on a network opens its settings. Below the networks, you decide what happens when the window closes, and whether Halfop starts when you log in.
 
+## Shortcuts
+
+A click on a shortcut asks for its new keys. `Backspace` leaves the action without keys, and the arrow beside a changed shortcut brings the usual keys back. If another action has the keys already, Halfop names it and takes them from there after you confirm.
+
+A shortcut needs `Ctrl`, `Alt` or `Super`, or is a function key. Some keys always do the same, such as `Ctrl+C`, `Ctrl+V` and `Alt+1` to `Alt+9`. `Ctrl+?` shows all keys.
+
+`Ctrl++` and `Ctrl+-` change the size of the messages, and `Ctrl+0` resets it. The rest of the window follows the text size of the desktop.
+
 ## The settings file
 
-All settings are in `~/.config/halfop/settings.toml`. You can change them there while Halfop runs. It keeps your comments, and tells you the line of a mistake. Passwords are not in this file, because the keyring of the desktop has them.
+All settings are in `~/.config/halfop/settings.toml`. You can change them there while Halfop runs. It keeps your comments, and tells you the line of a mistake. Passwords are not in this file, because the keyring of the desktop has them. An empty text takes a shortcut away.
 
 ```toml
 [messages]
@@ -57,4 +65,8 @@ quit-text = "Bye"
 
 [connections]
 start-at-login = false
+
+[shortcuts]
+search = "Ctrl+J"
+mark-all-as-read = ""
 ```

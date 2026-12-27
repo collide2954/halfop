@@ -5,7 +5,9 @@
 
 pub mod commands;
 pub mod length;
+pub mod shortcuts;
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Formatter};
 use std::path::PathBuf;
 
@@ -445,6 +447,39 @@ pub struct Preferences {
     pub notifications: NotificationSettings,
     pub privacy: PrivacySettings,
     pub connections: ConnectionSettings,
+    /// The keys that the user chose for the actions in [`shortcuts::ACTIONS`]. An empty text means none.
+    pub shortcuts: BTreeMap<String, String>,
+}
+
+impl Preferences {
+    /// The first mistake, for which these settings cannot be used.
+    pub fn mistake(&self) -> Option<PreferencesMistake> {
+        let keywords = self.notifications.keywords.iter().enumerate();
+        let keyword = keywords
+            .filter_map(|(index, keyword)| Some((index, keyword.compile().err()?)))
+            .map(|(index, text)| PreferencesMistake { place: Place::Keyword(index), text })
+            .next();
+        keyword.or_else(|| {
+            let wrong = shortcuts::all(&self.shortcuts).err()?;
+            Some(PreferencesMistake { place: Place::Shortcut(wrong.action), text: wrong.text })
+        })
+    }
+}
+
+/// A mistake in the settings that belong to no network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreferencesMistake {
+    pub place: Place,
+    pub text: String,
+}
+
+/// The setting with a mistake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The number of the keyword.
+    Keyword(usize),
+    /// The name of the action.
+    Shortcut(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -470,6 +505,8 @@ pub struct MessageSettings {
     pub monospace: bool,
     /// Few colors for nicks, which stay different for people who see red or green poorly.
     pub few_colors: bool,
+    /// The size of the messages in percent of the usual one.
+    pub text_size: u16,
     /// Shows typed signs such as `:)` as emoji.
     pub emoji: bool,
     pub copy: CopyFormat,
@@ -477,9 +514,18 @@ pub struct MessageSettings {
 
 impl Default for MessageSettings {
     fn default() -> Self {
-        Self { monospace: false, few_colors: false, emoji: true, copy: CopyFormat::default() }
+        Self {
+            monospace: false,
+            few_colors: false,
+            text_size: 100,
+            emoji: true,
+            copy: CopyFormat::default(),
+        }
     }
 }
+
+/// The sizes of the text that the user can go through.
+pub const TEXT_SIZES: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
 
 /// What a copy of several messages has in each line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

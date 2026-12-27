@@ -38,6 +38,7 @@ mod selection;
 mod sending;
 mod settings;
 mod setup;
+mod shortcuts;
 mod sidebar;
 mod status;
 mod suggestions;
@@ -82,23 +83,8 @@ fn main() -> glib::ExitCode {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_label_select_on_focus(false);
         }
-        // Both close the window, and the user has decided whether the connections stay.
-        app.set_accels_for_action("win.close", &["<Control>w", "<Control>q"]);
-        for (action, keys) in [
-            ("win.next-chat", "<Alt>Down"),
-            ("win.previous-chat", "<Alt>Up"),
-            ("win.move-chat-up", "<Alt><Shift>Up"),
-            ("win.move-chat-down", "<Alt><Shift>Down"),
-            ("win.narrower-list", "<Alt><Shift>Left"),
-            ("win.wider-list", "<Alt><Shift>Right"),
-            ("win.mark-all-as-read", "<Shift>Escape"),
-            ("win.members", "F9"),
-            ("win.jump", "<Control>k"),
-            ("win.search", "<Control>f"),
-            ("win.settings", "<Control>comma"),
-        ] {
-            app.set_accels_for_action(action, &[keys]);
-        }
+        // The settings of the user come a moment later from the background part.
+        shortcuts::apply(app, &shortcuts::Changes::new());
         for number in 1..=9 {
             let keys = [format!("<Alt>{number}"), format!("<Alt>KP_{number}")];
             let action = format!("win.open-pin(uint32 {number})");

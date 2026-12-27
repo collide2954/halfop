@@ -84,6 +84,25 @@ impl Window {
         });
     }
 
+    /// Opens the next chat with something new, from the top of the list. What is for the user comes first.
+    pub(super) fn next_unread(self: &Rc<Self>) {
+        let next = {
+            let model = self.model.borrow();
+            let open = model.open.as_ref().map(|open| &open.place);
+            // A folded chat stands behind those that are visible.
+            let mut places = self.listed();
+            let folded: Vec<_> = model.places().filter(|place| !places.contains(place)).collect();
+            places.extend(folded);
+            next_news(&places, open, |place| model.chat(place).map_or_default(sidebar::News::of))
+        };
+        let Some(place) = next else {
+            self.notices().add_toast(adw::Toast::new(&gettext("Nothing new")));
+            return;
+        };
+        self.start_chat(place, None);
+        self.enter_chat();
+    }
+
     /// Opens one of the pinned chats. The first one has the number 1.
     pub(super) fn connect_pins(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -202,4 +221,14 @@ impl Window {
         });
         self.notices().add_toast(toast);
     }
+}
+/// The chat that `Alt+A` opens, apart from the one that is open.
+fn next_news(
+    places: &[Place],
+    open: Option<&Place>,
+    news: impl Fn(&Place) -> sidebar::News,
+) -> Option<Place> {
+    let others = || places.iter().filter(|place| Some(*place) != open);
+    let for_user = others().find(|place| news(place).count > 0);
+    for_user.or_else(|| others().find(|place| news(place).unread > 0)).cloned()
 }

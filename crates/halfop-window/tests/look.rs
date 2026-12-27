@@ -9,6 +9,7 @@
 mod people;
 mod systemd;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -615,6 +616,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
     scenes.extend(settings_scenes(&full));
+    scenes.extend(shortcut_scenes(&full));
     scenes.extend(crash_scenes(&full));
     scenes.extend(closing_scenes(&full));
     scenes.extend(search_scenes(&full));
@@ -704,15 +706,54 @@ fn crash_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+const OPEN_SETTINGS: &[&str] = &["key", "ctrl+comma"];
+/// The display of the test has no compositor, so the window has its border inside. The settings need all of 360 pixels.
+const WIDER: [Look; 6] = {
+    let mut looks = LOOKS;
+    looks[5].size.0 += 10;
+    looks
+};
+
+/// The shortcuts, and the size of the text that some of them change.
+fn shortcut_scenes(full: &Scene) -> Vec<Scene> {
+    let mut large = Preferences::default();
+    large.messages.text_size = 150;
+    let shortcuts = BTreeMap::from([("search".to_owned(), "Ctrl+J".to_owned())]);
+    let changed = Preferences { shortcuts, ..Preferences::default() };
+    vec![
+        Scene {
+            name: "settings-shortcuts",
+            looks: &WIDER,
+            steps: &[OPEN_SETTINGS, &["key", "alt+s"], &AWAY],
+            preferences: changed.clone(),
+            ..full.clone()
+        },
+        Scene {
+            name: "shortcut",
+            looks: BOTH,
+            // The first row is the jump to a chat, and the search has these keys.
+            steps: &[
+                OPEN_SETTINGS,
+                &["key", "alt+s"],
+                &["key", "Tab", "Return"],
+                &["key", "ctrl+j"],
+                &AWAY,
+            ],
+            preferences: changed,
+            ..full.clone()
+        },
+        Scene {
+            name: "shortcuts",
+            looks: BOTH,
+            steps: &[&["key", "ctrl+question"], &AWAY],
+            ..full.clone()
+        },
+        Scene { name: "large-text", looks: &LOOKS, preferences: large, ..full.clone() },
+    ]
+}
+
 /// The pages of the settings, and what the settings change in a chat.
 fn settings_scenes(full: &Scene) -> Vec<Scene> {
-    const OPEN: &[&str] = &["key", "ctrl+comma"];
-    /// The display of the test has no compositor, so the window has its border inside. The settings need all of 360 pixels.
-    const WIDER: [Look; 6] = {
-        let mut looks = LOOKS;
-        looks[5].size.0 += 10;
-        looks
-    };
     let mut preferences = Preferences::default();
     let keyword = |text: &str| Keyword { text: text.to_owned(), ..Keyword::default() };
     let libera = Some("Libera.Chat".to_owned());
@@ -727,36 +768,47 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
     other.messages.monospace = true;
     other.messages.few_colors = true;
     vec![
-        Scene { name: "settings", looks: &WIDER, steps: &[OPEN, &AWAY], ..settings.clone() },
+        Scene {
+            name: "settings",
+            looks: &WIDER,
+            steps: &[OPEN_SETTINGS, &AWAY],
+            ..settings.clone()
+        },
         Scene {
             name: "settings-advanced",
             looks: BOTH,
-            steps: &[OPEN, &["key", "alt+a"], &AWAY],
+            steps: &[OPEN_SETTINGS, &["key", "alt+a"], &AWAY],
             ..settings.clone()
         },
         Scene {
             name: "settings-notifications",
             looks: &WIDER,
-            steps: &[OPEN, &["key", "alt+o"], &AWAY],
+            steps: &[OPEN_SETTINGS, &["key", "alt+o"], &AWAY],
             ..settings.clone()
         },
         Scene {
             name: "settings-privacy",
             looks: BOTH,
-            steps: &[OPEN, &["key", "alt+p"], &AWAY],
+            steps: &[OPEN_SETTINGS, &["key", "alt+p"], &AWAY],
             ..settings.clone()
         },
         Scene {
             name: "delete",
             looks: BOTH,
-            steps: &[OPEN, &["key", "alt+p"], &["key", "alt+d"], &["type", "Delete"], &AWAY],
+            steps: &[
+                OPEN_SETTINGS,
+                &["key", "alt+p"],
+                &["key", "alt+d"],
+                &["type", "Delete"],
+                &AWAY,
+            ],
             ..settings.clone()
         },
         Scene {
             name: "deleting",
             looks: ONE,
             steps: &[
-                OPEN,
+                OPEN_SETTINGS,
                 &["key", "alt+p"],
                 &["key", "alt+d"],
                 // The button works only with the word.
@@ -770,13 +822,13 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "settings-networks",
             looks: &WIDER,
-            steps: &[OPEN, &["key", "alt+w"], &AWAY],
+            steps: &[OPEN_SETTINGS, &["key", "alt+w"], &AWAY],
             ..settings.clone()
         },
         Scene {
             name: "settings-search",
             looks: BOTH,
-            steps: &[OPEN, &["type", "when"], &AWAY],
+            steps: &[OPEN_SETTINGS, &["type", "when"], &AWAY],
             rest: Duration::from_secs(1),
             ..settings.clone()
         },
@@ -784,7 +836,7 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
             name: "keyword",
             looks: BOTH,
             steps: &[
-                OPEN,
+                OPEN_SETTINGS,
                 &["key", "alt+o"],
                 &["key", "alt+d"],
                 &["type", "[0-9"],

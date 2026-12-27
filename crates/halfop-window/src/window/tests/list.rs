@@ -1,6 +1,6 @@
 //! Tests of the list with pinned, detached and quiet chats.
 
-use halfop_link::{Mute, Section};
+use halfop_link::{Mute, Preferences, Section};
 
 use super::*;
 
@@ -41,6 +41,70 @@ fn button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
 
 fn arranged(chat: &str, section: Section) -> Vec<Request> {
     vec![Request::Arrange { network: "Test".to_owned(), chat: chat.to_owned(), section }]
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_next_chat_with_news_is_first_one_for_the_user() {
+    let stage = Stage::new();
+    let news = |name: &str, unread, mentions, section| Notice::Chat {
+        network: "Test".to_owned(),
+        chat: Chat { unread, mentions, section, ..chat(name) },
+    };
+    stage.tell(news("#gtk", 3, 0, Section::Network));
+    stage.tell(news("#rust", 5, 0, Section::Detached));
+    stage.tell(news("#bugs", 2, 1, Section::Network));
+    frames(&stage.window.frame, 5);
+    let open = || stage.window.place_in(Pane::Chat).unwrap().chat;
+    let next = || WidgetExt::activate_action(&stage.window.frame, "win.next-unread", None).unwrap();
+    next();
+    assert_eq!(open(), "#bugs", "somebody mentions the user there");
+    stage.tell(news("#bugs", 0, 0, Section::Network));
+    next();
+    assert_eq!(open(), "#gtk");
+    stage.tell(news("#gtk", 0, 0, Section::Network));
+    // A detached channel has news only with a mention.
+    next();
+    assert_eq!(open(), "#gtk", "nothing is new");
+    stage.window.fold(|memory| &mut memory.folded_networks, "Test");
+    stage.tell(news("#bugs", 1, 0, Section::Network));
+    next();
+    assert_eq!(open(), "#bugs", "also in a folded network");
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_user_changes_the_size_of_the_messages() {
+    let stage = Stage::new();
+    let size = || {
+        let requests = stage.asked();
+        requests.into_iter().rev().find_map(|request| match request {
+            Request::ChangePreferences { preferences } => Some(preferences),
+            _ => None,
+        })
+    };
+    let press = |action: &str| {
+        WidgetExt::activate_action(&stage.window.frame, &format!("win.{action}"), None).unwrap();
+    };
+    press("larger-text");
+    assert_eq!(size(), None, "nobody could keep it yet");
+    stage.tell(Notice::Preferences { preferences: Preferences::default() });
+    let height = || {
+        frames(&stage.window.frame, 5);
+        find::<gtk::TextView>(stage.window.conversation.column.upcast_ref()).unwrap().height()
+    };
+    let usual = height();
+    for (action, expected) in
+        [("larger-text", 110), ("larger-text", 125), ("smaller-text", 110), ("usual-text", 100)]
+    {
+        press(action);
+        let preferences = size().unwrap();
+        assert_eq!(preferences.messages.text_size, expected);
+        stage.tell(Notice::Preferences { preferences });
+        assert_eq!(height() > usual, expected > 100, "{expected}");
+    }
+    press("usual-text");
+    assert_eq!(size(), None, "it is already so");
 }
 
 #[gtk::test]
