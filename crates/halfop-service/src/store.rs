@@ -585,13 +585,15 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
     let (mut copied, mut missing, mut start, mut empty) = (0, 0, 0, 0);
     while start < end_of_all && empty < MOST_EMPTY {
         let end = start + STEP;
-        let count = if let Ok(count) = copy_lines(&old, &change, &columns, start, end) {
+        // SQLite can end at a broken place without an error, so only a full step has all its rows.
+        let whole = copy_lines(&old, &change, &columns, start + 1, end).ok();
+        let count = if let Some(count) = whole.filter(|count| i64::try_from(*count) == Ok(STEP)) {
             count
         } else {
             // One broken place hides the rows around it, so each row gets its own attempt.
-            let mut count = 0;
-            for id in start..end.min(end_of_all) {
-                match copy_lines(&old, &change, &columns, id, id + 1) {
+            let mut count = whole.unwrap_or_default();
+            for id in start + 1..=end.min(end_of_all) {
+                match copy_lines(&old, &change, &columns, id, id) {
                     Ok(one) => count += one,
                     Err(_) => missing += 1,
                 }
@@ -647,7 +649,7 @@ fn copy_lines(
 ) -> Result<u64> {
     let names = columns.join(", ");
     let mut rows =
-        old.prepare_cached(&format!("SELECT {names} FROM line WHERE id > ?1 AND id <= ?2"))?;
+        old.prepare_cached(&format!("SELECT {names} FROM line WHERE id BETWEEN ?1 AND ?2"))?;
     let rows = rows.query_map([start, end], |row| values(row, columns.len()))?;
     let rows = rows.collect::<Result<Vec<_>>>()?;
     let mut insert = new.prepare_cached(&insertion("line", columns))?;
