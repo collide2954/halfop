@@ -50,12 +50,15 @@ pub enum Row {
         text: String,
         /// The ID of the first line, which names the row.
         first: i64,
+        is_start: bool,
     },
     Note {
         time: String,
         exact_time: String,
         text: String,
         is_problem: bool,
+        /// No other event is directly above, so a space divides the row from the messages.
+        is_start: bool,
     },
 }
 
@@ -122,6 +125,7 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
         let shown_time = if this_minute == minute { String::new() } else { this_minute.clone() };
         minute = this_minute;
         let exact_time = clock.exact(time);
+        let is_start = !matches!(rows.last(), Some(Row::People { .. } | Row::Note { .. }));
         // A row of people ends with its day.
         let people: Vec<_> =
             people.into_iter().take_while(|line| clock.day(line.time) == day).collect();
@@ -129,7 +133,13 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
             rest = &rest[people.len()..];
             writer = None;
             let text = if opened.contains(&first.id) { names(&people) } else { summary(&people) };
-            rows.push(Row::People { time: shown_time, exact_time, text, first: first.id });
+            rows.push(Row::People {
+                time: shown_time,
+                exact_time,
+                text,
+                first: first.id,
+                is_start,
+            });
             continue;
         }
         rest = &rest[1..];
@@ -149,12 +159,24 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
             Item::Line(line) => {
                 writer = None;
                 let text = note(line);
-                rows.push(Row::Note { time: shown_time, exact_time, text, is_problem: false });
+                rows.push(Row::Note {
+                    time: shown_time,
+                    exact_time,
+                    text,
+                    is_problem: false,
+                    is_start,
+                });
             }
             Item::Problem { text, .. } => {
                 writer = None;
                 let text = text.clone();
-                rows.push(Row::Note { time: shown_time, exact_time, text, is_problem: true });
+                rows.push(Row::Note {
+                    time: shown_time,
+                    exact_time,
+                    text,
+                    is_problem: true,
+                    is_start,
+                });
             }
         }
     }

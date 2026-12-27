@@ -1,55 +1,67 @@
 /* The rules for these values are in docs/design.md, and src/design.rs checks them. */
 
-:root { --text: #333338; --quiet: #5f5f64; }
+/* `--raised` is the part of the text color in a gray field, and `--pill` is the part of the accent below white text. */
+:root { --text: #333338; --quiet: #5f5f64; --raised: 10%; --pill: 78%; --frame: transparent; }
 @media (prefers-color-scheme: dark) { :root { --text: #ffffff; --quiet: #a5a5ab; } }
-@media (prefers-contrast: more) { :root { --text: #000006; --quiet: #434347; } }
+@media (prefers-contrast: more) { :root { --text: #000006; --quiet: #434347; --raised: 5%; --pill: 55%; --frame: color-mix(in srgb, currentColor 50%, transparent); } }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) { :root { --text: #ffffff; --quiet: #c9c9ce; } }
 
 /* The text of the library is transparent, and so are the links in it. */
-.chats, .messages, .members, .field, .status, .form { color: var(--text); }
+.chats, .messages, .members, .field, .status, .form, .full-topic { color: var(--text); }
 .quiet { color: var(--quiet); }
 .name { font-weight: 600; }
 
-/* The columns of the messages and of the field below them. */
-.time { min-width: 3em; font-size: 0.9em; font-feature-settings: "tnum"; }
-.twelve .time { min-width: 4.5em; }
-.nick { min-width: 8em; font-weight: 600; }
-.narrow .nick { min-width: 5em; }
-
-.messages { background: var(--view-bg-color); }
+/* The conversation. Nicks, notes and the field start at one edge, 24 pixels from the side. */
+.conversation { background: var(--view-bg-color); }
+.messages { background: none; padding: 12px 0 6px 0; }
 .messages > row { padding: 0; min-height: 0; border-radius: 0; }
-.messages .line { padding: 1px 12px; }
-.messages > row:first-child .line { padding: 6px 12px 1px 12px; }
 .messages > row:hover { background: none; }
-.messages .day { padding: 12px 12px 3px 12px; }
-.messages > row:first-child .day { padding: 6px 12px 3px 12px; }
-.messages .mention { background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
-.messages .mark { min-height: 1px; background: var(--accent-bg-color); margin: 6px 0; }
-.messages link { color: var(--accent-color); }
+.line { margin: 0 12px; padding: 1px 12px; line-height: 1.1; }
+.line.start { margin-top: 6px; }
+.line.mention { border-radius: 6px; background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
+.line link, .full-topic link { color: var(--accent-color); }
+.nick { min-width: 7em; font-weight: 600; }
+.narrow .nick { min-width: 5em; }
+.time { font-size: 0.82em; font-feature-settings: "tnum"; }
 
-.field { padding: 6px 12px; border-top: 1px solid var(--border-color); background: var(--view-bg-color); }
+.empty { margin: 24px; }
+
+.rule { margin: 18px 24px 6px 24px; font-size: 0.82em; font-weight: 600; }
+.rule.new { margin: 12px 24px 0 24px; color: var(--accent-color); }
+.rule.new > separator { background-color: var(--accent-bg-color); }
+
+.field, .status { padding: 6px 12px; border-radius: 9px; }
+.field, .status { background: color-mix(in srgb, currentColor var(--raised), transparent); outline: 1px solid var(--frame); outline-offset: -1px; }
+.field { margin: 6px 12px 12px 12px; }
+.field .nick { min-width: 0; padding: 2px 0; }
+.field label { padding: 2px 0; }
+.field textview { padding: 2px 0; }
 .field textview, .field textview text { background: none; }
 
-.status { padding: 3px 12px; border-bottom: 1px solid var(--border-color); background: var(--view-bg-color); }
+.status { margin: 6px 12px; }
 .action { min-height: 0; padding: 0 6px; font-weight: 600; color: var(--accent-color); }
 .topic > button { font-weight: normal; }
 .form dropdown > button { font-weight: normal; }
 .form checkbutton { padding: 3px 0; }
 
-.chats { padding: 0; }
-.chats > row { min-height: 0; padding: 3px 12px; margin: 0 6px; }
-.chats > row.network { margin: 12px 6px 0 6px; }
-.chats > row.network:first-child { margin: 0 6px; }
-.chats .count { font-size: 0.9em; font-feature-settings: "tnum"; }
-.chats .unread { font-weight: 600; }
-.chats .count.mention { color: var(--accent-color); }
+/* The rows keep the shape that they have in other apps, and are a little lower. */
+.chats > row { min-height: 30px; padding: 0 12px; }
+.chats > row.network { min-height: 24px; margin-top: 12px; font-size: 0.82em; font-weight: 600; }
+.chats > row.network:first-child { margin-top: 0; }
+/* The gray of a selected row is too close to the quiet text. */
+.chats > row:selected .quiet { color: var(--text); }
+.sign { min-width: 16px; }
+.unread { font-weight: 600; }
+.count { padding: 1px 6px; border-radius: 9px; font-size: 0.82em; font-weight: 600; font-feature-settings: "tnum"; }
+.count { background: color-mix(in srgb, currentColor var(--raised), transparent); }
+.count.mention { color: white; background: color-mix(in srgb, var(--accent-bg-color) var(--pill), black); }
 
-/* The count stands above the nicks, which follow a column for the sign of the role. */
-.people .count { padding: 6px 12px 3px 12px; font-size: 0.9em; }
-.members { background: none; }
-.members > row { min-height: 0; padding: 1px 12px; }
+.members { background: none; padding: 6px 0; }
+.members > row { min-height: 0; padding: 0 18px; }
 .members > row:hover { background: none; }
-.members .sign { min-width: 0.9em; }
+.members label { min-height: 24px; }
+.members .role { margin-top: 12px; font-size: 0.82em; font-weight: 600; }
+.members > row:first-child .role { margin-top: 0; }
 
 /* Colors for people: 12 hues in two lightnesses. */
 .person-0 { color: #b23e46; }

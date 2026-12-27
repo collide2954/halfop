@@ -37,17 +37,14 @@ impl Field {
             .build();
         let text = gtk::Overlay::builder().child(&scroll).build();
         text.add_overlay(&hint);
-        // The same columns as in the messages, so that the texts line up.
-        let time = gtk::Label::builder().css_classes(["time"]).build();
+        // The nick stands at the edge, and a long one leaves space for the text.
         let nick = gtk::Label::builder()
-            .xalign(1.0)
             .valign(gtk::Align::Start)
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(1)
+            .max_width_chars(16)
             .build();
-        let area = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let area = gtk::Box::builder().spacing(12).build();
         area.add_css_class("field");
-        area.append(&time);
         area.append(&nick);
         area.append(&text);
         let shown = hint.clone();

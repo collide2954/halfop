@@ -15,12 +15,14 @@ use crate::link::{self, Event, Link};
 use crate::lists::{self, List, after_layout};
 use crate::login;
 use crate::model::{Change, Model, Place};
-use crate::rows::{Clock, Row, rows};
+use crate::rows::{Clock, rows};
 use crate::setup::{self, Setup};
 use crate::sidebar::Sidebar;
 use crate::status::Status;
 
 /// The distance to the end, in pixels, at which the user still reads the newest messages.
+/// The widest conversation. Longer lines are hard to read.
+const CHAT_WIDTH: i32 = 900;
 const NEAR: f64 = 24.0;
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
@@ -41,8 +43,9 @@ pub struct Window {
     header: Header,
     messages: List,
     scroll: gtk::ScrolledWindow,
-    members: List,
-    member_count: gtk::Label,
+    /// Stands in place of the messages while there are none.
+    empty: gtk::Label,
+    members: lists::Members,
     field: Field,
     setup: Setup,
     /// The form for a further network, while it is open.
@@ -103,7 +106,12 @@ impl Window {
         let sender = link.clone();
         let setup = Setup::new(move |request| sender.send(request));
 
-        let scroll = scrolled(&messages.view);
+        let scroll = conversation(&messages.view);
+        let empty = gtk::Label::builder()
+            .label(gettext("No messages yet"))
+            .css_classes(["empty", "quiet"])
+            .visible(false)
+            .build();
         let typed = weak.clone();
         let field = Field::new(move || {
             if let Some(window) = typed.upgrade() {
@@ -120,22 +128,13 @@ impl Window {
         };
         let (status, blank) = (Status::line(press(weak)), Status::page(press(weak)));
         blank.show(&gettext("Starting…"), None);
-        let member_count =
-            gtk::Label::builder().xalign(0.0).css_classes(["count", "quiet"]).build();
-        let people_side =
-            column(&[member_count.upcast_ref(), scrolled(&members.view).upcast_ref()]);
-        people_side.add_css_class("people");
         let side = adw::OverlaySplitView::builder()
             .sidebar_position(gtk::PackType::End)
             .min_sidebar_width(150.0)
             .max_sidebar_width(200.0)
             .sidebar_width_fraction(0.2)
-            .content(&column(&[
-                status.area.upcast_ref(),
-                scroll.upcast_ref(),
-                field.area.upcast_ref(),
-            ]))
-            .sidebar(&people_side)
+            .content(&chat_column(&status.area, &scroll, &empty, &field.area))
+            .sidebar(&scrolled(&members.view))
             .build();
         let header = Header::new();
         let chat_view = toolbar_view(&[header.bar.upcast_ref()], &side);
@@ -168,8 +167,8 @@ impl Window {
             header,
             messages,
             scroll,
+            empty,
             members,
-            member_count,
             field,
             setup,
             dialog: RefCell::default(),
@@ -528,18 +527,12 @@ impl Window {
         let rows = {
             let model = self.model.borrow();
             model.open.as_ref().map_or_else(Vec::new, |open| {
-                if open.is_ready && open.items.is_empty() {
-                    return vec![Row::Note {
-                        time: String::new(),
-                        exact_time: String::new(),
-                        text: gettext("No messages yet"),
-                        is_problem: false,
-                    }];
-                }
                 rows(&open.items, Some(open.seen), &open.opened, &self.clock.borrow())
             })
         };
         self.messages.show(&rows);
+        let is_ready = self.model.borrow().open.as_ref().is_some_and(|open| open.is_ready);
+        self.empty.set_visible(is_ready && rows.is_empty());
         if self.follows.get() {
             self.go_to_end();
         }
@@ -605,11 +598,8 @@ impl Window {
         let model = self.model.borrow();
         let members = model.open.as_ref().map_or(&[][..], |open| &open.members);
         self.members.show(members);
-        let number = u32::try_from(members.len()).unwrap_or(u32::MAX);
-        let text = gettextrs::ngettext("%d member", "%d members", number);
-        self.member_count.set_text(&text.replace("%d", &number.to_string()));
         // An area without people would be an empty column.
-        self.header.people.set_visible(number > 0);
+        self.header.people.set_visible(!members.is_empty());
         self.show_side();
     }
 
@@ -677,11 +667,44 @@ fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
         .build()
 }
 
-fn column(children: &[&gtk::Widget]) -> gtk::Box {
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    for child in children {
-        column.append(*child);
-    }
+/// The scrolled messages. A short conversation stands directly above the field, as a long one does.
+fn conversation(messages: &gtk::ListView) -> gtk::ScrolledWindow {
+    let clamp = adw::ClampScrollable::builder()
+        .maximum_size(CHAT_WIDTH)
+        .tightening_threshold(CHAT_WIDTH)
+        .child(messages)
+        .build();
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .vexpand(true)
+        .valign(gtk::Align::End)
+        .child(&clamp)
+        .build()
+}
+
+fn chat_column(
+    status: &gtk::Box,
+    messages: &gtk::ScrolledWindow,
+    empty: &gtk::Label,
+    field: &gtk::Box,
+) -> gtk::Box {
+    let clamp = |child: &gtk::Box| {
+        adw::Clamp::builder()
+            .maximum_size(CHAT_WIDTH)
+            .tightening_threshold(CHAT_WIDTH)
+            .child(child)
+            .build()
+    };
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["conversation"])
+        .build();
+    column.append(&clamp(status));
+    let middle = gtk::Overlay::builder().vexpand(true).child(messages).build();
+    middle.add_overlay(empty);
+    column.append(&middle);
+    column.append(&clamp(field));
     column
 }
 
@@ -733,7 +756,14 @@ fn menu_bar() -> adw::HeaderBar {
         .tooltip_text(gettext("Menu"))
         .build();
     button.update_property(&[gtk::accessible::Property::Label(&gettext("Menu"))]);
+    let add = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .action_name("win.add-network")
+        .tooltip_text(gettext("Add a Network"))
+        .build();
+    add.update_property(&[gtk::accessible::Property::Label(&gettext("Add a Network"))]);
     let bar = adw::HeaderBar::new();
+    bar.pack_start(&add);
     bar.pack_end(&button);
     bar
 }

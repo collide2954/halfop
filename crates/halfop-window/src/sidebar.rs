@@ -12,9 +12,20 @@ use crate::model::Place;
 #[derive(Clone, Debug)]
 pub struct Sidebar {
     pub list: gtk::ListBox,
-    rows: Rc<RefCell<Vec<(Place, gtk::ListBoxRow)>>>,
+    rows: Rc<RefCell<Vec<ChatRow>>>,
     /// The current selection comes from the program, not from a click.
     is_updating: Rc<Cell<bool>>,
+}
+
+#[derive(Clone, Debug)]
+struct ChatRow {
+    place: Place,
+    row: gtk::ListBoxRow,
+    /// The signs before the name of a channel, in a column of their own.
+    sign: gtk::Label,
+    name: gtk::Label,
+    offline: gtk::Image,
+    count: gtk::Label,
 }
 
 impl Sidebar {
@@ -28,7 +39,7 @@ impl Sidebar {
         let (rows, is_updating) = (Rc::clone(&sidebar.rows), Rc::clone(&sidebar.is_updating));
         sidebar.list.connect_row_selected(move |_, row| {
             let place = row.and_then(|row| {
-                rows.borrow().iter().find(|(_, other)| other == row).map(|(place, _)| place.clone())
+                rows.borrow().iter().find(|other| other.row == *row).map(|row| row.place.clone())
             });
             if let (Some(place), false) = (place, is_updating.get()) {
                 open(place);
@@ -48,23 +59,23 @@ impl Sidebar {
         let is_same = {
             let rows = self.rows.borrow();
             rows.len() == places.len()
-                && rows.iter().zip(&places).all(|((place, _), (network, chat))| {
-                    place.network == network.name && place.chat == chat.name
+                && rows.iter().zip(&places).all(|(row, (network, chat))| {
+                    row.place.network == network.name && row.place.chat == chat.name
                 })
         };
         if !is_same {
             self.list.remove_all();
             let rows = places.iter().map(|(network, chat)| {
-                let row = new_row();
-                self.list.append(&row);
-                (Place { network: network.name.clone(), chat: chat.name.clone() }, row)
+                let row = ChatRow::new(network, chat);
+                self.list.append(&row.row);
+                row
             });
             self.rows.replace(rows.collect());
         }
-        for ((place, row), (network, chat)) in self.rows.borrow().iter().zip(&places) {
-            fill(row, network, chat);
-            if Some(place) == open && !row.is_selected() {
-                self.list.select_row(Some(row));
+        for (row, (network, chat)) in self.rows.borrow().iter().zip(&places) {
+            row.fill(network, chat);
+            if Some(&row.place) == open && !row.row.is_selected() {
+                self.list.select_row(Some(&row.row));
             }
         }
         if open.is_none() {
@@ -74,57 +85,97 @@ impl Sidebar {
     }
 }
 
-fn new_row() -> gtk::ListBoxRow {
-    let name = gtk::Label::builder()
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    let count = gtk::Label::new(None);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    content.append(&name);
-    content.append(&count);
-    gtk::ListBoxRow::builder().child(&content).build()
+impl ChatRow {
+    fn new(network: &Network, chat: &Chat) -> Self {
+        let is_network = chat.name.is_empty();
+        let sign =
+            gtk::Label::builder().css_classes(["sign", "quiet"]).visible(chat.is_channel).build();
+        let person = image("avatar-default-symbolic", &gettext("Private chat"));
+        person.set_visible(!is_network && !chat.is_channel);
+        let name = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let offline = image("network-offline-symbolic", &gettext("Not connected"));
+        let count = gtk::Label::builder().valign(gtk::Align::Center).build();
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.append(&sign);
+        content.append(&person);
+        content.append(&name);
+        content.append(&offline);
+        content.append(&count);
+        let row = gtk::ListBoxRow::builder().child(&content).build();
+        if is_network {
+            row.add_css_class("network");
+        }
+        let place = Place { network: network.name.clone(), chat: chat.name.clone() };
+        Self { place, row, sign, name, offline, count }
+    }
+
+    fn fill(&self, network: &Network, chat: &Chat) {
+        let is_network = chat.name.is_empty();
+        let is_online = network.state == State::Online;
+        let is_quiet = is_network || !is_online || !chat.is_joined;
+        let is_unread = chat.unread > 0 && !is_network;
+        self.name.set_css_classes(match (is_quiet, is_unread) {
+            (true, true) => &["quiet", "unread"],
+            (true, false) => &["quiet"],
+            (false, true) => &["unread"],
+            (false, false) => &[],
+        });
+        let (sign, name) = divide(chat);
+        self.sign.set_text(sign);
+        self.name.set_text(if is_network { &network.name } else { name });
+        self.offline.set_visible(is_network && !is_online);
+        // A private message is for the user, as a mention is.
+        let needs_user = chat.mentions > 0 || !chat.is_channel;
+        self.count.set_css_classes(if needs_user { &["count", "mention"] } else { &["count"] });
+        self.count.set_visible(is_unread);
+        self.count.set_text(&chat.unread.to_string());
+        let mut spoken = if is_network { &network.name } else { &chat.name }.clone();
+        if is_unread {
+            let unread = ngettext("%d new message", "%d new messages", chat.unread);
+            spoken = format!("{spoken}, {}", unread.replace("%d", &chat.unread.to_string()));
+        }
+        if !is_online || !chat.is_joined {
+            spoken = format!("{spoken}, {}", gettext("not connected"));
+        }
+        self.row.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+    }
 }
 
-fn fill(row: &gtk::ListBoxRow, network: &Network, chat: &Chat) {
-    let content = row.child();
-    let part = |child: Option<gtk::Widget>| child.and_downcast::<gtk::Label>();
-    let (Some(name), Some(count)) = (
-        part(content.as_ref().and_then(WidgetExt::first_child)),
-        part(content.as_ref().and_then(WidgetExt::last_child)),
-    ) else {
-        return;
-    };
-    let is_network = chat.name.is_empty();
-    let is_quiet = network.state != State::Online || !chat.is_joined;
-    let set = |widget: &gtk::Widget, class: &str, is_on: bool| {
-        if is_on {
-            widget.add_css_class(class);
-        } else {
-            widget.remove_css_class(class);
-        }
-    };
-    set(row.upcast_ref(), "network", is_network);
-    set(name.upcast_ref(), "quiet", is_quiet);
-    set(name.upcast_ref(), "unread", chat.unread > 0 && !is_network);
-    set(name.upcast_ref(), "name", is_network);
-    name.set_text(if is_network { &network.name } else { &chat.name });
-    // A private message is for the user, as a mention is.
-    let needs_user = chat.mentions > 0 || (!is_network && !chat.is_channel);
-    count.set_css_classes(if needs_user {
-        &["count", "unread", "mention"]
-    } else {
-        &["count", "quiet"]
-    });
-    count.set_text(&if chat.unread > 0 { chat.unread.to_string() } else { String::new() });
-    let mut spoken = name.text().to_string();
-    if chat.unread > 0 {
-        let unread = ngettext("%d new message", "%d new messages", chat.unread);
-        spoken = format!("{spoken}, {}", unread.replace("%d", &chat.unread.to_string()));
+fn image(icon: &str, meaning: &str) -> gtk::Image {
+    gtk::Image::builder().icon_name(icon).tooltip_text(meaning).css_classes(["quiet"]).build()
+}
+
+/// The signs at the start of a channel, and the rest of its name.
+fn divide(chat: &Chat) -> (&str, &str) {
+    let rest = chat.name.trim_start_matches(['#', '&', '+', '!']);
+    if !chat.is_channel || rest.is_empty() {
+        return ("", &chat.name);
     }
-    if is_quiet {
-        spoken = format!("{spoken}, {}", gettext("not connected"));
+    chat.name.split_at(chat.name.len() - rest.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_signs_of_a_channel_have_a_column_of_their_own() {
+        let chat = |name: &str| Chat {
+            name: name.to_owned(),
+            is_channel: name.starts_with('#'),
+            is_joined: true,
+            topic: String::new(),
+            unread: 0,
+            mentions: 0,
+            seen: 0,
+        };
+        assert_eq!(divide(&chat("#fedora")), ("#", "fedora"));
+        assert_eq!(divide(&chat("##c++")), ("##", "c++"));
+        assert_eq!(divide(&chat("#")), ("", "#"));
+        assert_eq!(divide(&chat("beth")), ("", "beth"));
     }
-    row.update_property(&[gtk::accessible::Property::Label(&spoken)]);
 }

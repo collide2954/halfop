@@ -68,7 +68,7 @@ pub fn messages(open_people: impl Fn(i64) + 'static) -> List {
         time.add_css_class("quiet");
         time.set_xalign(1.0);
         let nick = label("nick");
-        nick.set_xalign(1.0);
+        nick.set_xalign(0.0);
         nick.set_ellipsize(gtk::pango::EllipsizeMode::End);
         // The style sheet decides the width, whatever the nick is.
         nick.set_max_width_chars(1);
@@ -89,10 +89,18 @@ pub fn messages(open_people: impl Fn(i64) + 'static) -> List {
                 glib::signal::signal_stop_emission_by_name(label, "copy-clipboard");
             }
         });
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.append(&time);
-        row.append(&nick);
-        row.append(&content);
+        let line = gtk::Box::builder().spacing(12).css_classes(["line"]).build();
+        line.append(&nick);
+        line.append(&content);
+        line.append(&time);
+        // A day, or the start of the new messages.
+        let rule = gtk::Box::builder().spacing(12).css_classes(["rule"]).build();
+        rule.append(&separator());
+        rule.append(&gtk::Label::new(None));
+        rule.append(&separator());
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        row.append(&line);
+        row.append(&rule);
         let click = gtk::GestureClick::new();
         let (weak, open_people) = (item.downgrade(), std::rc::Rc::clone(&open_people));
         click.connect_released(move |_, _, _, _| {
@@ -121,113 +129,186 @@ pub fn messages(open_people: impl Fn(i64) + 'static) -> List {
     List::new(&factory, "messages", &gettext("Messages"))
 }
 
-fn bind(item: &gtk::ListItem, row: &gtk::Box, value: &Row) {
-    let labels: Vec<gtk::Label> = std::iter::successors(row.first_child(), WidgetExt::next_sibling)
+fn separator() -> gtk::Separator {
+    gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build()
+}
+
+fn children<W: IsA<gtk::Widget>>(parent: &gtk::Widget) -> Vec<W> {
+    std::iter::successors(parent.first_child(), WidgetExt::next_sibling)
         .filter_map(|child| child.downcast().ok())
-        .collect();
-    let [time, nick, content] = &labels[..] else { return };
+        .collect()
+}
+
+fn bind(item: &gtk::ListItem, row: &gtk::Box, value: &Row) {
+    let (Some(line), Some(rule)) = (row.first_child(), row.last_child()) else { return };
+    let is_rule = matches!(value, Row::Day(_) | Row::Unread);
+    line.set_visible(!is_rule);
+    rule.set_visible(is_rule);
+    let accessible = if is_rule { bind_rule(&rule, value) } else { bind_line(&line, value) };
+    item.set_accessible_label(&accessible);
+}
+
+fn bind_rule(rule: &gtk::Widget, value: &Row) -> String {
+    let is_new = *value == Row::Unread;
+    rule.set_css_classes(if is_new { &["rule", "new"] } else { &["rule", "quiet"] });
+    // The word stands at the end of its line, and a day stands in the middle.
+    if let Some(end) = rule.last_child() {
+        end.set_visible(!is_new);
+    }
+    let text = match value {
+        Row::Day(day) => day.clone(),
+        // Translators: Stands above the first new message of a chat.
+        _ => gettext("New"),
+    };
+    for label in children::<gtk::Label>(rule) {
+        label.set_text(&text);
+    }
+    text
+}
+
+fn bind_line(line: &gtk::Widget, value: &Row) -> String {
+    let labels = children::<gtk::Label>(line);
+    let [nick, content, time] = &labels[..] else { return String::new() };
     // The list uses a row again for another value, so everything starts anew.
     nick.set_css_classes(&["nick"]);
+    nick.set_text("");
     content.set_css_classes(&["content"]);
-    row.set_css_classes(&["line"]);
-    row.set_tooltip_text(None);
-    let is_line = matches!(value, Row::Message { .. });
-    content.set_selectable(is_line);
+    line.set_css_classes(&["line"]);
+    let is_message = matches!(value, Row::Message { .. });
+    content.set_selectable(is_message);
     // Tab goes from the messages to the field. It does not stop at each message.
-    content.set_focusable(is_line);
-    // The mark is only a line, so its labels are hidden.
-    let is_mark = *value == Row::Unread;
-    for label in [time, nick, content] {
-        label.set_visible(!is_mark);
-        label.set_text("");
-    }
-    let accessible = match value {
-        Row::Day(day) => {
-            row.set_css_classes(&["day"]);
-            content.add_css_class("quiet");
-            content.set_text(day);
-            day.clone()
-        }
-        Row::Unread => {
-            row.set_css_classes(&["mark"]);
-            gettext("New messages")
-        }
-        Row::Message { time: shown_time, exact_time, nick: shown_nick, line } => {
-            time.set_text(shown_time);
-            row.set_tooltip_text(Some(exact_time));
+    content.set_focusable(is_message);
+    let show_time = |shown: &str, exact: &str| {
+        time.set_text(shown);
+        line.set_tooltip_text(Some(exact));
+    };
+    match value {
+        Row::Message { time, exact_time, nick: shown_nick, line: message } => {
+            show_time(time, exact_time);
             nick.set_text(shown_nick);
-            nick.add_css_class(&person::class(&line.nick));
-            let markup = text::markup(&line.text);
-            match line.kind {
+            nick.add_css_class(&person::class(&message.nick));
+            if !shown_nick.is_empty() {
+                line.add_css_class("start");
+            }
+            let markup = text::markup(&message.text);
+            match message.kind {
                 Kind::Action => content.set_markup(&format!("<i>{markup}</i>")),
                 _ => content.set_markup(&markup),
             }
-            if line.kind == Kind::Notice {
+            if message.kind == Kind::Notice {
                 content.add_css_class("quiet");
             }
-            if line.is_mention {
-                row.add_css_class("mention");
+            if message.is_mention {
+                line.add_css_class("mention");
             }
-            format!("{} {}, {}", line.nick, content.text(), exact_time)
+            format!("{} {}, {}", message.nick, content.text(), exact_time)
         }
-        Row::People { time: shown_time, exact_time, text, .. } => {
-            time.set_text(shown_time);
-            row.set_tooltip_text(Some(exact_time));
+        Row::People { time, exact_time, text, is_start, .. } => {
+            show_time(time, exact_time);
+            if *is_start {
+                line.add_css_class("start");
+            }
             content.add_css_class("quiet");
             content.set_text(text);
             text.clone()
         }
-        Row::Note { time: shown_time, exact_time, text: note, is_problem } => {
-            time.set_text(shown_time);
-            row.set_tooltip_text(Some(exact_time));
+        Row::Note { time, exact_time, text: note, is_problem, is_start } => {
+            show_time(time, exact_time);
+            if *is_start {
+                line.add_css_class("start");
+            }
             content.add_css_class(if *is_problem { "error" } else { "quiet" });
             content.set_markup(&text::markup(note));
             content.text().to_string()
         }
-    };
-    item.set_accessible_label(&accessible);
+        Row::Day(_) | Row::Unread => String::new(),
+    }
 }
 
-pub fn members() -> List {
+/// A row in the list of members.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MemberRow {
+    /// People with one role, and how many they are.
+    Role(String),
+    Person(Member),
+}
+
+/// The members below the names of their roles. The members come in the order of their roles.
+fn member_rows(members: &[Member]) -> Vec<MemberRow> {
+    members
+        .chunk_by(|one, two| one.sign == two.sign)
+        .flat_map(|group| {
+            let role = role(&group[0].sign).replace("{count}", &group.len().to_string());
+            std::iter::once(MemberRow::Role(role))
+                .chain(group.iter().cloned().map(MemberRow::Person))
+        })
+        .collect()
+}
+
+fn role(sign: &str) -> String {
+    match sign {
+        // Translators: The roles in a channel, with the number of people who have them.
+        "~" => gettext("Owners {count}"),
+        "&" => gettext("Admins {count}"),
+        "@" => gettext("Operators {count}"),
+        "%" => gettext("Halfops {count}"),
+        "+" => gettext("Voiced {count}"),
+        _ => gettext("Members {count}"),
+    }
+}
+
+/// The list of the people in a channel.
+#[derive(Clone, Debug)]
+pub struct Members {
+    pub view: gtk::ListView,
+    list: List,
+}
+
+impl Members {
+    pub fn show(&self, members: &[Member]) {
+        self.list.show(&member_rows(members));
+    }
+}
+
+pub fn members() -> Members {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
         item.set_activatable(false);
-        let sign = gtk::Label::builder().css_classes(["sign", "quiet"]).build();
-        let nick = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        row.append(&sign);
-        row.append(&nick);
-        item.set_child(Some(&row));
+        let name =
+            gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        item.set_child(Some(&name));
     });
     factory.connect_bind(|_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let (Some(object), Some(row)) =
-            (item.item().and_downcast::<BoxedAnyObject>(), item.child())
-        else {
+        let (Some(object), Some(name)) = (
+            item.item().and_downcast::<BoxedAnyObject>(),
+            item.child().and_downcast::<gtk::Label>(),
+        ) else {
             return;
         };
-        let member = object.borrow::<Member>();
-        let (sign, nick) = (row.first_child(), row.last_child());
-        if let (Some(sign), Some(nick)) =
-            (sign.and_downcast::<gtk::Label>(), nick.and_downcast::<gtk::Label>())
-        {
-            sign.set_text(&member.sign);
-            nick.set_text(&member.nick);
-            nick.set_css_classes(if member.is_away { &["quiet"] } else { &[] });
+        match &*object.borrow::<MemberRow>() {
+            MemberRow::Role(role) => {
+                item.set_focusable(false);
+                name.set_text(role);
+                name.set_css_classes(&["role", "quiet"]);
+                item.set_accessible_label(role);
+            }
+            MemberRow::Person(member) => {
+                item.set_focusable(true);
+                name.set_text(&member.nick);
+                name.set_css_classes(if member.is_away { &["quiet"] } else { &[] });
+                item.set_accessible_label(&if member.is_away {
+                    // Translators: A person in the list of members who is away.
+                    gettext("{nick}, away").replace("{nick}", &member.nick)
+                } else {
+                    member.nick.clone()
+                });
+            }
         }
-        item.set_accessible_label(&if member.is_away {
-            // Translators: A person in the list of members who is away.
-            gettext("{nick}, away").replace("{nick}", &member.nick)
-        } else {
-            member.nick.clone()
-        });
     });
-    List::new(&factory, "members", &gettext("Members"))
+    let list = List::new(&factory, "members", &gettext("Members"));
+    Members { view: list.view.clone(), list }
 }
 
 /// Runs an action after the widget has its new size.
@@ -243,4 +324,25 @@ pub fn after_layout(widget: &impl IsA<gtk::Widget>, action: impl FnOnce() + 'sta
         }
         glib::ControlFlow::Break
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn members_stand_below_their_role() {
+        let member = |sign: &str, nick: &str| Member {
+            nick: nick.into(),
+            sign: sign.into(),
+            is_away: false,
+        };
+        let members = [member("@", "adam"), member("@", "dana"), member("", "erin")];
+        let rows = member_rows(&members).into_iter().map(|row| match row {
+            MemberRow::Role(role) => role,
+            MemberRow::Person(member) => member.nick,
+        });
+        assert_eq!(rows.collect::<Vec<_>>(), ["Operators 2", "adam", "dana", "Members 1", "erin"]);
+        assert_eq!(member_rows(&[]), []);
+    }
 }

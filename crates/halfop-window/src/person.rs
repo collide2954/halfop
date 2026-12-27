@@ -17,7 +17,7 @@ pub fn class(nick: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::design::{contrast, message_backgrounds, parts};
+    use crate::design::{contrast, fields, message_backgrounds, parts};
 
     #[test]
     fn each_color_is_readable_on_its_background() {
@@ -30,8 +30,10 @@ mod tests {
         // Light, dark, and both with high contrast, in the order of the style sheet.
         let looks = [("ffffff", 4.5), ("1d1d20", 4.5), ("ffffff", 7.0), ("1d1d20", 7.0)];
         assert_eq!(colors.len(), COLORS as usize * looks.len());
-        for (colors, (gray, least)) in colors.chunks(COLORS as usize).zip(looks) {
-            for background in message_backgrounds(gray) {
+        let looks = looks.into_iter().zip(fields());
+        for (colors, ((gray, least), field)) in colors.chunks(COLORS as usize).zip(looks) {
+            // The nick of the user also stands in the message field.
+            for background in message_backgrounds(gray).into_iter().chain([field]) {
                 for color in colors {
                     let contrast = contrast(parts(color), background);
                     assert!(contrast >= least, "{color} on {background:.2?}: {contrast:.2}");

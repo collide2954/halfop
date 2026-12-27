@@ -3,8 +3,8 @@
 These rules hold for each screen of Halfop. The tests in `crates/halfop-window/src/design.rs` check the rules that a
 program can measure, and CI compares each screen with its approved picture. A screen that breaks a rule is a bug.
 
-The model is an old and dense IRC client in a current GNOME window. It has one row for each message, aligned columns, and
-the grays of `libadwaita`.
+The model is a dense IRC client in a current GNOME window. It has one row for each message, one left edge, and the grays
+and shapes of `libadwaita`. What other GNOME apps already have, such as the shape of a row or a field, stays as it is there.
 
 ## Space
 
@@ -13,20 +13,25 @@ All margins and gaps are 0, 1, 2, 3, 6, 12, 18 or 24 pixels.
 | Pixels | Use |
 |:--|:--|
 | 1 | Above and below a message, and each line that divides two areas |
-| 3 | Above and below a row in a list |
-| 6 | Between parts that belong together, such as a name and its count |
+| 6 | Between parts that belong together, and above the messages of another person |
 | 12 | Between an edge and its content, and between columns |
-| 18 | Between groups |
-| 24 | Around a form |
+| 18 | Above a day |
+| 24 | From the edge of a conversation to its text, and around a form |
 
-The texts in one column start at the same place. This holds across areas, so the message field starts where the messages
-start.
+A conversation has one left edge. Nicks, days, the message field and the line for problems start there, 24 pixels from the
+side. The texts of the messages start in a second column, and the times stand at the right. The message field starts with
+the nick of the user, and the text follows directly.
+
+A conversation is at most 900 pixels wide, because longer lines are hard to read. A short one stands at the bottom, directly
+above the message field.
 
 ## Text
 
-- There are two sizes. One is the size of the desktop, and the other is 0.9 of it, for times and counts.
+- There are two sizes. One is the size of the desktop, and the other is 0.82 of it, for times, counts, days
+  and the headings of lists. `libadwaita` has the same two.
 - There are two weights: normal, and 600 for names, headings and unread chats.
 - Messages use the font of the desktop. Numbers in a column have equal widths.
+- A heading in a list is small and gray, so the names below it are what a person reads first.
 - A field has a name and never an explanation.
 - A link appears without `https://`, and a long one loses its middle. The name of the site always stays whole.
 
@@ -35,6 +40,7 @@ start.
 - The window is gray. Color belongs to people, and to the one accent color of the desktop.
 - The accent marks what needs the user, such as a mention, the start of new messages, a link, or the main button of a
   form.
+- A count stands in a pill. The pill is gray, or it has the accent if the messages are for the user.
 - Text has two grays: `--text`, and `--quiet` for times, topics and events. No text is transparent, because its
   contrast would change with its background.
 - Text has a contrast of at least 4.5:1 on its own background, which can be the tint of a mention. With the high
@@ -43,8 +49,9 @@ start.
 
 ## Areas
 
-- One line of 1 pixel divides two areas. There are no boxes, shadows or gradients around content.
-- Only buttons, fields and dialogs have rounded corners.
+- One line of 1 pixel divides two areas. There are no shadows or gradients around content.
+- A gray shape is a place to write, a selected row, a count, or a line that needs the user. Its corners are as round as
+  those of a field in `libadwaita`, and the corners of a mention are smaller.
 - A control is there only when it works. Each problem comes with the action that solves it.
 - Nothing moves when a field or a row appears. A window with a form grows with it.
 - Icons come from GNOME, in one style. A button with an icon has a name for screen readers and a tooltip.
@@ -56,8 +63,8 @@ Each area has a design for each of its states.
 | Area | Empty | Loading | Offline or wrong |
 |:--|:--|:--|:--|
 | Window | The form for a network | Nothing for one second, then "Starting…" | The reason and one button, in a small window |
-| List of chats | Not possible | Networks at once, chats when they are known | The name is gray |
-| Messages | "No messages yet" | Nothing, because the answer takes less than a frame | The messages stay, and one line above them has the reason and one button |
+| List of chats | Not possible | Networks at once, chats when they are known | The names are gray, and the network has an icon |
+| Messages | "No messages yet" in the middle | Nothing, because the answer takes less than a frame | The messages stay, and one line above them has the reason and one button |
 | Members | The area and its button are hidden | The last list | The area and its button are hidden |
 | Form | The button is off until the form is complete | The button is off, and the form stays readable | The reason is under the fields |
 

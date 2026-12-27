@@ -18,8 +18,8 @@ use halfop_link::{
     Chat, Kind, Line, Member, Network, Notice, Request, State, VERSION, decode, encode,
 };
 
-/// The share of the pixels that may differ, because a font or a library changed a little.
-const TOLERANCE: f64 = 0.002;
+/// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
+const TOLERANCE: f64 = 0.1;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// 28 December 2026, 20:14 in UTC.
@@ -228,7 +228,7 @@ fn scenes() -> Vec<Scene> {
         Scene {
             name: "names",
             looks: light,
-            steps: &[&["mousemove", "470", "206", "click", "1", "mousemove", "1200", "800"]],
+            steps: &[&["mousemove", "420", "268", "click", "1", "mousemove", "1200", "800"]],
             ..full.clone()
         },
         Scene {
@@ -253,7 +253,7 @@ fn scenes() -> Vec<Scene> {
             networks: networks(refused.clone()),
             members: Vec::new(),
             looks: both,
-            steps: &[&["mousemove", "945", "62", "click", "1", "mousemove", "1200", "800"]],
+            steps: &[&["mousemove", "935", "71", "click", "1", "mousemove", "1200", "800"]],
             ..full.clone()
         },
         Scene {
@@ -447,23 +447,23 @@ fn wait_until_still(display: &str, window: &str, picture: &Path) {
     }
 }
 
-/// The share of the pixels that differ. A picture of another size differs completely.
+/// The share of the pixels that differ in the block of 16 pixels that differs most. A word that moves changes few
+/// pixels of a window, but many pixels of a block.
 fn difference(approved: &Path, new: &Path, marked: &Path) -> f64 {
     let size = |path: &Path| output(Command::new("identify").args(["-format", "%w %h"]).arg(path));
     let (one, two) = (size(approved), size(new));
     if one != two || one.is_empty() {
         return 1.0;
     }
-    let mut command = Command::new("compare");
-    let result = command
-        .args(["-metric", "AE", "-fuzz", "4%"])
-        .args([approved, new, marked])
-        .output()
-        .unwrap();
-    let count = String::from_utf8_lossy(&result.stderr);
-    let count: f64 = count.split_whitespace().next().unwrap().parse().unwrap();
-    let pixels: f64 = one.split(' ').map(|side| side.parse::<f64>().unwrap()).product();
-    count / pixels
+    let mut command = Command::new("magick");
+    command.args([approved, new]).args(["-compose", "difference", "-composite"]);
+    command.args(["-colorspace", "gray", "-threshold", "4%", "-scale", "6.25%"]);
+    let share = output(command.args(["-format", "%[fx:maxima]", "info:"])).parse().unwrap();
+    if share > TOLERANCE {
+        let mut command = Command::new("compare");
+        command.args([approved, new, marked]).output().unwrap();
+    }
+    share
 }
 
 #[test]
@@ -489,7 +489,7 @@ fn each_screen_looks_as_approved() {
             let marked = result.join(format!("difference-{name}"));
             let share = difference(&approved.join(&name), &picture, &marked);
             if share > TOLERANCE {
-                writeln!(problems, "{name}: {:.2}% of the pixels differ", share * 100.0).unwrap();
+                writeln!(problems, "{name}: {:.0}% of a block differs", share * 100.0).unwrap();
             }
         }
     }

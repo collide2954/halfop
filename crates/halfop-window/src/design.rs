@@ -71,6 +71,33 @@ pub fn message_backgrounds(gray: &str) -> Vec<Parts> {
     std::iter::once(gray).chain(ACCENTS.map(tint)).collect()
 }
 
+/// A gray field or a selected row, which has a part of the text color in its background.
+pub fn raised(gray: &str, text: &str, part: f64) -> Parts {
+    let (gray, text) = (parts(gray), parts(text));
+    [0, 1, 2].map(|index| text[index].mul_add(part, gray[index] * (1.0 - part)))
+}
+
+/// The backgrounds of the message field in light, in dark, and with high contrast in both.
+pub fn fields() -> [Parts; 4] {
+    let (texts, [normal, high]) = (color("--text"), percents("--raised"));
+    [
+        raised(LIGHT[0], &texts[0], normal),
+        raised(DARK[0], &texts[1], normal),
+        raised(LIGHT[0], &texts[2], high),
+        raised(DARK[0], &texts[3], high),
+    ]
+}
+
+/// A part of a color, first in the usual style and then with high contrast.
+fn percents(name: &str) -> [f64; 2] {
+    let values: Vec<_> = properties()
+        .into_iter()
+        .filter(|(property, _)| property == name)
+        .map(|(_, value)| value.trim_end_matches('%').parse::<f64>().unwrap() / 100.0)
+        .collect();
+    values.try_into().unwrap_or_else(|values| panic!("{name} has the values {values:?}"))
+}
+
 /// The value of a color in the light style, in the dark style, and with high contrast in both.
 fn color(name: &str) -> [String; 4] {
     let values: Vec<_> = properties()
@@ -123,7 +150,7 @@ fn each_space_is_on_the_scale() {
 fn there_are_two_sizes_and_two_weights() {
     for (name, value) in properties() {
         match name.as_str() {
-            "font-size" => assert_eq!(value, "0.9em"),
+            "font-size" => assert_eq!(value, "0.82em"),
             "font-weight" => assert!(["normal", "600"].contains(&value.as_str()), "{value}"),
             "font" | "font-family" | "letter-spacing" | "text-transform" => {
                 panic!("the desktop decides {name}")
@@ -169,27 +196,94 @@ fn text_is_readable_everywhere() {
 }
 
 #[test]
+fn text_is_readable_on_gray_fields() {
+    let (texts, quiets) = (color("--text"), color("--quiet"));
+    let least = [4.5, 4.5, 7.0, 7.0];
+    for (index, field) in fields().into_iter().enumerate() {
+        for text in [&texts[index], &quiets[index]] {
+            let contrast = contrast(parts(text), field);
+            assert!(contrast >= least[index], "{text} on {field:.2?}: {contrast:.2}");
+        }
+        // The library makes a selected row, and a count stands on it.
+        let sidebar = if index % 2 == 0 { LIGHT[2] } else { DARK[2] };
+        let contrast = contrast(parts(&texts[index]), raised(sidebar, &texts[index], 0.2));
+        assert!(contrast >= least[index], "a count on a selected row: {contrast:.2}");
+    }
+    assert!(STYLE.contains(".chats > row:selected .quiet { color: var(--text); }"));
+}
+
+#[test]
+fn a_count_of_mentions_is_readable_in_each_accent() {
+    for (part, least) in percents("--pill").into_iter().zip([4.5, 7.0]) {
+        for accent in ACCENTS {
+            let contrast = contrast([1.0; 3], parts(accent).map(|value| value * part));
+            assert!(contrast >= least, "white on {accent}: {contrast:.2}");
+        }
+    }
+}
+
+/// The space at the left of an area, which is its margin and its padding.
+fn left(selector: &str) -> u32 {
+    let spaces = STYLE
+        .lines()
+        .filter_map(|line| line.split_once(" { "))
+        .filter(|(name, _)| name.split(", ").any(|name| name == selector));
+    let mut left = 0;
+    for part in spaces.flat_map(|(_, rules)| rules.split(';')) {
+        let Some((name, value)) = part.trim().split_once(": ") else { continue };
+        if ["margin", "padding"].contains(&name) {
+            let values: Vec<_> = value.split(' ').collect();
+            let left_value = values[if values.len() == 4 { 3 } else { values.len().min(2) - 1 }];
+            left += left_value.trim_end_matches("px").parse::<u32>().unwrap();
+        }
+    }
+    left
+}
+
+#[test]
+fn a_conversation_has_one_left_edge() {
+    for area in [".line", ".rule", ".rule.new", ".field", ".status", ".empty"] {
+        assert_eq!(left(area), 24, "{area}");
+    }
+}
+
+#[test]
+fn corners_are_as_round_as_in_the_library() {
+    for (name, value) in properties() {
+        if name.contains("radius") {
+            assert!(["0", "6px", "9px"].contains(&value.as_str()), "{name}: {value}");
+        }
+    }
+}
+
+#[test]
 fn no_text_is_transparent() {
     for (name, value) in properties() {
         assert!(name != "color" || !value.contains("transparent"), "{name}: {value}");
     }
     assert!(STYLE.contains(&format!("{:.0}%, transparent", TINT * 100.0)), "the tint of mentions");
     let areas = STYLE.lines().find(|line| line.ends_with("{ color: var(--text); }")).unwrap();
-    for area in [".chats", ".messages", ".members", ".field", ".status", ".form"] {
+    for area in [".chats", ".messages", ".members", ".field", ".status", ".form", ".full-topic"] {
         assert!(areas.contains(area), "{area} has the transparent text of the library");
     }
 }
 
 #[test]
 fn each_icon_is_known_and_each_icon_button_has_a_name() {
-    let known = BTreeSet::from(["open-menu-symbolic", "system-users-symbolic"]);
+    let known = BTreeSet::from([
+        "avatar-default-symbolic",
+        "list-add-symbolic",
+        "network-offline-symbolic",
+        "open-menu-symbolic",
+        "system-users-symbolic",
+    ]);
     for (file, code) in sources() {
-        let icons = code.split("icon_name(\"").skip(1).filter_map(|rest| rest.split('"').next());
-        let icons: Vec<_> = icons.collect();
+        let icons: Vec<_> = code.split('"').filter(|text| text.ends_with("-symbolic")).collect();
         for icon in &icons {
             assert!(known.contains(icon), "{file} uses {icon}");
         }
-        assert!(code.matches("tooltip_text(gettext(").count() >= icons.len(), "{file}");
-        assert!(code.matches("Property::Label(").count() >= icons.len(), "{file}");
+        let buttons = code.matches("icon_name(\"").count();
+        assert!(code.matches("tooltip_text(gettext(").count() >= buttons, "{file}");
+        assert!(code.matches("Property::Label(").count() >= buttons, "{file}");
     }
 }

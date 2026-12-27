@@ -30,6 +30,7 @@ impl Header {
             .xalign(0.0)
             .selectable(true)
             .max_width_chars(60)
+            .css_classes(["full-topic"])
             .build();
         let topic = gtk::MenuButton::builder()
             .child(&topic_line)
@@ -45,7 +46,7 @@ impl Header {
             .build();
         people.update_property(&[gtk::accessible::Property::Label(&gettext("Members"))]);
         let bar = adw::HeaderBar::builder().show_title(false).build();
-        let content = gtk::Box::builder().spacing(6).margin_start(6).build();
+        let content = gtk::Box::builder().spacing(6).margin_start(18).build();
         content.append(&name);
         content.append(&topic);
         bar.pack_start(&content);
