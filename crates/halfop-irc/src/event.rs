@@ -42,11 +42,14 @@ pub enum Event {
     },
     /// The server refused an action in a chat.
     Refused {
+        code: u16,
         chat: String,
         text: String,
     },
     /// The server refused the login. Another attempt needs other settings.
     LoginRefused {
+        /// Without a number, the server offers no login.
+        code: Option<u16>,
         text: String,
     },
 }

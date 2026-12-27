@@ -177,7 +177,7 @@ fn a_refused_login_ends_the_connection() {
     world.receive(":irc.test CAP * ACK :sasl");
     world.receive(":irc.test 904 ada :SASL authentication failed");
     let text = "SASL authentication failed".to_owned();
-    assert_eq!(world.events, [Event::LoginRefused { text }]);
+    assert_eq!(world.events, [Event::LoginRefused { code: Some(904), text }]);
     assert!(world.is_closed);
 
     let mut world = World::new(Settings { login, ..Settings::new("ada") });
@@ -338,8 +338,8 @@ fn a_kick_and_a_refused_channel_wait_for_the_user() {
     world.act(|client, now| client.join("#secret", now));
     world.receive(":irc.test 473 ada #secret :Cannot join channel (+i)");
     assert_eq!(world.client.wanted(), [""; 0]);
-    let refused =
-        Event::Refused { chat: "#secret".to_owned(), text: "Cannot join channel (+i)".to_owned() };
+    let (chat, text) = ("#secret".to_owned(), "Cannot join channel (+i)".to_owned());
+    let refused = Event::Refused { code: 473, chat, text };
     assert_eq!(world.events.last(), Some(&refused));
 }
 
@@ -402,4 +402,29 @@ fn people_are_away_and_have_accounts() {
     assert!(find("dana").is_away && !find("ben").is_away);
     assert_eq!(find("dana").account.as_deref(), Some("dana_account"));
     assert_eq!(find("ben").account.as_deref(), Some("benjamin"));
+}
+
+#[test]
+fn the_text_of_a_server_is_for_people() {
+    let mut world = World::in_channel("");
+    world.events.clear();
+    for line in [
+        "004 ada irc.test version-1 abc def",
+        "252 ada 3 :operators online",
+        "265 ada 5 10 :Current local users 5, max 10",
+        "375 ada :- irc.test Message of the day -",
+        "372 ada :- Welcome to the test",
+        "372 ada :-",
+        "376 ada :End of /MOTD command.",
+    ] {
+        world.receive(&format!(":irc.test {line}"));
+    }
+    let texts = world.events.iter().map(|event| match event {
+        Event::Server { text } => text.as_str(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(
+        texts.collect::<Vec<_>>(),
+        ["3 operators online", "Current local users 5, max 10", "Welcome to the test", ""]
+    );
 }

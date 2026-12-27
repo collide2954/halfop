@@ -136,6 +136,11 @@ pub enum Notice {
         chat: String,
         members: Vec<Member>,
     },
+    /// The window opens this chat, because its user asked for it.
+    Open {
+        network: String,
+        chat: String,
+    },
     /// Something that the user asked for did not work.
     Problem {
         network: Option<String>,

@@ -117,7 +117,7 @@ impl Client {
         } else if self.registration.has("sasl") {
             self.send_now(&Message::new("AUTHENTICATE", ["PLAIN"]));
         } else {
-            self.refuse_login("The server does not offer a login with SASL");
+            self.refuse_login(None, "The server does not offer a login with SASL");
         }
     }
 
@@ -148,8 +148,8 @@ impl Client {
         }
     }
 
-    pub(crate) fn refuse_login(&mut self, text: &str) {
-        self.event(Event::LoginRefused { text: text.to_owned() });
+    pub(crate) fn refuse_login(&mut self, code: Option<u16>, text: &str) {
+        self.event(Event::LoginRefused { code, text: text.to_owned() });
         self.output.push_back(Output::Close);
     }
 

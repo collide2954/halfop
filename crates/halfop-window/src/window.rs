@@ -320,6 +320,14 @@ impl Window {
                     Some(Change::Lines) => self.show_lines(),
                     Some(Change::OlderLines) => self.show_older_lines(),
                     Some(Change::Members) => self.show_members(),
+                    Some(Change::Open(place)) => {
+                        // A person who writes stays where they are.
+                        if self.field.text().trim().is_empty() {
+                            self.start_chat(place);
+                            self.enter_chat();
+                            self.show_sidebar();
+                        }
+                    }
                     Some(Change::Problem(text)) => self.show_problem(&text),
                     Some(Change::OtherVersion) => {
                         self.is_other_version.set(true);

@@ -17,7 +17,7 @@ impl Client {
             "AUTHENTICATE" => self.handle_authenticate(message),
             "903" | "907" => self.finish_login(),
             "902" | "904" | "905" | "906" if !self.is_online() => {
-                self.refuse_login(last(message));
+                self.refuse_login(message.command.parse().ok(), last(message));
             }
             "001" => self.handle_welcome(message),
             "005" => self.handle_support(message),
@@ -309,11 +309,25 @@ impl Client {
                 // The next connection would get the same answer.
                 self.forget(chat);
             }
-            self.event(Event::Refused { chat: chat.to_owned(), text: last(message).to_owned() });
-        } else if !matches!(number, 329 | 333) {
-            let text = message.params.get(1..).unwrap_or_default().join(" ");
-            self.event(Event::Server { text });
+            let (chat, text) = (chat.to_owned(), last(message).to_owned());
+            self.event(Event::Refused { code: number, chat, text });
+            return;
         }
+        let text = match number {
+            // The names of modes, times, and the frame around the message of the day say nothing to a person.
+            4 | 329 | 333 | 375 | 376 => return,
+            372 => {
+                let text = last(message);
+                text.strip_prefix("- ")
+                    .or_else(|| text.strip_prefix('-'))
+                    .unwrap_or(text)
+                    .to_owned()
+            }
+            // These numbers are also in the text.
+            265 | 266 => last(message).to_owned(),
+            _ => message.params.get(1..).unwrap_or_default().join(" "),
+        };
+        self.event(Event::Server { text });
     }
 
     /// Adds a line to a chat.

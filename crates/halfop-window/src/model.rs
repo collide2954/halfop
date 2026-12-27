@@ -45,6 +45,8 @@ pub enum Change {
     /// Older lines came above the visible ones.
     OlderLines,
     Members,
+    /// The user asked for this chat, and it is there now.
+    Open(Place),
     /// An error without a chat of its own.
     Problem(String),
     /// The background part has another version.
@@ -187,6 +189,10 @@ impl Model {
                 self.opened(&network, &chat)?.members = members;
                 Some(Change::Members)
             }
+            Notice::Open { network, chat } => {
+                let place = Place { network, chat };
+                self.chat(&place).is_some().then_some(Change::Open(place))
+            }
             Notice::Problem { network, chat, text } => {
                 if let (Some(network), Some(chat)) = (network, chat)
                     && let Some(open) = self.opened(&network, &chat)
@@ -296,6 +302,14 @@ mod tests {
 
     fn ids(model: &Model) -> Vec<i64> {
         model.open.as_ref().unwrap().lines().map(|line| line.id).collect()
+    }
+
+    #[test]
+    fn only_a_known_chat_opens() {
+        let mut model = model();
+        let open = |chat: &str| Notice::Open { network: "Test".to_owned(), chat: chat.to_owned() };
+        assert_eq!(model.apply(open("#rust"), 0), Some(Change::Open(rust())));
+        assert_eq!(model.apply(open("#other"), 0), None);
     }
 
     #[test]

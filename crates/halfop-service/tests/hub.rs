@@ -1,217 +1,10 @@
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
-use std::path::Path;
-use std::time::{Duration, Instant};
+mod world;
 
-use halfop_irc::Moment;
-use halfop_link::{Chat, NetworkSettings, Notice, Password, Request, State, VERSION};
-use halfop_service::hub::{ConnectionId, Effect, Hub, WindowId};
-use halfop_service::settings::SettingsFile;
-use halfop_service::store::Store;
-use tempfile::TempDir;
-
-const WINDOW: WindowId = WindowId(1);
-
-/// A hub whose network, keyring and clock the test plays.
-struct World {
-    hub: Hub,
-    folder: TempDir,
-    start: Instant,
-    milliseconds: u64,
-    connection: ConnectionId,
-    effects: Vec<Effect>,
-}
-
-fn network() -> NetworkSettings {
-    NetworkSettings {
-        name: "Test".to_owned(),
-        host: "irc.test".to_owned(),
-        port: 6697,
-        tls: true,
-        nick: "ada".to_owned(),
-        second_nick: None,
-        real_name: None,
-        account: None,
-        channels: vec!["#rust".to_owned()],
-        connect: true,
-    }
-}
-
-fn hub(folder: &Path, now: Moment) -> Hub {
-    let store = Store::open(&folder.join("history.db")).unwrap();
-    let file = SettingsFile::open(&folder.join("settings.toml")).unwrap();
-    Hub::new(store, file, now).unwrap()
-}
-
-impl World {
-    fn empty() -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        let start = Instant::now();
-        let now = Moment { at: start, time: "2026-12-27T00:00:00Z".parse().unwrap() };
-        let mut world = Self {
-            hub: hub(folder.path(), now),
-            folder,
-            start,
-            milliseconds: 0,
-            connection: ConnectionId(0),
-            effects: Vec::new(),
-        };
-        world.request(Request::Hello { version: VERSION });
-        world
-    }
-
-    /// The network is online with ada and ben in `#rust`.
-    fn online() -> Self {
-        let mut world = Self::empty();
-        world.request(Request::AddNetwork { settings: network(), password: None });
-        world.accept();
-        world.effects.clear();
-        world
-    }
-
-    /// The server accepts the connection that the hub opened last.
-    fn accept(&mut self) {
-        self.connect();
-        for line in [
-            "CAP * LS :",
-            "001 ada :Welcome",
-            "005 ada CASEMAPPING=ascii :are supported",
-            "422 ada :No message",
-        ] {
-            self.receive(&format!(":irc.test {line}"));
-        }
-        self.receive(":ada!a@test JOIN #rust");
-        self.receive(":irc.test 353 ada = #rust :ada @ben");
-        self.receive(":irc.test 366 ada #rust :End");
-    }
-
-    fn connect(&mut self) {
-        let mut connections = self.effects.iter().filter_map(|effect| match effect {
-            Effect::Open { connection, .. } => Some(*connection),
-            _ => None,
-        });
-        self.connection = connections.next_back().unwrap();
-        self.act(Hub::connected);
-    }
-
-    fn now(&self) -> Moment {
-        let time = jiff::Timestamp::from_millisecond(
-            1_800_000_000_000 + i64::try_from(self.milliseconds).unwrap(),
-        );
-        Moment { at: self.start + Duration::from_millis(self.milliseconds), time: time.unwrap() }
-    }
-
-    fn act(&mut self, action: impl FnOnce(&mut Hub, ConnectionId, Moment)) {
-        let now = self.now();
-        action(&mut self.hub, self.connection, now);
-        self.effects.extend(std::iter::from_fn(|| self.hub.next_effect()));
-    }
-
-    fn request(&mut self, request: Request) {
-        self.act(|hub, _, now| hub.request(WINDOW, request, now));
-    }
-
-    fn say(&mut self, chat: &str, text: &str) {
-        let (network, chat, text) = ("Test".to_owned(), chat.to_owned(), text.to_owned());
-        self.request(Request::Say { network, chat, text });
-    }
-
-    fn receive(&mut self, line: &str) {
-        let line = format!("{line}\r\n");
-        self.act(|hub, connection, now| hub.received(connection, line.as_bytes(), now));
-    }
-
-    fn lose(&mut self) {
-        self.act(|hub, connection, now| hub.disconnected(connection, "lost".to_owned(), now));
-    }
-
-    /// Lets time pass until the hub opens a connection, and returns the seconds.
-    fn wait_for_connection(&mut self) -> u64 {
-        let start = self.milliseconds;
-        self.effects.clear();
-        while !self.effects.iter().any(|effect| matches!(effect, Effect::Open { .. })) {
-            self.milliseconds += 100;
-            self.act(|hub, _, now| hub.tick(now));
-            assert!(self.milliseconds - start < 1_000_000, "no attempt");
-        }
-        (self.milliseconds - start) / 1000
-    }
-
-    fn sent(&self) -> Vec<String> {
-        self.effects
-            .iter()
-            .filter_map(|effect| match effect {
-                Effect::Send { bytes, .. } => {
-                    Some(String::from_utf8(bytes.clone()).unwrap().trim_end().to_owned())
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn notices(&self) -> Vec<&Notice> {
-        self.effects
-            .iter()
-            .filter_map(|effect| match effect {
-                Effect::Notice { notice, .. } => Some(notice),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn problems(&self) -> Vec<&str> {
-        self.notices()
-            .into_iter()
-            .filter_map(|notice| match notice {
-                Notice::Problem { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn state(&self) -> &State {
-        self.notices()
-            .into_iter()
-            .rev()
-            .find_map(|notice| match notice {
-                Notice::Network { network } => Some(&network.state),
-                _ => None,
-            })
-            .unwrap()
-    }
-
-    /// The last known state of a chat.
-    fn chat(&self, name: &str) -> &Chat {
-        self.notices()
-            .into_iter()
-            .rev()
-            .find_map(|notice| match notice {
-                Notice::Chat { chat, .. } if chat.name == name => Some(chat),
-                _ => None,
-            })
-            .unwrap()
-    }
-
-    fn history(&mut self, chat: &str) -> Vec<String> {
-        self.effects.clear();
-        let (network, chat) = ("Test".to_owned(), chat.to_owned());
-        self.request(Request::History { network, chat, before: None, limit: 100 });
-        match self.notices()[..] {
-            [Notice::History { lines, .. }] => {
-                lines.iter().map(|line| format!("{} {}", line.nick, line.text)).collect()
-            }
-            _ => panic!("{:?}", self.effects),
-        }
-    }
-
-    /// The background part ends and starts again, for example at the next login.
-    fn restart(&mut self) {
-        // The old hub keeps its database open until here, as a program that ends would not.
-        self.hub = hub(self.folder.path(), self.now());
-        self.effects.clear();
-        self.request(Request::Hello { version: VERSION });
-    }
-}
+use halfop_link::{NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_service::hub::{ConnectionId, Effect, WindowId};
+use world::{WINDOW, World, network};
 
 #[test]
 fn a_new_network_connects_and_starts_with_the_next_login() {
@@ -506,4 +299,71 @@ fn quit_says_goodbye_before_the_end() {
     world.request(Request::Quit);
     assert_eq!(world.sent(), ["QUIT"]);
     assert_eq!(world.effects.last(), Some(&Effect::Exit));
+}
+
+/// The chats that the background part opened in a window.
+fn opened(world: &World) -> Vec<(WindowId, &str)> {
+    let effects = world.effects.iter().filter_map(|effect| match effect {
+        Effect::Notice { to: Some(window), notice: Notice::Open { chat, .. } } => {
+            Some((*window, chat.as_str()))
+        }
+        _ => None,
+    });
+    effects.collect()
+}
+
+fn join(channel: &str) -> Request {
+    Request::Join { network: "Test".to_owned(), channel: channel.to_owned() }
+}
+
+#[test]
+fn a_new_network_opens_its_page_and_then_its_first_channel() {
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    assert_eq!(opened(&world), [(WINDOW, "")]);
+    world.accept();
+    assert_eq!(opened(&world), [(WINDOW, ""), (WINDOW, "#rust")]);
+
+    // The window reads the page of the network while it waits.
+    let mut world = World::empty();
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    let (network, chat) = ("Test".to_owned(), String::new());
+    world.request(Request::History { network, chat, before: None, limit: 10 });
+    world.accept();
+    assert_eq!(opened(&world).last(), Some(&(WINDOW, "#rust")));
+}
+
+#[test]
+fn a_joined_channel_opens_only_in_the_window_that_asked() {
+    let mut world = World::online();
+    world.request(join("#gtk"));
+    assert_eq!(opened(&world), []);
+    world.receive(":ada!a@test JOIN #GTK");
+    assert_eq!(opened(&world), [(WINDOW, "#GTK")]);
+
+    world.effects.clear();
+    world.receive(":ada!a@test JOIN #qt");
+    assert_eq!(opened(&world), []);
+    // The user is already there.
+    world.request(join("#gtk"));
+    assert_eq!(opened(&world), [(WINDOW, "#GTK")]);
+}
+
+#[test]
+fn a_channel_does_not_open_after_the_user_moved_on() {
+    let mut world = World::online();
+    world.request(join("#gtk"));
+    world.history("#rust");
+    world.receive(":ada!a@test JOIN #gtk");
+    assert_eq!(opened(&world), []);
+
+    world.request(join("#qt"));
+    world.receive(":irc.test 473 ada #qt :Cannot join channel (+i)");
+    world.receive(":ada!a@test JOIN #qt");
+    assert_eq!(opened(&world), []);
+
+    world.request(join("#kde"));
+    world.act(|hub, _, _| hub.window_closed(WINDOW));
+    world.receive(":ada!a@test JOIN #kde");
+    assert_eq!(opened(&world), []);
 }

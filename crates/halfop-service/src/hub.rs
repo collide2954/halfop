@@ -112,12 +112,21 @@ struct Watch {
     has_changed: bool,
 }
 
+/// A channel that a window opens as soon as the network lets the user in.
+#[derive(Debug)]
+struct Wish {
+    window: WindowId,
+    network: String,
+    channel: String,
+}
+
 #[derive(Debug)]
 pub struct Hub {
     store: Store,
     file: SettingsFile,
     networks: Vec<NetworkState>,
     watches: Vec<Watch>,
+    wishes: Vec<Wish>,
     next_members: Option<Instant>,
     last_connection: u64,
     effects: VecDeque<Effect>,
@@ -131,6 +140,7 @@ impl Hub {
             networks: Vec::new(),
             file,
             watches: Vec::new(),
+            wishes: Vec::new(),
             next_members: None,
             last_connection: 0,
             effects: VecDeque::new(),
@@ -200,6 +210,7 @@ impl Hub {
 
     /// Forgets a window that is gone.
     pub fn window_closed(&mut self, window: WindowId) {
+        self.wishes.retain(|wish| wish.window != window);
         self.watches.retain(|watch| watch.window != window);
     }
 
@@ -246,6 +257,10 @@ impl Hub {
                 else {
                     return;
                 };
+                // The user has moved on. The page of the network is only the place to wait.
+                if before.is_none() && !chat.is_empty() {
+                    self.wishes.retain(|wish| wish.window != window);
+                }
                 let limit = limit.min(1000);
                 match self.store.lines(id, before, limit) {
                     Ok(lines) => {
@@ -282,7 +297,7 @@ impl Hub {
         password: Option<Password>,
         now: Moment,
     ) {
-        settings.name = settings.name.trim().to_owned();
+        settings.name = String::from(settings.name.trim());
         let problem = if settings.name.is_empty() || settings.host.trim().is_empty() {
             Some("A network needs a name and a server")
         } else if !is_nick(&settings.nick) {
@@ -318,7 +333,28 @@ impl Hub {
         }
         let index = self.networks.len() - 1;
         self.show_network(index);
+        self.answer(window, Notice::Open { network: settings.name.clone(), chat: String::new() });
+        if let Some(channel) = settings.channels.into_iter().next() {
+            self.wish(window, settings.name, channel);
+        }
         self.connect(index, now);
+    }
+
+    /// Opens a channel in this window once the user is in it.
+    fn wish(&mut self, window: WindowId, network: String, channel: String) {
+        self.wishes.retain(|wish| wish.window != window);
+        self.wishes.push(Wish { window, network, channel });
+    }
+
+    /// Takes the wishes for a channel, and returns their windows.
+    fn take_wishes(&mut self, index: usize, channel: &str) -> Vec<WindowId> {
+        let network = &self.networks[index];
+        let support = network.client.support();
+        let name = &network.settings.name;
+        self.wishes
+            .extract_if(.., |wish| wish.network == *name && support.is_same(&wish.channel, channel))
+            .map(|wish| wish.window)
+            .collect()
     }
 
     /// Keeps the new login, and connects with it.
@@ -384,7 +420,9 @@ impl Hub {
         // The channels of the last connection count, not those of the start.
         settings.channels = network.client.wanted().to_vec();
         network.client = Client::new(settings);
-        let NetworkSettings { host, port, tls, .. } = network.settings.clone();
+        let NetworkSettings { name, host, port, tls, .. } = network.settings.clone();
+        let way = if tls { "with TLS" } else { "without encryption" };
+        tracing::info!("{name}: connecting to {host} on port {port} {way}");
         self.effects.push_back(Effect::Open { connection, host, port, tls });
     }
 
@@ -403,9 +441,17 @@ impl Hub {
             }
             Ok(None) => {
                 let reason = "The keyring lacks a password for this network".to_owned();
+                tracing::warn!(
+                    "{}: no password in the keyring",
+                    self.networks[index].settings.name
+                );
                 self.refuse(index, reason, now);
             }
-            Err(error) => self.refuse(index, format!("The keyring cannot be read: {error}"), now),
+            Err(error) => {
+                let name = &self.networks[index].settings.name;
+                tracing::warn!("{name}: the keyring cannot be read: {error}");
+                self.refuse(index, format!("The keyring cannot be read: {error}"), now);
+            }
         }
     }
 
@@ -438,6 +484,8 @@ impl Hub {
         let pause = pause + Duration::from_millis(spread);
         network.attempts += 1;
         network.next_attempt = Some(now.at + pause);
+        let name = &network.settings.name;
+        tracing::warn!("{name}: {reason}. The next attempt is in {} s", pause.as_secs());
         let until = now.time.as_second() + i64::try_from(pause.as_secs()).unwrap_or_default();
         network.state = State::Waiting { until, reason };
         self.take(index, now);
@@ -446,6 +494,7 @@ impl Hub {
 
     /// The computer woke up, or its network came back. Waiting networks connect at once.
     pub fn wake(&mut self, now: Moment) {
+        tracing::info!("The computer or its network is back");
         for index in 0..self.networks.len() {
             let network = &mut self.networks[index];
             if network.next_attempt.is_some() {
@@ -464,6 +513,7 @@ impl Hub {
         network.online = None;
         network.state = State::Offline;
         if let Some(connection) = network.connection.take() {
+            tracing::info!("{}: disconnected", network.settings.name);
             if network.client.is_online() {
                 network.client.quit(None);
                 while let Some(output) = network.client.poll() {
@@ -482,6 +532,7 @@ impl Hub {
     /// Stops until the user changes something.
     fn refuse(&mut self, index: usize, reason: String, now: Moment) {
         self.disconnect(index, now);
+        tracing::warn!("{}: waiting for the user", self.networks[index].settings.name);
         self.networks[index].state = State::Refused { reason };
         self.show_network(index);
     }
@@ -525,7 +576,16 @@ impl Hub {
             self.problem(Some(window), Some(&network), None, text);
             return;
         }
+        let folded = network.client.support().fold(&name);
+        let joined = network.chats.iter().find(|chat| chat.folded == folded && chat.chat.is_joined);
+        let network_name = network.settings.name.clone();
+        if let Some(chat) = joined {
+            let chat = chat.chat.name.clone();
+            self.answer(window, Notice::Open { network: network_name, chat });
+            return;
+        }
         network.client.join(&name, now);
+        self.wish(window, network_name, name);
         self.save_channels(index);
         self.take(index, now);
     }
@@ -650,6 +710,7 @@ impl Hub {
                 let network = &mut self.networks[index];
                 network.state = State::Online;
                 network.online = Some(now.at);
+                tracing::info!("{}: online", network.settings.name);
                 self.show_network(index);
             }
             Event::Nick { .. } => self.show_network(index),
@@ -660,6 +721,10 @@ impl Hub {
                     chat.is_joined = true;
                     chat.topic.clear();
                 });
+                for window in self.take_wishes(index, &channel) {
+                    let network = self.networks[index].settings.name.clone();
+                    self.answer(window, Notice::Open { network, chat: channel.clone() });
+                }
                 self.save_channels(index);
             }
             Event::Left { channel } => {
@@ -689,12 +754,20 @@ impl Hub {
                 };
                 self.add_line(index, "", &line);
             }
-            Event::Refused { chat, text } => {
+            // The texts of the server can have a nick, so the journal gets only the number.
+            Event::Refused { code, chat, text } => {
                 let name = self.networks[index].settings.name.clone();
+                tracing::info!("{name}: the server refused an action with {code}");
+                self.take_wishes(index, &chat);
                 self.problem(None, Some(&name), Some(&chat), text);
                 self.save_channels(index);
             }
-            Event::LoginRefused { text } => self.refuse(index, text, now),
+            Event::LoginRefused { code, text } => {
+                let name = &self.networks[index].settings.name;
+                let code = code.map_or_else(|| "no login".to_owned(), |code| code.to_string());
+                tracing::warn!("{name}: the server refused the login with {code}");
+                self.refuse(index, text, now);
+            }
         }
     }
 
