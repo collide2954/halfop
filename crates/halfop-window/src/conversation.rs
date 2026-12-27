@@ -298,12 +298,21 @@ impl Conversation {
         }
     }
 
+    /// Goes to a message, and to the one above it, which says what it answers. One that is gone changes nothing.
+    pub fn go_to_line(self: &Rc<Self>, id: i64) {
+        if let Some(row) = self.row_of(id) {
+            self.go_to(Aim { row, top: row.saturating_sub(1) });
+        }
+    }
+
+    fn row_of(&self, id: i64) -> Option<usize> {
+        let is_it = |row: &Row| matches!(row, Row::Message { line, .. } if line.id == id);
+        self.rows.borrow().iter().position(is_it)
+    }
+
     fn go_to_news(self: &Rc<Self>) {
-        let first = self.first_new.get();
-        let is_first = |row: &Row| matches!(row, Row::Message { line, .. } if line.id == first);
-        let place = self.rows.borrow().iter().position(is_first);
-        if let Some(place) = place {
-            self.go_to(Aim { row: place, top: place });
+        if let Some(row) = self.row_of(self.first_new.get()) {
+            self.go_to(Aim { row, top: row });
         }
         // The button goes away, so the focus needs another place.
         self.field.focus();
@@ -585,6 +594,26 @@ mod tests {
         talk.assert_end(1, "the End key");
         talk.say("ben", "text");
         talk.assert_end(2, "after the way back");
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_line_from_a_notification_is_visible_below_the_one_above_it() {
+        let talk = Talk::new(300);
+        let place = talk.conversation.scroll.vadjustment();
+        for id in [150, 1, 299, 20] {
+            talk.conversation.go_to_line(id);
+            frames(&talk.window, 10);
+            // The first row is the day.
+            let row = talk.conversation.row_of(id).unwrap();
+            let is_at_end = talk.conversation.to_end() < 1.0;
+            assert_eq!(is_at_end, id == 299, "line {id}");
+            assert!(is_at_end || talk.conversation.is_at_top(row - 1), "line {id}");
+            let before = place.value();
+            talk.conversation.go_to_line(1000);
+            frames(&talk.window, 10);
+            assert!((place.value() - before).abs() < 1.0, "an unknown line changes nothing");
+        }
     }
 
     /// A new window can get its size while the chat opens, and a narrow one shows the chat only after a click.

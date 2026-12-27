@@ -106,6 +106,8 @@ Each area has a design for each of its states.
 ## Reading
 
 - A chat opens at its first new message, with the message above it. If all new messages fit into the window, it opens at the end.
+- A click on a notification opens the chat at its message, with the message above it. The window loads older messages for
+  that if it has to.
 - The word "New" stands above the first message that came while the user did not read the end of the chat. It stays there
   until the user leaves the chat.
 - A message counts as read once it was visible in full in the active window. A narrow window can show the list of chats alone, and then nothing counts as read.

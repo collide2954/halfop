@@ -10,6 +10,7 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use halfop_link::{Network, Notice, Request, State};
 
+use crate::arguments::Target;
 use crate::color;
 use crate::conversation::{Conversation, Handlers};
 use crate::dialogs;
@@ -77,6 +78,10 @@ pub struct Window {
     this: Weak<Self>,
     /// The user has asked for the window.
     is_wanted: Cell<bool>,
+    /// What another program asks for, until the chats are known.
+    target: RefCell<Option<Target>>,
+    /// The line in the open chat that the window goes to as soon as it is loaded.
+    wanted_line: Cell<Option<i64>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +190,8 @@ impl Window {
             next_page: Cell::new(None),
             this: weak.clone(),
             is_wanted: Cell::new(false),
+            target: RefCell::default(),
+            wanted_line: Cell::default(),
         }
     }
 
@@ -452,6 +459,7 @@ impl Window {
                         self.release_forms();
                         self.follow_mistake();
                         self.open_again();
+                        self.follow_target();
                         self.show_sidebar();
                     }
                     Some(Change::Network { name, old }) => self.show_network(&name, old.as_deref()),
@@ -460,9 +468,13 @@ impl Window {
                         self.show_waiting();
                         self.conversation.open(&self.rows());
                         self.conversation.report();
+                        self.follow_line();
                     }
                     Some(Change::Lines) => self.show_lines(),
-                    Some(Change::OlderLines) => self.conversation.show_older(&self.rows()),
+                    Some(Change::OlderLines) => {
+                        self.conversation.show_older(&self.rows());
+                        self.follow_line();
+                    }
                     Some(Change::Members) => self.show_members(),
                     Some(Change::Open(place)) => {
                         // A person who writes stays where they are.
@@ -588,7 +600,49 @@ impl Window {
         let place = self.model.borrow().open.as_ref().map(|open| open.place.clone());
         let Some(place) = place else { return };
         self.model.borrow_mut().open = None;
+        let line = self.wanted_line.get();
         self.start_chat(place);
+        self.wanted_line.set(line);
+    }
+
+    /// Opens what another program asks for, such as a notification.
+    pub fn open_at(self: &Rc<Self>, target: Target) {
+        self.target.replace(Some(target));
+        self.follow_target();
+    }
+
+    /// Without the networks, the target waits for them. A chat that does not exist changes nothing.
+    fn follow_target(&self) {
+        if !self.model.borrow().is_known {
+            return;
+        }
+        let Some(Target { place, line }) = self.target.take() else { return };
+        if self.model.borrow().chat(&place).is_none() {
+            return;
+        }
+        self.start_chat(place);
+        self.enter_chat();
+        self.wanted_line.set(line);
+        self.follow_line();
+    }
+
+    /// Goes to the line, or asks for older ones until it is there.
+    fn follow_line(&self) {
+        let Some(line) = self.wanted_line.get() else { return };
+        let is_above = match &self.model.borrow().open {
+            Some(open) if !open.is_loading => open.is_above(line),
+            _ => return,
+        };
+        if is_above {
+            // The line can be far above, so the pages are large.
+            let request = self.model.borrow_mut().load_older(false);
+            if let Some(request) = request {
+                self.link.send(request);
+            }
+        } else {
+            self.wanted_line.take();
+            self.conversation.go_to_line(line);
+        }
     }
 
     /// Passes on what the user wants for a network.
@@ -658,6 +712,7 @@ impl Window {
         if self.model.borrow().open.as_ref().is_some_and(|open| open.place == place) {
             return;
         }
+        self.wanted_line.take();
         self.remember_chat();
         self.show_draft(&place);
         let requests = self.model.borrow_mut().open(place);

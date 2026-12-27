@@ -353,6 +353,11 @@ impl OpenChat {
         }
     }
 
+    /// Whether a line can be above the first one, because it is not loaded.
+    pub fn is_above(&self, line: i64) -> bool {
+        self.has_more && self.lines().all(|other| other.id > line)
+    }
+
     fn first(&self) -> Option<Position> {
         self.lines().next().map(Line::position)
     }
@@ -633,6 +638,20 @@ mod tests {
         assert_eq!(names, ["Work", "Other"]);
         assert_eq!(model.open.as_ref().unwrap().place.network, "Work");
         assert_eq!(ids(&model), [11]);
+    }
+
+    #[test]
+    fn a_line_can_be_above_the_first_one_only_while_there_is_more() {
+        let mut model = model();
+        history(&mut model, vec![line(20, 1), line(21, 1)], true);
+        let is_above = |model: &Model, line| model.open.as_ref().unwrap().is_above(line);
+        assert!(is_above(&model, 12));
+        assert!(!is_above(&model, 21), "it is loaded");
+        history(&mut model, vec![line(10, 0), line(14, 0)], true);
+        assert!(!is_above(&model, 12), "it was here, and somebody removed it");
+        assert!(is_above(&model, 3));
+        history(&mut model, vec![line(5, 0)], false);
+        assert!(!is_above(&model, 3), "this is the start of the chat");
     }
 
     #[test]

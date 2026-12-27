@@ -160,12 +160,12 @@ fn lines() -> Vec<Line> {
 }
 
 /// A chat with more new messages than the window has space for.
-fn long_talk(has_mention: bool) -> Vec<Line> {
+fn long_talk(last: i64, mention: Option<i64>) -> Vec<Line> {
     let texts = ["it works here too", "which kernel is that?", "7.3.11, from the stable updates"];
     let mut lines = lines();
-    for id in 18..=60 {
+    for id in 18..=last {
         let index = usize::try_from(id).unwrap();
-        let is_mention = has_mention && id == 50;
+        let is_mention = mention == Some(id);
         lines.push(Line {
             id,
             time: START + (id - 8) * MINUTE,
@@ -276,6 +276,8 @@ struct Scene {
     repaired: Vec<Network>,
     /// The title and the text of something that happened without a window.
     report: Option<(&'static str, &'static str)>,
+    /// What another program asks for at the start.
+    arguments: &'static [&'static str],
     /// What the user does, as arguments for `xdotool`.
     steps: &'static [&'static [&'static str]],
     /// What the window asks for because of these steps.
@@ -339,7 +341,7 @@ const PAUSE_WITH_KEYS: [&[&str]; 7] = [
     &["key", "Return"],
 ];
 
-/// The user repairs the settings file. This is the only step without `xdotool`.
+/// The user repairs the settings file. This step does not use `xdotool`.
 const REPAIR: [&str; 1] = ["repair"];
 
 const REPORT: (&str, &str) = (
@@ -368,6 +370,7 @@ fn scenes() -> Vec<Scene> {
         mistake: None,
         repaired: Vec::new(),
         report: None,
+        arguments: &[],
         steps: &[],
         asks: Vec::new(),
         problem: None,
@@ -378,6 +381,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(edit_scenes(&full));
     scenes.extend(problem_scenes(&full));
     scenes.extend(mistake_scenes(&full));
+    scenes.extend(open_scenes(&full));
     scenes.push(full);
     scenes
 }
@@ -447,11 +451,11 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             ..full.clone()
         },
         // The rest of a long chat waits below, and the button says how much there is.
-        Scene { name: "news", lines: long_talk(false), looks: BOTH, ..full.clone() },
-        Scene { name: "news-mention", lines: long_talk(true), looks: ONE, ..full.clone() },
+        Scene { name: "news", lines: long_talk(60, None), looks: BOTH, ..full.clone() },
+        Scene { name: "news-mention", lines: long_talk(60, Some(50)), looks: ONE, ..full.clone() },
         Scene {
             name: "news-end",
-            lines: long_talk(true),
+            lines: long_talk(60, Some(50)),
             looks: ONE,
             steps: &[&["key", "End"]],
             ..full.clone()
@@ -771,6 +775,48 @@ fn mistake_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
+/// What a click on a notification opens.
+fn open_scenes(full: &Scene) -> Vec<Scene> {
+    let open = Scene {
+        name: "open",
+        lines: long_talk(60, None),
+        arguments: &["--open", "Libera.Chat", "#gtk", "25"],
+        looks: ONE,
+        ..full.clone()
+    };
+    vec![
+        // The narrow window shows the chat, and not the list.
+        Scene { name: "open-narrow", looks: NARROW, ..open.clone() },
+        // The window loads older lines until the message is there.
+        Scene {
+            name: "open-old",
+            lines: long_talk(700, None),
+            arguments: &["--open", "Libera.Chat", "#gtk", "25"],
+            ..open.clone()
+        },
+        Scene {
+            name: "open-unknown",
+            arguments: &["--open", "OFTC", "#gtk", "25"],
+            looks: ONE,
+            ..full.clone()
+        },
+        // The second program only passes its arguments on, first for a message and then for the page of a network.
+        Scene {
+            name: "open-running",
+            arguments: &[],
+            steps: &[&["--open", "Libera.Chat", "#gtk", "25"]],
+            ..open.clone()
+        },
+        Scene {
+            name: "open-page",
+            arguments: &[],
+            steps: &[&["--open", "Libera.Chat", "#gtk", "25"], &["--open", "OFTC", ""]],
+            ..open.clone()
+        },
+        open,
+    ]
+}
+
 /// What the played background part shares with the test.
 #[derive(Default)]
 struct Talk {
@@ -826,8 +872,12 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
         }
         let notices = match request {
             Request::Hello { .. } => greet(scene),
-            Request::History { network, chat, .. } => {
-                vec![Notice::History { network, chat, lines: scene.lines.clone(), has_more: false }]
+            Request::History { network, chat, before, limit } => {
+                let is_older = |line: &&Line| before.is_none_or(|before| line.position() < before);
+                let mut lines: Vec<_> = scene.lines.iter().filter(is_older).cloned().collect();
+                let start = lines.len().saturating_sub(usize::try_from(limit).unwrap());
+                let lines = lines.split_off(start);
+                vec![Notice::History { network, chat, lines, has_more: start > 0 }]
             }
             Request::Members { network, chat } => {
                 vec![Notice::Members { network, chat, members: scene.members.clone() }]
@@ -891,6 +941,65 @@ fn start_display() -> (Running, String) {
     (Running(display), format!(":{}", number.trim()))
 }
 
+/// Starts a bus without any program on it, and returns its address.
+fn start_bus(folder: &Path) -> (Running, String) {
+    let settings = r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>
+        <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
+    fs::write(folder.join("bus.conf"), settings).unwrap();
+    let mut bus = Command::new("dbus-daemon")
+        .arg("--config-file")
+        .arg(folder.join("bus.conf"))
+        .args(["--nofork", "--print-address"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut address = String::new();
+    BufReader::new(bus.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    (Running(bus), address.trim().to_owned())
+}
+
+/// The window with settings of its own in a folder.
+fn program(display: &str, look: Look, folder: &Path, bus: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_halfop"));
+    command.env("DBUS_SESSION_BUS_ADDRESS", bus);
+    command.env("DISPLAY", display).env("GDK_BACKEND", "x11").env("GSK_RENDERER", "cairo");
+    for (name, part) in [
+        ("XDG_RUNTIME_DIR", "run"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        command.env(name, folder.join(part));
+    }
+    command
+        .env("USER", "ada")
+        .env("LANG", "C.UTF-8")
+        .env("TZ", "UTC")
+        .env("GSETTINGS_BACKEND", "keyfile");
+    command.env("GTK_A11Y", "none").env("ADW_DISABLE_PORTAL", "1");
+    command
+        .env("ADW_DEBUG_COLOR_SCHEME", if look.is_dark { "prefer-dark" } else { "prefer-light" });
+    command.env("ADW_DEBUG_HIGH_CONTRAST", if look.has_high_contrast { "1" } else { "0" });
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
+    command
+}
+
+/// Starts the window a second time. The program has to end by itself, because the first one does what it asks for.
+fn pass_on(mut program: Command, arguments: &[&str]) {
+    let mut program = Running(program.args(arguments).stderr(Stdio::null()).spawn().unwrap());
+    let end = Instant::now() + LIMIT;
+    loop {
+        if let Some(status) = program.0.try_wait().unwrap() {
+            assert!(status.success(), "the second program ends with {status}");
+            return;
+        }
+        assert!(Instant::now() < end, "the second program does not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Tells what a program without a window waits for, and what it said.
 fn state(program: &mut Child) -> String {
     let mut state = String::new();
@@ -929,24 +1038,9 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     let played_talk = Arc::clone(&talk);
     thread::spawn(move || play(&listener, &played, &played_talk));
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_halfop"));
-    // Without a bus, the window cannot find another one that is open.
-    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
-    command.env("DISPLAY", display).env("GDK_BACKEND", "x11").env("GSK_RENDERER", "cairo");
-    command.env("XDG_RUNTIME_DIR", path("run")).env("XDG_CONFIG_HOME", path("config"));
-    command.env("XDG_DATA_HOME", path("data")).env("XDG_CACHE_HOME", path("cache"));
-    command.env("XDG_STATE_HOME", path("state"));
-    command
-        .env("USER", "ada")
-        .env("LANG", "C.UTF-8")
-        .env("TZ", "UTC")
-        .env("GSETTINGS_BACKEND", "keyfile");
-    command.env("GTK_A11Y", "none").env("ADW_DISABLE_PORTAL", "1");
-    command
-        .env("ADW_DEBUG_COLOR_SCHEME", if look.is_dark { "prefer-dark" } else { "prefer-light" });
-    command.env("ADW_DEBUG_HIGH_CONTRAST", if look.has_high_contrast { "1" } else { "0" });
-    let mut program =
-        Running(command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap());
+    let (_bus, bus) = start_bus(folder.path());
+    let start = || program(display, look, folder.path(), &bus);
+    let mut program = Running(start().args(scene.arguments).spawn().unwrap());
 
     let tool = |arguments: &[&str]| {
         // Without a language, the tool types only ASCII.
@@ -975,6 +1069,8 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
             let networks = scene.repaired.iter().cloned();
             networks.for_each(|network| assert!(talk.tell(&Notice::Network { network })));
             assert!(talk.tell(&Notice::SettingsFile { mistake: None }));
+        } else if step[0] == "--open" {
+            pass_on(start(), step);
         } else {
             tool(step);
         }
@@ -1012,7 +1108,7 @@ fn area(display: &str, window: &str) -> [i32; 4] {
         .map(|name| text.lines().find_map(|line| line.strip_prefix(name)).unwrap().parse().unwrap())
 }
 
-/// Takes pictures until two of them are equal. The first one comes after a pause.
+/// Takes pictures until two of them are equal and show something. The first one comes after a pause.
 fn wait_until_still(display: &str, window: &str, picture: &Path, pause: Duration) {
     thread::sleep(pause);
     // A menu has a window of its own above this one, so the picture shows the display behind the frame.
@@ -1033,12 +1129,15 @@ fn wait_until_still(display: &str, window: &str, picture: &Path, pause: Duration
         assert!(command.arg(picture).status().unwrap().success());
         fs::read(picture).unwrap()
     };
+    // On a busy computer, a new window can be empty for longer than the pause.
+    let has_content =
+        || output(Command::new("identify").args(["-format", "%k"]).arg(picture)) != "1";
     let end = Instant::now() + LIMIT;
     let mut last = take();
     loop {
         thread::sleep(Duration::from_millis(200));
         let next = take();
-        if next == last {
+        if next == last && has_content() {
             return;
         }
         assert!(Instant::now() < end, "the window never comes to rest");

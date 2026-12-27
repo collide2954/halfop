@@ -1,6 +1,7 @@
 //! The window of Halfop. It shows what the background part has, and can close at any time.
 
 mod address;
+mod arguments;
 mod color;
 mod conversation;
 #[cfg(test)]
@@ -49,7 +50,11 @@ fn main() -> glib::ExitCode {
     let _ = gettextrs::bindtextdomain("halfop", TRANSLATIONS);
     let _ = gettextrs::textdomain("halfop");
 
-    let app = adw::Application::builder().application_id(ID).build();
+    // A second start passes its arguments on to the window that already runs, and ends.
+    let app = adw::Application::builder()
+        .application_id(ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
     app.connect_startup(|app| {
         load_style();
         // A topic or a message that gets the focus stays as it is.
@@ -68,10 +73,19 @@ fn main() -> glib::ExitCode {
         }
     });
     let current: Rc<RefCell<Option<Rc<Window>>>> = Rc::default();
-    let window = Rc::clone(&current);
-    app.connect_activate(move |app| {
-        let window = Rc::clone(window.borrow_mut().get_or_insert_with(|| Window::new(app)));
+    let known = Rc::clone(&current);
+    let window = move |app: &adw::Application| {
+        Rc::clone(known.borrow_mut().get_or_insert_with(|| Window::new(app)))
+    };
+    let start = window.clone();
+    app.connect_activate(move |app| start(app).present());
+    app.connect_command_line(move |app, line| {
+        let window = window(app);
+        if let Some(target) = arguments::read(&line.arguments()) {
+            window.open_at(target);
+        }
         window.present();
+        glib::ExitCode::SUCCESS
     });
     let quit = gio::ActionEntry::builder("quit")
         .activate(move |app: &adw::Application, _, _| {
