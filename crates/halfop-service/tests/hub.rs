@@ -3,7 +3,7 @@
 #[expect(dead_code, reason = "the other tests of the hub use the rest")]
 mod world;
 
-use halfop_link::{Cause, Kind, NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_link::{Cause, Kind, Line, NetworkSettings, Notice, Password, Request, State, VERSION};
 use halfop_service::hub::{ConnectionId, Effect, WindowId};
 use world::{WINDOW, World, network};
 
@@ -463,4 +463,44 @@ fn a_message_without_anything_to_see_is_no_message() {
     let is_dot = |notice: &&Notice| matches!(notice, Notice::Line { line, .. } if line.text == ".");
     world.receive(":ben!b@test PRIVMSG #rust :.");
     assert_eq!(world.notices().into_iter().filter(is_dot).count(), 1);
+}
+
+#[test]
+fn a_hit_opens_its_chat_with_the_lines_around_it() {
+    let mut world = World::online();
+    for number in 1..=9 {
+        world.receive(&format!(":ben!b@test PRIVMSG ada :message {number}"));
+    }
+    let (network, chat) = ("Test".to_owned(), "ben".to_owned());
+    let fifth = world.line("ben", "message 5");
+    world.request(Request::Close { network: network.clone(), chat: chat.clone() });
+    world.effects.clear();
+    let around =
+        |line| Request::Around { network: network.clone(), chat: chat.clone(), line, limit: 4 };
+    world.request(around(fifth));
+    let texts = |lines: &[Line]| lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+    let last = match world.notices()[..] {
+        [Notice::Chat { chat, .. }, Notice::Around { lines, has_older, has_newer, .. }] => {
+            assert_eq!(chat.name, "ben");
+            let numbers = texts(lines);
+            assert_eq!(numbers, ["message 3", "message 4", "message 5", "message 6", "message 7"]);
+            assert!(*has_older && *has_newer);
+            lines[4].position()
+        }
+        ref other => panic!("{other:?}"),
+    };
+    world.effects.clear();
+    let newer =
+        Request::Newer { network: network.clone(), chat: chat.clone(), after: last, limit: 5 };
+    world.request(newer);
+    match world.notices()[..] {
+        [Notice::Newer { lines, has_newer: false, .. }] => {
+            assert_eq!(texts(lines), ["message 8", "message 9"]);
+        }
+        ref other => panic!("{other:?}"),
+    }
+    world.effects.clear();
+    // Someone deleted the line in the meantime.
+    world.request(around(999));
+    assert!(matches!(world.notices()[..], [Notice::Around { lines, .. }] if lines.is_empty()));
 }

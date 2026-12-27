@@ -1,0 +1,508 @@
+//! Finds lines in the history.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+use halfop_link::{Hit, Query, Term};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{Timestamp, ToSpan as _};
+use rusqlite::functions::FunctionFlags;
+use rusqlite::{Connection, OptionalExtension as _, Result, params};
+
+use super::{Store, read_line};
+use crate::notifications::plain;
+
+/// A window never shows more hits at once.
+const MOST_HITS: usize = 200;
+/// The time after which a search shows what it has. The next one continues there.
+const PATIENCE: Duration = Duration::from_millis(500);
+/// A long text needs only some of its parts for the index, because each hit is compared with the whole text.
+const MOST_PARTS: usize = 16;
+/// The search names at most so many chats or months to the index. More of them are compared line by line.
+const MOST_KEYS: usize = 240;
+
+/// The hits of a search, with the newest line first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// Older lines can fit too, and the search continues before this ID.
+    pub next: Option<i64>,
+}
+
+/// Adds the functions that build the index.
+pub fn add_functions(database: &Connection) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    database.create_scalar_function("search_text", 1, flags, |context| {
+        Ok(fold(context.get_raw(0).as_str()?))
+    })?;
+    database.create_scalar_function("search_link", 1, flags, |context| {
+        Ok(has_link(context.get_raw(0).as_str()?))
+    })?;
+    database.create_scalar_function("search_key", 2, flags, |context| {
+        let kind = context.get_raw(0).as_str()?;
+        let value = context.get_raw(1);
+        Ok(match value.as_i64() {
+            Ok(number) => key(kind, &number.to_string()),
+            Err(_) => key(kind, value.as_str()?),
+        })
+    })
+}
+
+/// The visible letters of a text, all of them small.
+fn fold(text: &str) -> String {
+    // This is not the same as `str::to_lowercase`, which looks at the letters around a sigma.
+    plain(text).chars().flat_map(char::to_lowercase).collect()
+}
+
+fn has_link(text: &str) -> bool {
+    let text = fold(text);
+    text.contains("https://") || text.contains("http://")
+}
+
+/// Three letters for a fact about a line. They are private in Unicode, so they are in almost no text.
+fn key(kind: &str, value: &str) -> String {
+    const FIRST: u32 = 0xe000;
+    const COUNT: u64 = 6400;
+    let value = value.chars().flat_map(char::to_lowercase).collect::<String>();
+    // FNV-1a, which gives the same number on each computer and in each version.
+    let bytes = kind.bytes().chain(*b":").chain(value.bytes());
+    let mut number = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |number, byte| {
+        (number ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    });
+    let mut letters = String::new();
+    for _ in 0..3 {
+        let place = u32::try_from(number % COUNT).unwrap_or_default();
+        letters.extend(char::from_u32(FIRST + place));
+        number /= COUNT;
+    }
+    letters
+}
+
+/// A query in the form in which each line is compared with it.
+struct Filter {
+    texts: Vec<String>,
+    excluded_texts: Vec<String>,
+    /// The nicks in small letters. Without one, each nick fits.
+    nicks: Vec<String>,
+    excluded_nicks: Vec<String>,
+    /// The network and the name of each chat that fits.
+    chats: HashMap<i64, (String, String)>,
+    has_all_chats: bool,
+    /// Whether a line has to have a link or a mention, or must not have it.
+    link: Option<bool>,
+    mention: Option<bool>,
+    start: i64,
+    end: i64,
+}
+
+impl Filter {
+    fn new(database: &Connection, query: &Query) -> Result<Self> {
+        let texts = |terms: &[Term]| {
+            let texts = terms.iter().filter_map(|term| match term {
+                Term::Text(text) => Some(fold(text)).filter(|text| !text.is_empty()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let nicks = |terms: &[Term]| {
+            let nicks = terms.iter().filter_map(|term| match term {
+                Term::Nick(nick) => Some(fold(nick)),
+                _ => None,
+            });
+            nicks.collect::<Vec<_>>()
+        };
+        let state = |term: Term| {
+            let is_wanted = query.wanted.contains(&term);
+            (is_wanted || query.excluded.contains(&term)).then_some(is_wanted)
+        };
+        let mut chats = HashMap::new();
+        let mut has_all_chats = true;
+        let mut statement = database.prepare_cached(
+            "SELECT chat.id, network.name, chat.name, is_channel FROM chat
+             JOIN network ON network.id = chat.network",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let (network, name): (String, String) = (row.get(1)?, row.get(2)?);
+            if fits_chat(query, &network, &name, row.get(3)?) {
+                chats.insert(row.get(0)?, (network, name));
+            } else {
+                has_all_chats = false;
+            }
+        }
+        Ok(Self {
+            texts: texts(&query.wanted),
+            excluded_texts: texts(&query.excluded),
+            nicks: nicks(&query.wanted),
+            excluded_nicks: nicks(&query.excluded),
+            chats,
+            has_all_chats,
+            link: state(Term::Link),
+            mention: state(Term::Mention),
+            start: query.start.unwrap_or(i64::MIN),
+            end: query.end.unwrap_or(i64::MAX),
+        })
+    }
+
+    /// The question for the index. It finds each line that fits, and some others.
+    fn question(&self) -> Option<String> {
+        let mut parts = BTreeSet::new();
+        for text in &self.texts {
+            let letters: Vec<char> = text.chars().collect();
+            let all = letters.windows(3).map(|part| part.iter().collect::<String>());
+            let step = letters.len().div_ceil(MOST_PARTS).max(1);
+            parts.extend(all.step_by(step).map(|part| quote(&part)));
+        }
+        let mut parts = Vec::from_iter(parts);
+        let any = |kind: &str, values: Vec<String>| {
+            let keys: Vec<_> = values.iter().map(|value| quote(&key(kind, value))).collect();
+            format!("({})", keys.join(" OR "))
+        };
+        if !self.nicks.is_empty() {
+            parts.push(any("nick", self.nicks.clone()));
+        }
+        if !self.has_all_chats && self.chats.len() <= MOST_KEYS {
+            parts.push(any("chat", self.chats.keys().map(i64::to_string).collect()));
+        }
+        for (name, state) in [("link", self.link), ("mention", self.mention)] {
+            if state == Some(true) {
+                parts.push(any("has", vec![name.to_owned()]));
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" AND "))
+    }
+
+    /// The first and the last ID of the lines in this time, with other lines between them. Most lines are in the order
+    /// of their time, so these IDs leave out most of the history.
+    fn ids(&self, database: &Connection) -> Result<(i64, i64)> {
+        let (mut first, mut last) = (i64::MIN, i64::MAX);
+        if self.start == i64::MIN && self.end == i64::MAX {
+            return Ok((first, last));
+        }
+        let mut oldest = database.prepare_cached("SELECT min(time) FROM line WHERE chat = ?1")?;
+        let mut start = i64::MAX;
+        for chat in self.chats.keys() {
+            start = start.min(oldest.query_row([chat], |row| row.get(0)).unwrap_or(i64::MAX));
+        }
+        let Some(months) = months(start.max(self.start), self.end) else {
+            return Ok((first, last));
+        };
+        (first, last) = (i64::MAX, i64::MIN);
+        for month in months {
+            for (order, end) in [("ASC", &mut first), ("DESC", &mut last)] {
+                let id: Option<i64> = database
+                    .prepare_cached(&format!(
+                        "SELECT rowid FROM search WHERE search MATCH ?1 ORDER BY rowid {order} LIMIT 1"
+                    ))?
+                    .query_row([quote(&key("month", &month))], |row| row.get(0))
+                    .optional()?;
+                if let Some(id) = id {
+                    *end = if order == "ASC" { id.min(*end) } else { id.max(*end) };
+                }
+            }
+        }
+        Ok((first, last))
+    }
+
+    fn fits(&self, chat: i64, line: &halfop_link::Line) -> bool {
+        let is_in_time = (self.start..self.end).contains(&line.time);
+        if !is_in_time || !self.chats.contains_key(&chat) {
+            return false;
+        }
+        let (text, nick) = (fold(&line.text), fold(&line.nick));
+        self.texts.iter().all(|wanted| text.contains(wanted))
+            && !self.excluded_texts.iter().any(|unwanted| text.contains(unwanted))
+            && (self.nicks.is_empty() || self.nicks.contains(&nick))
+            && !self.excluded_nicks.contains(&nick)
+            && self.link.is_none_or(|state| state == has_link(&line.text))
+            && self.mention.is_none_or(|state| state == line.is_mention)
+    }
+}
+
+/// A text inside the question for the index.
+fn quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+fn fits_chat(query: &Query, network: &str, chat: &str, is_channel: bool) -> bool {
+    if query.place.as_ref().is_some_and(|(net, name)| net != network || name != chat) {
+        return false;
+    }
+    let (network, chat) = (fold(network), fold(chat));
+    let fits = |term: &Term| match term {
+        Term::Network(name) => fold(name) == network,
+        Term::Chat(name) => {
+            let name = fold(name);
+            name == chat || is_channel && chat.trim_start_matches(['#', '&', '+', '!']) == name
+        }
+        Term::Private => !is_channel,
+        _ => false,
+    };
+    let fits_kind = |is_kind: fn(&Term) -> bool| {
+        let mut terms = query.wanted.iter().filter(|term| is_kind(term)).peekable();
+        terms.peek().is_none() || terms.any(fits)
+    };
+    fits_kind(|term| matches!(term, Term::Network(_)))
+        && fits_kind(|term| matches!(term, Term::Chat(_)))
+        && fits_kind(|term| matches!(term, Term::Private))
+        && !query.excluded.iter().any(fits)
+}
+
+fn date(time: i64) -> Option<Date> {
+    Some(Offset::UTC.to_datetime(Timestamp::from_millisecond(time).ok()?).date())
+}
+
+/// The names of the months from one time to another, which can be later than now. Too many of them give nothing.
+fn months(start: i64, end: i64) -> Option<Vec<String>> {
+    let now = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let last = date(end).or_else(|| now.checked_add(1.month()).ok())?;
+    let mut month = date(start)?.first_of_month();
+    let mut names = Vec::new();
+    while month <= last {
+        names.push(month.strftime("%Y-%m").to_string());
+        month = month.checked_add(1.month()).ok()?;
+    }
+    (names.len() <= MOST_KEYS).then_some(names)
+}
+
+impl Store {
+    /// Finds the newest lines that fit, or those before the line with this ID.
+    pub fn search(&self, query: &Query, before: Option<i64>, limit: u32) -> Result<Found> {
+        const LINE: &str =
+            "line.id, time, line.nick, kind, who, line.text, is_own, is_mention, delivery,
+            reason, line.chat";
+        let filter = Filter::new(&self.database, query)?;
+        let question = filter.question();
+        let has_time = query.start.is_some() || query.end.is_some();
+        if filter.chats.is_empty() || question.is_none() && !has_time {
+            return Ok(Found::default());
+        }
+        let limit = usize::try_from(limit).unwrap_or(MOST_HITS).clamp(1, MOST_HITS);
+        let started = Instant::now();
+        let mut found = Found::default();
+        let (first, last) = filter.ids(&self.database)?;
+        let last = before.map_or(last, |before| last.min(before.saturating_sub(1)));
+        let source = if question.is_some() {
+            "search CROSS JOIN line ON line.id = search.rowid
+             WHERE search MATCH ?3 AND search.rowid BETWEEN ?1 AND ?2 ORDER BY search.rowid"
+        } else {
+            "line WHERE id BETWEEN ?1 AND ?2 AND kind IN (0, 1, 2, 9, 11) AND ?3 IS NULL ORDER BY id"
+        };
+        let mut statement =
+            self.database.prepare_cached(&format!("SELECT {LINE} FROM {source} DESC"))?;
+        let mut rows = statement.query(params![first, last, question])?;
+        while let Some(row) = rows.next()? {
+            let (line, chat) = (read_line(row)?, row.get(10)?);
+            let id = line.id;
+            if filter.fits(chat, &line)
+                && let Some((network, chat)) = filter.chats.get(&chat).cloned()
+            {
+                found.hits.push(Hit { network, chat, line });
+            }
+            if found.hits.len() == limit || started.elapsed() > PATIENCE {
+                found.next = Some(id);
+                break;
+            }
+        }
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use halfop_link::{Delivery, Kind};
+
+    use super::*;
+    use crate::store::{ChatId, NewLine};
+
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    /// The first of December 2026.
+    const DECEMBER: i64 = 1_796_083_200_000;
+
+    fn add(store: &Store, chat: ChatId, time: i64, nick: &str, text: &str) -> i64 {
+        let line = NewLine {
+            time,
+            nick,
+            account: None,
+            kind: Kind::Message,
+            text,
+            is_own: false,
+            is_mention: text.contains("ada"),
+            message: None,
+            delivery: Delivery::Sent,
+        };
+        store.add_line(chat, &line).unwrap().unwrap().id
+    }
+
+    fn chat(store: &Store, network: &str, name: &str) -> ChatId {
+        store.open_chat(network, &name.to_lowercase(), name, name.starts_with('#')).unwrap().id
+    }
+
+    /// A few lines in two networks.
+    fn history() -> Store {
+        let store = Store::in_memory().unwrap();
+        let fedora = chat(&store, "Libera.Chat", "#Fedora");
+        let rust = chat(&store, "Libera.Chat", "#rust");
+        let ben = chat(&store, "OFTC", "ben");
+        add(&store, fedora, DECEMBER - DAY, "ben", "Mesa 26.3 is out");
+        add(&store, fedora, DECEMBER, "Cleo", "the \u{2}me\u{2}sa update works, ada");
+        add(&store, rust, DECEMBER + DAY, "cleo", "see https://mesa3d.org for more");
+        add(&store, ben, DECEMBER + 2 * DAY, "ben", "MÜNCHEN \"quoted\" 100% a_b");
+        store
+    }
+
+    fn texts(store: &Store, query: &Query) -> Vec<String> {
+        let hits = store.search(query, None, 50).unwrap().hits;
+        hits.into_iter().map(|hit| plain(&hit.line.text).chars().take(8).collect()).collect()
+    }
+
+    fn wanted(terms: impl IntoIterator<Item = Term>) -> Query {
+        Query { wanted: terms.into_iter().collect(), ..Query::default() }
+    }
+
+    fn text(text: &str) -> Term {
+        Term::Text(text.to_owned())
+    }
+
+    #[test]
+    fn a_text_is_found_in_each_part_of_a_word() {
+        let store = history();
+        for (part, found) in [
+            ("mesa", vec!["see http", "the mesa", "Mesa 26."]),
+            ("ESA", vec!["see http", "the mesa", "Mesa 26."]),
+            ("mesa update works", vec!["the mesa"]),
+            ("münchen", vec!["MÜNCHEN "]),
+            ("\"quoted\" 100%", vec!["MÜNCHEN "]),
+            ("a_b", vec!["MÜNCHEN "]),
+            ("mesa works", vec![]),
+            ("nowhere", vec![]),
+        ] {
+            assert_eq!(texts(&store, &wanted([text(part)])), found, "{part}");
+        }
+        assert_eq!(texts(&store, &wanted([text("works"), text("mesa")])), ["the mesa"]);
+    }
+
+    #[test]
+    fn each_filter_leaves_only_its_lines() {
+        let store = history();
+        let nick = |nick: &str| Term::Nick(nick.to_owned());
+        let named = |chat: &str| Term::Chat(chat.to_owned());
+        for (terms, found) in [
+            (vec![nick("CLEO")], vec!["see http", "the mesa"]),
+            (
+                vec![nick("ben"), nick("cleo"), text("mesa")],
+                vec!["see http", "the mesa", "Mesa 26."],
+            ),
+            (vec![named("fedora")], vec!["the mesa", "Mesa 26."]),
+            (vec![named("#fedora"), named("rust")], vec!["see http", "the mesa", "Mesa 26."]),
+            (vec![Term::Network("oftc".to_owned())], vec!["MÜNCHEN "]),
+            (vec![Term::Private], vec!["MÜNCHEN "]),
+            (vec![Term::Link], vec!["see http"]),
+            (vec![Term::Mention], vec!["the mesa"]),
+            (vec![text("me"), nick("cleo")], vec!["see http", "the mesa"]),
+        ] {
+            assert_eq!(texts(&store, &wanted(terms.clone())), found, "{terms:?}");
+        }
+        assert_eq!(texts(&store, &Query::default()), [""; 0]);
+        assert_eq!(texts(&store, &wanted([text("me")])), [""; 0]);
+    }
+
+    #[test]
+    fn an_excluded_term_removes_its_lines() {
+        let store = history();
+        for (term, found) in [
+            (text("update"), vec!["see http", "Mesa 26."]),
+            (Term::Nick("Ben".to_owned()), vec!["see http", "the mesa"]),
+            (Term::Chat("#fedora".to_owned()), vec!["see http"]),
+            (Term::Network("Libera.Chat".to_owned()), vec![]),
+            (Term::Link, vec!["the mesa", "Mesa 26."]),
+            (Term::Mention, vec!["see http", "Mesa 26."]),
+            (Term::Private, vec!["see http", "the mesa", "Mesa 26."]),
+        ] {
+            let query = Query { excluded: vec![term.clone()], ..wanted([text("mesa")]) };
+            assert_eq!(texts(&store, &query), found, "{term:?}");
+        }
+    }
+
+    #[test]
+    fn a_search_can_have_a_place_and_a_time() {
+        let store = history();
+        let place = Some(("Libera.Chat".to_owned(), "#Fedora".to_owned()));
+        let query = Query { place, ..Query::default() };
+        assert_eq!(texts(&store, &query), ["the mesa", "Mesa 26."]);
+        let mesa = wanted([text("mesa")]);
+        let start = Query { start: Some(DECEMBER), ..mesa.clone() };
+        assert_eq!(texts(&store, &start), ["see http", "the mesa"]);
+        let end = Query { end: Some(DECEMBER), ..mesa.clone() };
+        assert_eq!(texts(&store, &end), ["Mesa 26."]);
+        let both = Query { start: Some(DECEMBER), end: Some(DECEMBER + DAY), ..mesa };
+        assert_eq!(texts(&store, &both), ["the mesa"]);
+        // The dates alone are enough.
+        let alone = Query { start: Some(DECEMBER + DAY), ..Query::default() };
+        assert_eq!(texts(&store, &alone), ["MÜNCHEN ", "see http"]);
+    }
+
+    #[test]
+    fn a_long_result_comes_in_parts() {
+        let store = history();
+        let query = wanted([text("mesa")]);
+        let first = store.search(&query, None, 2).unwrap();
+        assert_eq!(first.hits.len(), 2);
+        assert_eq!(
+            (first.hits[0].network.as_str(), first.hits[0].chat.as_str()),
+            ("Libera.Chat", "#rust")
+        );
+        let second = store.search(&query, first.next, 2).unwrap();
+        assert_eq!((second.hits.len(), second.next), (1, None));
+    }
+
+    #[test]
+    fn the_index_follows_each_change_of_a_line() {
+        let store = history();
+        let mesa = wanted([text("mesa")]);
+        let line = store.search(&mesa, None, 1).unwrap().hits.remove(0).line.id;
+        store.delete_line(line).unwrap();
+        assert_eq!(texts(&store, &mesa), ["the mesa", "Mesa 26."]);
+        store
+            .limit_times(chat(&store, "Libera.Chat", "#Fedora"), DECEMBER - 1, DECEMBER - DAY * 40)
+            .unwrap();
+        let old = Query { end: Some(DECEMBER - DAY * 30), ..mesa.clone() };
+        assert_eq!(texts(&store, &old), ["the mesa"]);
+        store.delete_network("Libera.Chat").unwrap();
+        assert_eq!(texts(&store, &mesa), [""; 0]);
+        let left: i64 = store
+            .database
+            .query_row("SELECT count(*) FROM search('\"mes\"')", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn an_old_history_gets_its_index_at_the_first_start() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let store = Store::open(&path).unwrap();
+        add(&store, chat(&store, "Test", "#a"), DECEMBER, "ben", "an old message");
+        store
+            .database
+            .execute_batch(
+                "DROP TRIGGER line_added; DROP TRIGGER line_changed; DROP TRIGGER line_removed;
+                 DROP VIEW searchable; DROP TABLE search; PRAGMA user_version = 4",
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let reader = store.reader().unwrap().unwrap();
+        assert_eq!(texts(&reader, &wanted([text("old")])), ["an old m"]);
+        add(&store, chat(&store, "Test", "#a"), DECEMBER, "ben", "another old message");
+        assert_eq!(texts(&reader, &wanted([text("old")])), ["another ", "an old m"]);
+    }
+
+    #[test]
+    fn a_key_never_changes() {
+        let letters: Vec<_> = key("nick", "Ben").chars().map(u32::from).collect();
+        assert_eq!(letters, key("nick", "ben").chars().map(u32::from).collect::<Vec<_>>());
+        assert_eq!(letters, [58233, 62842, 60382]);
+    }
+}

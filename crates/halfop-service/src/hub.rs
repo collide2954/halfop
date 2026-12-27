@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use halfop_irc::{Client, Event, Login, Moment, Output, Settings};
 use halfop_link::{
-    Cause, Kind, Network, NetworkSettings, Notice, Password, Position, Request, State, VERSION,
+    Cause, Kind, Network, NetworkSettings, Notice, Password, Position, Query, Request, State,
+    VERSION,
 };
 
 use crate::notifications::{Change, Notifications, Subject};
@@ -94,6 +95,14 @@ pub enum Effect {
         is_on: bool,
     },
     Notification(Change),
+    /// Searches the history for [`Notice::Found`], and ends the search before.
+    Search {
+        window: WindowId,
+        number: u64,
+        query: Query,
+        before: Option<i64>,
+        limit: u32,
+    },
     /// Opens the window at a chat, and there at a line.
     OpenWindow {
         subject: Subject,
@@ -253,6 +262,10 @@ impl Hub {
         }
     }
 
+    pub const fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// Shows a text in the open windows, or in the next one.
     pub fn report(&mut self, report: Notice) {
         if self.windows.is_empty() {
@@ -292,10 +305,19 @@ impl Hub {
             Request::History { network, chat, before, limit } => {
                 self.show_history(window, network, chat, before, limit);
             }
+            Request::Around { network, chat, line, limit } => {
+                self.show_around(window, network, chat, line, limit);
+            }
+            Request::Newer { network, chat, after, limit } => {
+                self.show_newer(window, network, chat, after, limit);
+            }
             Request::Members { network, chat } => {
                 self.watches.retain(|watch| watch.window != window);
                 self.watches.push(Watch { window, network, chat, has_changed: true });
                 self.send_members();
+            }
+            Request::Search { number, query, before, limit } => {
+                self.effects.push_back(Effect::Search { window, number, query, before, limit });
             }
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
             Request::Quit => self.quit(now),
@@ -371,6 +393,64 @@ impl Hub {
             Ok(lines) => {
                 let has_more = lines.len() == limit as usize;
                 self.answer(window, Notice::History { network, chat, lines, has_more });
+            }
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    /// Shows a line with half of the other lines before it. A closed chat opens again for it.
+    fn show_around(
+        &mut self,
+        window: WindowId,
+        network: String,
+        chat: String,
+        line: i64,
+        limit: u32,
+    ) {
+        let Some(index) = self.find(&network) else {
+            let text = format!("{network} is no longer in Halfop, so its chats cannot open");
+            self.problem(Some(window), None, None, text);
+            return;
+        };
+        let half = limit.clamp(2, 1000) / 2;
+        let lines = self.open_chat(index, &chat).and_then(|place| {
+            let id = self.networks[index].chats[place].id;
+            let Some(found) = self.store.line(id, line)? else {
+                return Ok((Vec::new(), false, false));
+            };
+            let mut lines = self.store.lines(id, Some(found.position()), half)?;
+            let has_older = lines.len() == half as usize;
+            let newer = self.store.lines_after(id, found.position(), half)?;
+            let has_newer = newer.len() == half as usize;
+            lines.push(found);
+            lines.extend(newer);
+            Ok((lines, has_older, has_newer))
+        });
+        match lines {
+            Ok((lines, has_older, has_newer)) => {
+                let notice = Notice::Around { network, chat, line, lines, has_older, has_newer };
+                self.answer(window, notice);
+            }
+            Err(error) => self.store_failed(&error),
+        }
+    }
+
+    fn show_newer(
+        &mut self,
+        window: WindowId,
+        network: String,
+        chat: String,
+        after: Position,
+        limit: u32,
+    ) {
+        let Some(id) = self.find(&network).and_then(|index| self.chat_id(index, &chat)) else {
+            return;
+        };
+        let limit = limit.min(1000);
+        match self.store.lines_after(id, after, limit) {
+            Ok(lines) => {
+                let has_newer = lines.len() == limit as usize;
+                self.answer(window, Notice::Newer { network, chat, lines, has_newer });
             }
             Err(error) => self.store_failed(&error),
         }

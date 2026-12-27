@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
-use halfop_link::{NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_link::{NetworkSettings, Notice, Password, Query, Request, State, Term, VERSION};
 use halfop_service::run::{Paths, run};
 use halfop_service::secrets::Secrets;
 use tempfile::TempDir;
@@ -164,6 +164,19 @@ async fn a_window_comes_back_and_nothing_is_missed() {
         _ => None,
     });
     assert_eq!(lines.await.collect::<Vec<_>>(), ["hello", "hi ben", "are you gone?"]);
+
+    // Only the last search of a window has to have an answer.
+    for (number, text) in [(1, "hello"), (2, "GONE")] {
+        let query = Query { wanted: vec![Term::Text(text.to_owned())], ..Query::default() };
+        window.send(&Request::Search { number, query, before: None, limit: 10 }).await;
+    }
+    let hits = window.wait(|notice| match notice {
+        Notice::Found { number: 2, hits, next: None } => Some(hits),
+        _ => None,
+    });
+    let hits = hits.await;
+    assert_eq!(hits.len(), 1);
+    assert_eq!((&*hits[0].chat, &*hits[0].line.text), ("#rust", "are you gone?"));
 
     window.send(&Request::Quit).await;
     server.expect("QUIT").await;

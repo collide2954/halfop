@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -116,9 +116,32 @@ pub enum Request {
         before: Option<Position>,
         limit: u32,
     },
+    /// Requests a line with those around it, for example a line that a search found.
+    Around {
+        network: String,
+        chat: String,
+        line: i64,
+        limit: u32,
+    },
+    /// Requests the lines after a position.
+    Newer {
+        network: String,
+        chat: String,
+        after: Position,
+        limit: u32,
+    },
     Members {
         network: String,
         chat: String,
+    },
+    /// Looks for lines in the history. A new search of a window ends its search before.
+    Search {
+        /// The answer has the same number.
+        number: u64,
+        query: Query,
+        /// Continues a search before the line with this ID.
+        before: Option<i64>,
+        limit: u32,
     },
     /// The user has seen all lines up to this one.
     Seen {
@@ -207,6 +230,29 @@ pub enum Notice {
         chat: String,
         lines: Vec<Line>,
         has_more: bool,
+    },
+    /// The answer to [`Request::Around`]. Without the line, there are no lines.
+    Around {
+        network: String,
+        chat: String,
+        line: i64,
+        lines: Vec<Line>,
+        has_older: bool,
+        has_newer: bool,
+    },
+    /// The answer to [`Request::Newer`].
+    Newer {
+        network: String,
+        chat: String,
+        lines: Vec<Line>,
+        has_newer: bool,
+    },
+    /// The answer to [`Request::Search`], with the newest line first.
+    Found {
+        number: u64,
+        hits: Vec<Hit>,
+        /// Older lines can fit too, and the search continues before this ID.
+        next: Option<i64>,
     },
     /// The answer to [`Request::Members`]. It comes again after each change while the window shows them.
     Members {
@@ -389,6 +435,47 @@ impl Line {
     pub const fn position(&self) -> Position {
         Position { time: self.time, id: self.id }
     }
+}
+
+/// What a search looks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Query {
+    /// Only this chat of this network.
+    pub place: Option<(String, String)>,
+    /// A line has each of the texts, and one of the nicks, networks and chats.
+    pub wanted: Vec<Term>,
+    /// A line has none of these.
+    pub excluded: Vec<Term>,
+    /// The first time, in milliseconds since 1970.
+    pub start: Option<i64>,
+    /// The time after the last one, in milliseconds since 1970.
+    pub end: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Term {
+    /// A part of the text, in small or capital letters.
+    Text(String),
+    Nick(String),
+    Network(String),
+    /// A channel, also without its sign, or a person.
+    Chat(String),
+    /// The line has a link.
+    Link,
+    Mention,
+    /// The line is in a private chat.
+    Private,
+}
+
+/// A line that a search found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Hit {
+    pub network: String,
+    pub chat: String,
+    pub line: Line,
 }
 
 /// The place of a line in a chat. Lines are in the order of their time, and then of their ID.

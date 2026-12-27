@@ -234,13 +234,7 @@ impl Model {
                 Some(Change::Lines)
             }
             Notice::LineChanged { network, chat, line } => {
-                let open = self.opened(&network, &chat)?;
-                let old = open.items.iter_mut().find_map(|item| match item {
-                    Item::Line(old) if old.id == line.id => Some(old),
-                    _ => None,
-                })?;
-                *old = line;
-                Some(Change::Lines)
+                self.opened(&network, &chat)?.replace(line).then_some(Change::Lines)
             }
             Notice::LineRemoved { network, chat, line } => {
                 let open = self.opened(&network, &chat)?;
@@ -273,6 +267,7 @@ impl Model {
                 self.opened(&network, &chat)?.members = members;
                 Some(Change::Members)
             }
+            Notice::Found { .. } | Notice::Around { .. } | Notice::Newer { .. } => None,
             Notice::Open { network, chat } => {
                 let place = Place { network, chat };
                 self.chat(&place).is_some().then_some(Change::Open(place))
@@ -360,6 +355,16 @@ impl OpenChat {
 
     fn first(&self) -> Option<Position> {
         self.lines().next().map(Line::position)
+    }
+
+    /// Shows the new state of a line, if the chat has it.
+    fn replace(&mut self, line: Line) -> bool {
+        let mut lines = self.items.iter_mut().filter_map(|item| match item {
+            Item::Line(old) => Some(old),
+            Item::Problem { .. } => None,
+        });
+        let old = lines.find(|old| old.id == line.id);
+        old.map(|old| *old = line).is_some()
     }
 
     /// Adds a line at its time. A server can send old lines late.

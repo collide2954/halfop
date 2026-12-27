@@ -10,11 +10,12 @@ use halfop_irc::CaseMapping;
 use halfop_link::{Delivery, Kind, Line, MOST_COUNTED, Position};
 use rusqlite::types::Value;
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension as _, Result, Row, params, params_from_iter,
+    Connection, ErrorCode, InterruptHandle, OpenFlags, OptionalExtension as _, Result, Row, params,
+    params_from_iter,
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -68,7 +69,39 @@ const MIGRATIONS: [&str; 4] = [
     -- The user disconnected the network until this time, in seconds since 1970.
     ALTER TABLE network ADD COLUMN offline_until INTEGER NOT NULL DEFAULT 0;
 ",
+    "
+    -- The index of the search, with three letters in each entry. It has no texts, so the search reads the line of each
+    -- hit. The functions are in store/search.rs. If one of them returns something else later, the index has to be
+    -- built again.
+    CREATE VIRTUAL TABLE search USING fts5 (
+        chat, nick, month, link, mention, text,
+        content = '', contentless_delete = 1, detail = none, tokenize = 'trigram case_sensitive 1'
+    );
+    CREATE VIEW searchable AS SELECT
+        id, search_key('chat', chat) AS chat, search_key('nick', nick) AS nick,
+        search_key('month', strftime('%Y-%m', time / 1000, 'unixepoch')) AS month,
+        iif(search_link(text), search_key('has', 'link'), '') AS link,
+        iif(is_mention, search_key('has', 'mention'), '') AS mention, search_text(text) AS text
+        FROM line WHERE kind IN (0, 1, 2, 9, 11);
+    INSERT INTO search (rowid, chat, nick, month, link, mention, text) SELECT * FROM searchable;
+    CREATE TRIGGER line_added AFTER INSERT ON line BEGIN
+        INSERT INTO search (rowid, chat, nick, month, link, mention, text)
+        SELECT * FROM searchable WHERE id = new.id;
+    END;
+    CREATE TRIGGER line_changed AFTER UPDATE OF chat, time, nick, kind, text, is_mention ON line BEGIN
+        DELETE FROM search WHERE rowid = new.id;
+        INSERT INTO search (rowid, chat, nick, month, link, mention, text)
+        SELECT * FROM searchable WHERE id = new.id;
+    END;
+    CREATE TRIGGER line_removed AFTER DELETE ON line BEGIN
+        DELETE FROM search WHERE rowid = old.id;
+    END;
+",
 ];
+
+mod search;
+
+pub use search::Found;
 
 /// The time that another program can lock the database at the start, and later while messages arrive.
 const FIRST_PATIENCE: Duration = Duration::from_secs(5);
@@ -157,6 +190,20 @@ impl Store {
         Ok(Self { database, path: None })
     }
 
+    /// Opens the same file again for a long search. A history in memory has only one connection.
+    pub fn reader(&self) -> Result<Option<Self>> {
+        let Some(path) = &self.path else { return Ok(None) };
+        let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        database.busy_timeout(PATIENCE)?;
+        search::add_functions(&database)?;
+        Ok(Some(Self { database, path: None }))
+    }
+
+    /// Ends the search of this connection from another thread.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.database.get_interrupt_handle()
+    }
+
     fn connect(path: &Path) -> Result<Self> {
         create_private(path).map_err(failure)?;
         let mut database = Connection::open(path)?;
@@ -181,7 +228,8 @@ impl Store {
             }
         }
         *self = Self::connect(&path).map_err(io::Error::other)?;
-        let (copied, lost) = copy(&kept, &self.database).map_err(io::Error::other)?;
+        let copy = |store: &Self| copy(&kept, &store.database);
+        let (copied, lost) = self.add_many(copy).map_err(io::Error::other)?;
         Ok(Repair { kept, copied, lost })
     }
 
@@ -343,6 +391,29 @@ impl Store {
         Ok(())
     }
 
+    /// Adds many lines at once. The index of the search gets them together, which is much faster.
+    pub fn add_many<T>(&self, add: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let all = self.database.unchecked_transaction()?;
+        let trigger: String = self.database.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'line_added'",
+            [],
+            |row| row.get(0),
+        )?;
+        let last: i64 =
+            self.database
+                .query_row("SELECT coalesce(max(id), 0) FROM line", [], |row| row.get(0))?;
+        self.database.execute_batch("DROP TRIGGER line_added")?;
+        let result = add(self)?;
+        self.database.execute(
+            "INSERT INTO search (rowid, chat, nick, month, link, mention, text)
+             SELECT * FROM searchable WHERE id > ?1",
+            [last],
+        )?;
+        self.database.execute_batch(&trigger)?;
+        all.commit()?;
+        Ok(result)
+    }
+
     /// Adds a line. A message that the chat already has changes nothing and returns `None`.
     pub fn add_line(&self, chat: ChatId, line: &NewLine<'_>) -> Result<Option<Line>> {
         let (kind, who) = kind_to_number(&line.kind);
@@ -397,6 +468,17 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         lines.reverse();
         Ok(lines)
+    }
+
+    /// The lines after a position, from the oldest to the newest.
+    pub fn lines_after(&self, chat: ChatId, after: Position, limit: u32) -> Result<Vec<Line>> {
+        self.database
+            .prepare_cached(
+                "SELECT id, time, nick, kind, who, text, is_own, is_mention, delivery, reason FROM line
+                 WHERE chat = ?1 AND (time, id) > (?2, ?3) ORDER BY time, id LIMIT ?4",
+            )?
+            .query_map(params![chat.0, after.time, after.id, limit], read_line)?
+            .collect()
     }
 
     /// Notes how far a message has come, and the ID that the server gave it.
@@ -494,6 +576,7 @@ fn prepare(database: &mut Connection, path: Option<&Path>) -> Result<()> {
     database.pragma_update(None, "journal_mode", "WAL")?;
     database.pragma_update(None, "synchronous", "NORMAL")?;
     database.pragma_update(None, "foreign_keys", true)?;
+    search::add_functions(database)?;
     let version: usize = database.pragma_query_value(None, "user_version", |row| {
         row.get::<_, i64>(0).map(|version| usize::try_from(version).unwrap_or(usize::MAX))
     })?;
@@ -564,20 +647,19 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
     const STEP: i64 = 500;
     const MOST_EMPTY: u32 = 200;
     let old = Connection::open(from)?;
-    let change = to.unchecked_transaction()?;
-    copy_rows(&old, &change, "network", "network");
+    copy_rows(&old, to, "network", "network");
     // The names are in the indexes too, so a broken page of a small table does not take all messages with it.
-    copy_rows(&old, &change, "network", "(SELECT id, name FROM network ORDER BY name)");
-    copy_rows(&old, &change, "chat", "chat");
+    copy_rows(&old, to, "network", "(SELECT id, name FROM network ORDER BY name)");
+    copy_rows(&old, to, "chat", "chat");
     copy_rows(
         &old,
-        &change,
+        to,
         "chat",
         "(SELECT id, network, folded, folded AS name, 1 AS is_open,
           substr(folded, 1, 1) IN ('#', '&', '+', '!') AS is_channel
           FROM chat ORDER BY network, folded)",
     );
-    let columns = common_columns(&old, &change, "line", "line");
+    let columns = common_columns(&old, to, "line", "line");
     let count = "SELECT count(*) FROM line INDEXED BY line_by_time";
     let all = old.query_row(count, [], |row| row.get::<_, i64>(0)).ok();
     let newest = old.query_row("SELECT max(id) FROM line", [], |row| row.get::<_, Option<i64>>(0));
@@ -586,14 +668,14 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
     while start < end_of_all && empty < MOST_EMPTY {
         let end = start + STEP;
         // SQLite can end at a broken place without an error, so only a full step has all its rows.
-        let whole = copy_lines(&old, &change, &columns, start + 1, end).ok();
+        let whole = copy_lines(&old, to, &columns, start + 1, end).ok();
         let count = if let Some(count) = whole.filter(|count| i64::try_from(*count) == Ok(STEP)) {
             count
         } else {
             // One broken place hides the rows around it, so each row gets its own attempt.
             let mut count = whole.unwrap_or_default();
             for id in start + 1..=end.min(end_of_all) {
-                match copy_lines(&old, &change, &columns, id, id) {
+                match copy_lines(&old, to, &columns, id, id) {
                     Ok(one) => count += one,
                     Err(_) => missing += 1,
                 }
@@ -604,7 +686,6 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
         copied += count;
         start = end;
     }
-    change.commit()?;
     let lost = match all.and_then(|all| u64::try_from(all).ok()) {
         Some(all) => Some(all.saturating_sub(copied)),
         None => newest.is_ok().then_some(missing),
@@ -790,7 +871,9 @@ mod tests {
         for name in ["#rust", "ChanServ", "ben"] {
             store.open_chat("Test", &name.to_lowercase(), name, name.starts_with('#')).unwrap();
         }
-        let old = "ALTER TABLE chat DROP COLUMN muted_until; DROP INDEX line_waiting;
+        let old = "DROP TRIGGER line_added; DROP TRIGGER line_changed; DROP TRIGGER line_removed;
+             DROP VIEW searchable; DROP TABLE search;
+             ALTER TABLE chat DROP COLUMN muted_until; DROP INDEX line_waiting;
              ALTER TABLE line DROP COLUMN delivery; ALTER TABLE line DROP COLUMN reason;
              ALTER TABLE network DROP COLUMN case_mapping;
              ALTER TABLE network DROP COLUMN offline_until;";

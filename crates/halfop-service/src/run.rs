@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halfop_irc::Moment;
-use halfop_link::{Notice, Password, Request};
+use halfop_link::{Notice, Password, Query, Request};
+use rusqlite::InterruptHandle;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
 use crate::connection::{self, Address};
@@ -24,7 +26,7 @@ use crate::notifications::{Change, Click, Subject};
 use crate::program::{self, Program};
 use crate::secrets::Secrets;
 use crate::settings::SettingsFile;
-use crate::store::Store;
+use crate::store::{Found, Store};
 
 /// A message of a window is never this long.
 const LINE_LIMIT: u64 = 1024 * 1024;
@@ -38,6 +40,8 @@ const GOODBYE_LIMIT: Duration = Duration::from_secs(2);
 pub enum Input {
     Request(WindowId, Request),
     WindowClosed(WindowId),
+    /// The result of a search.
+    Found(WindowId, Notice),
     Connected(ConnectionId),
     Received(ConnectionId, Vec<u8>),
     Disconnected(ConnectionId, String),
@@ -115,6 +119,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
         sender,
         windows: HashMap::new(),
         connections: HashMap::new(),
+        searches: HashMap::new(),
         exits: false,
     };
     let result = runtime.run(listener, inputs).await;
@@ -206,6 +211,8 @@ struct Runtime {
     sender: UnboundedSender<Input>,
     windows: HashMap<WindowId, UnboundedSender<String>>,
     connections: HashMap<ConnectionId, UnboundedSender<Vec<u8>>>,
+    /// The last search of each window.
+    searches: HashMap<WindowId, InterruptHandle>,
     exits: bool,
 }
 
@@ -261,8 +268,12 @@ impl Runtime {
                 }
                 self.hub.request(window, request, now);
             }
+            Input::Found(window, notice) => self.tell(Some(window), &notice),
             Input::WindowClosed(window) => {
                 self.windows.remove(&window);
+                if let Some(search) = self.searches.remove(&window) {
+                    search.interrupt();
+                }
                 self.hub.window_closed(window);
             }
             Input::Connected(connection) => self.hub.connected(connection, now),
@@ -325,6 +336,9 @@ impl Runtime {
                     // Without a desktop, nobody shows it.
                     let _ = self.notifications.send(change);
                 }
+                Effect::Search { window, number, query, before, limit } => {
+                    self.search(window, number, query, before, limit);
+                }
                 Effect::OpenWindow { subject, line, token } => {
                     let window = self
                         .program
@@ -333,6 +347,43 @@ impl Runtime {
                     tokio::spawn(desktop::open_window(window, subject, line, token));
                 }
                 Effect::Exit => self.exits = true,
+            }
+        }
+    }
+
+    /// Searches on another thread, so the connections never wait for it.
+    fn search(
+        &mut self,
+        window: WindowId,
+        number: u64,
+        query: Query,
+        before: Option<i64>,
+        limit: u32,
+    ) {
+        if let Some(search) = self.searches.remove(&window) {
+            search.interrupt();
+        }
+        let answer = move |found: rusqlite::Result<Found>| {
+            let found = found.unwrap_or_else(|error| {
+                // A newer search ended this one, or the file has a problem that the next message reports.
+                tracing::warn!(%error, "a search ended without a result");
+                Found::default()
+            });
+            Input::Found(window, Notice::Found { number, hits: found.hits, next: found.next })
+        };
+        let sender = self.sender.clone();
+        match self.hub.store().reader() {
+            Ok(Some(reader)) => {
+                self.searches.insert(window, reader.interrupt_handle());
+                spawn_blocking(move || {
+                    let _ = sender.send(answer(reader.search(&query, before, limit)));
+                });
+            }
+            Ok(None) => {
+                let _ = sender.send(answer(self.hub.store().search(&query, before, limit)));
+            }
+            Err(error) => {
+                let _ = sender.send(answer(Err(error)));
             }
         }
     }
