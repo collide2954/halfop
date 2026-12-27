@@ -257,6 +257,34 @@ fn a_message_lands_in_its_chat() {
 }
 
 #[test]
+fn a_line_of_a_service_is_marked() {
+    let mut world = World::in_channel("");
+    world.receive(":ChanServ!ChanServ@services.libera.chat NOTICE ada :[#rust] Welcome");
+    world.receive(":alis!alis@services.libera.chat NOTICE ada :a list");
+    world.receive(":nickserv!s@test NOTICE ada :registered");
+    world.receive(":ben!b@services-of-ben.test NOTICE ada :hello");
+    world.receive(":Observer!b@test NOTICE ada :hello");
+    world.act(|client, now| client.say("ChanServ", "help", now));
+    world.act(|client, now| client.say("ben", "help", now));
+    let marks = world.events.iter().filter_map(|event| match event {
+        Event::Line { line, .. } => Some(line.is_service),
+        _ => None,
+    });
+    assert_eq!(marks.collect::<Vec<_>>(), [true, true, true, false, false, true, false]);
+}
+
+#[test]
+fn a_forwarded_channel_is_not_a_refused_one() {
+    let mut world = World::in_channel("");
+    world.act(|client, now| client.join("#c++", now));
+    world.events.clear();
+    world.receive(":irc.test 470 ada #c++ ##c++ :Forwarding to another channel");
+    let (from, to) = ("#c++".to_owned(), "##c++".to_owned());
+    assert_eq!(world.events, [Event::Forwarded { from, to }]);
+    world.act(|client, _| assert_eq!(client.wanted(), ["#rust"]));
+}
+
+#[test]
 fn only_a_question_for_the_version_gets_an_answer() {
     let mut world = World::in_channel("");
     world.receive(":ben!b@test PRIVMSG ada :\u{1}VERSION\u{1}");

@@ -7,6 +7,7 @@ mod header;
 mod link;
 mod lists;
 mod login;
+mod memory;
 mod model;
 mod person;
 mod rows;

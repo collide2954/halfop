@@ -144,7 +144,7 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
         }
         rest = &rest[1..];
         match item {
-            Item::Line(line) if line.kind.is_text() => {
+            Item::Line(line) if line.kind.is_text() || line.kind == Kind::Service => {
                 let is_same = writer
                     .is_some_and(|(nick, start)| nick == line.nick && time - start < NICK_PAUSE);
                 // An action reads as a sentence, so it always has its nick.
@@ -194,13 +194,20 @@ const fn as_people(item: &Item) -> Option<&Line> {
     }
 }
 
+/// The people who joined, who left and who have a new nick. A person who joins twice in a row counts once.
 fn split<'a>(people: &[&'a Line]) -> (Vec<&'a Line>, Vec<&'a Line>, Vec<&'a Line>) {
     let (mut joined, mut left, mut renamed) = (Vec::new(), Vec::new(), Vec::new());
     for line in people {
-        match line.kind {
-            Kind::Join => joined.push(*line),
-            Kind::Nick => renamed.push(*line),
-            _ => left.push(*line),
+        let group: &mut Vec<&Line> = match line.kind {
+            Kind::Join => &mut joined,
+            Kind::Nick => {
+                renamed.push(*line);
+                continue;
+            }
+            _ => &mut left,
+        };
+        if group.iter().all(|other| other.nick != line.nick) {
+            group.push(*line);
         }
     }
     (joined, left, renamed)
@@ -345,6 +352,18 @@ mod tests {
     }
 
     #[test]
+    fn a_person_who_joins_twice_counts_once() {
+        let twice = [line(1, 0, "ada", Kind::Join, ""), line(2, 1, "ada", Kind::Join, "")];
+        assert_eq!(show(&twice, None, &[]), ["20:14||ada joined"]);
+        let more = [
+            line(1, 0, "ada", Kind::Join, ""),
+            line(2, 1, "ada", Kind::Quit, ""),
+            line(3, 2, "ada", Kind::Join, ""),
+        ];
+        assert_eq!(show(&more, None, &[]), ["20:14||1 joined, 1 left"]);
+    }
+
+    #[test]
     fn people_who_come_and_go_share_a_row() {
         let items = [
             line(1, 0, "erin", Kind::Join, ""),
@@ -434,5 +453,21 @@ mod tests {
         assert_eq!(change(&[1, 2, 3], &[1, 5, 3]), (1, 1, &[5][..]));
         assert_eq!(change(&[1, 1], &[1]), (1, 1, &[][..]));
         assert_eq!(change::<i32>(&[], &[]), (0, 0, &[][..]));
+    }
+
+    #[test]
+    fn a_service_has_its_nick_and_is_never_new() {
+        let items = [
+            message(1, 0, "adam"),
+            line(2, 1, "ChanServ", Kind::Service, "Welcome"),
+            line(3, 2, "ChanServ", Kind::Service, "Read the rules"),
+        ];
+        let rows = rows(&items, Some(1), &HashSet::new(), &clock());
+        let nicks = rows.iter().filter_map(|row| match row {
+            Row::Message { nick, .. } => Some(nick.as_str()),
+            Row::Day(_) => None,
+            row => panic!("{row:?}"),
+        });
+        assert_eq!(nicks.collect::<Vec<_>>(), ["adam", "ChanServ", ""]);
     }
 }

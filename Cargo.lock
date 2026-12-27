@@ -876,6 +876,8 @@ dependencies = [
  "gtk4",
  "halfop-link",
  "libadwaita",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

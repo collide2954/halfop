@@ -22,9 +22,13 @@ pixels.
 | 18 | Above a day |
 | 24 | From the edge of a conversation to its text |
 
-A conversation has one left edge. The name of the chat, nicks, days and the message field start there, 24 pixels from the
-side. The texts of the messages start in a second column, and the times stand at the right. The message field starts with
-the nick of the user, and the text follows directly.
+A conversation has one left edge. The name of the chat, times, days and the message field start there, 24 pixels from the
+side. A message has its time at that edge, then the nick, and then the text, each in a column of its own. The time is there
+only when the minute changes. The message field starts with the nick of the user, and the text follows directly.
+
+A narrow window has no space for three columns, so there the nick stands above the text.
+
+A day and the word "New" stand in the middle of their line.
 
 A conversation has the full width of its area. A short one stands at the bottom, directly above the message field.
 
@@ -73,6 +77,15 @@ Each area has a design for each of its states.
 | Messages | "No messages yet" in the middle | Nothing, because the answer takes less than a frame | The messages stay, and one line above them has the reason and one button |
 | Members | The area is hidden until the user opens it, and its button is there only with people | The last list | The area and its button are hidden |
 | Form | The button is off until the form is complete | The button is off, and the form stays readable | The reason is under the fields |
+
+## Folding
+
+- The heading of a network and the heading of a role hide what is below them. Both have the same arrow at their right end,
+  which points down, or to the right when the part is folded.
+- A folded network shows the number of messages for the user inside it, and its name is no longer gray when anything in it
+  is new. The number beside a role never changes.
+- The open chat and each chat with a message for the user stay in the list.
+- The window looks the same after a restart.
 
 ## Motion
 

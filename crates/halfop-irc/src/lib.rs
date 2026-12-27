@@ -12,6 +12,7 @@ mod message;
 mod outbox;
 mod receive;
 mod registration;
+mod service;
 mod settings;
 mod support;
 
@@ -20,5 +21,6 @@ pub use client::{Client, Moment, Output};
 pub use event::{Event, Kind, Line};
 pub use line::Lines;
 pub use message::{Message, ParseError, Source, Tag};
+pub use service::is_service;
 pub use settings::{Login, Settings};
 pub use support::{CaseMapping, Support};

@@ -349,6 +349,18 @@ fn no_text_is_transparent() {
     }
 }
 
+/// Without this rule, old pixels stay in the window. The picture of the folded lists shows them.
+#[test]
+fn text_that_moves_is_redrawn_as_a_whole() {
+    let rule = "color-mix(in srgb, currentColor 0.4%, transparent)";
+    let areas = STYLE.lines().find(|line| line.contains(rule)).unwrap();
+    for area in
+        [".chats label:not(.count)", ".messages label", ".members label", ".topic label", ".name"]
+    {
+        assert!(areas.contains(area), "{area}");
+    }
+}
+
 #[test]
 fn each_icon_is_known_and_each_icon_button_has_a_name() {
     let known = BTreeSet::from([
@@ -357,6 +369,8 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "list-add-symbolic",
         "network-offline-symbolic",
         "open-menu-symbolic",
+        "pan-down-symbolic",
+        "pan-end-symbolic",
         "software-update-available-symbolic",
         "system-users-symbolic",
     ]);

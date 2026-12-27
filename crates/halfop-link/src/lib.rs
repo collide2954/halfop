@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The socket of the background part, in a folder that only the user can open.
 pub fn socket_path() -> Option<PathBuf> {
@@ -96,6 +96,9 @@ pub enum Notice {
     Hello {
         version: u32,
         program: String,
+        /// An update replaced the program on the disk, so an older one still runs. Version 1 does not say it.
+        #[serde(default)]
+        is_replaced: bool,
     },
     /// All networks with their chats. It follows the greeting.
     Networks {
@@ -284,6 +287,8 @@ pub enum Kind {
     Topic,
     /// A notice from the server on the page of the network.
     Server,
+    /// A line between the user and a service of the network, such as `NickServ`.
+    Service,
 }
 
 impl Kind {
@@ -334,5 +339,18 @@ mod tests {
             decode::<NetworkSettings>(r#"{"name": "a", "host": "b", "nick": "c", "tsl": false}"#)
                 .is_err()
         );
+    }
+
+    /// Without this, a window cannot tell the user that an older background part still runs.
+    #[test]
+    fn a_window_reads_the_greeting_of_each_version() {
+        let first = r#"{"hello":{"version":1,"program":"Halfop 2026.12.0"}}"#;
+        let later =
+            r#"{"hello":{"version":9,"program":"Halfop","is_replaced":true,"mood":"good"}}"#;
+        for (text, number) in [(first, 1), (later, 9)] {
+            let notice = decode::<Notice>(text).unwrap();
+            assert!(matches!(notice, Notice::Hello { version, .. } if version == number));
+        }
+        assert_eq!(encode(&Request::Quit).unwrap(), "\"quit\"\n", "each version understands this");
     }
 }

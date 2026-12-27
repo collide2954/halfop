@@ -9,6 +9,9 @@
 /* The text of the library is transparent, and so are the links in it. */
 .chats, .messages, .members, .field, .full-topic { color: var(--text); }
 .quiet { color: var(--quiet); }
+/* GTK 4.24 redraws one pixel too little above bold text, so a name that moves would leave dots behind. An invisible
+   background makes the redrawn area as large as the label. */
+.chats label:not(.count), .messages label, .members label, .topic label, .name { background: color-mix(in srgb, currentColor 0.4%, transparent); }
 .name { font-weight: 600; }
 
 /* The conversation. Nicks, notes and the field start at one edge, 24 pixels from the side. */
@@ -22,8 +25,8 @@
 .line link, .full-topic link { color: var(--accent-color); }
 .nick { min-width: 7em; font-weight: 600; }
 .own { color: var(--accent-color); }
-.narrow .nick { min-width: 5em; }
-.time { font-size: 0.82em; font-feature-settings: "tnum"; }
+.time { min-width: 3em; font-size: 0.82em; font-feature-settings: "tnum"; }
+.twelve .time { min-width: 4.8em; }
 
 .empty { margin: 24px; }
 .full-topic { margin: 6px; }

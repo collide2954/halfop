@@ -4,6 +4,7 @@ use jiff::Timestamp;
 
 use crate::channel::{Channel, Member};
 use crate::client::{Client, Moment};
+use crate::service::{is_from_service, is_service};
 use crate::{Event, Kind, Line, Message};
 
 impl Client {
@@ -302,6 +303,12 @@ impl Client {
     fn handle_numeric(&mut self, command: &str, message: &Message) {
         let Ok(number) = command.parse::<u16>() else { return };
         let chat = message.param(1);
+        if number == 470 {
+            self.forget(chat);
+            let (from, to) = (chat.to_owned(), message.param(2).to_owned());
+            self.event(Event::Forwarded { from, to });
+            return;
+        }
         let is_chat = message.params.len() > 2
             && (self.support.is_channel(chat) || matches!(number, 401 | 404));
         if (400..600).contains(&number) && is_chat {
@@ -337,6 +344,7 @@ impl Client {
             .tag("batch")
             .and_then(|batch| self.batches.get(batch))
             .is_some_and(|kind| kind == "chathistory");
+        let is_own = self.is_me(message.from());
         let line = Line {
             time: time.unwrap_or(now.time),
             id: message.tag("msgid").map(str::to_owned),
@@ -344,8 +352,9 @@ impl Client {
             account: message.tag("account").and_then(account),
             kind,
             text,
-            is_own: self.is_me(message.from()),
+            is_own,
             is_old,
+            is_service: if is_own { is_service(chat) } else { is_from_service(message) },
         };
         self.event(Event::Line { chat: chat.to_owned(), line });
     }

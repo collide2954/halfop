@@ -1,8 +1,9 @@
 //! The main window.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -14,16 +15,19 @@ use crate::header::Header;
 use crate::link::{self, Event, Link};
 use crate::lists::{self, List, after_layout};
 use crate::login;
-use crate::model::{Change, Model, Place};
+use crate::memory::{self, Memory};
+use crate::model::{Background, Change, Model, Place};
 use crate::rows::{Clock, rows};
 use crate::setup::{self, Setup};
-use crate::sidebar::Sidebar;
+use crate::sidebar::{self, Sidebar};
 use crate::status::{StatusBanner, StatusPage};
 
 /// The distance to the end, in pixels, at which the user still reads the newest messages.
 const NEAR: f64 = 24.0;
 /// A window without content appears only when the background part takes longer than this.
 const START_PAUSE: Duration = Duration::from_secs(1);
+/// A new background part that needs longer than this has a problem.
+const RESTART_LIMIT: Duration = Duration::from_secs(8);
 
 pub struct Window {
     pub frame: adw::ApplicationWindow,
@@ -50,7 +54,10 @@ pub struct Window {
     dialog: RefCell<Option<(adw::Dialog, Setup)>>,
     /// The list follows new messages.
     follows: Cell<bool>,
-    is_other_version: Cell<bool>,
+    background: Cell<Background>,
+    /// When the user replaced the background part. It is away for a moment.
+    restart: Cell<Option<Instant>>,
+    memory: RefCell<Memory>,
     /// The current page. There is none before the first answer of the background part.
     page: Cell<Option<Page>>,
     /// The user has asked for the window.
@@ -81,26 +88,15 @@ impl Window {
     }
 
     fn build(app: &adw::Application, link: Link, weak: &Weak<Self>) -> Self {
-        let (selected, entered) = (weak.clone(), weak.clone());
-        let sidebar = Sidebar::new(
-            move |place| {
-                if let Some(window) = selected.upgrade() {
-                    window.start_chat(place);
-                }
-            },
-            move || {
-                if let Some(window) = entered.upgrade() {
-                    window.enter_chat();
-                }
-            },
-        );
+        let sidebar = Self::sidebar(weak);
         let clicked = weak.clone();
-        let messages = lists::messages(move |first| {
+        let layout = lists::Layout::default();
+        let messages = lists::messages(&layout, move |first| {
             if let Some(window) = clicked.upgrade() {
                 window.toggle_people(first);
             }
         });
-        let members = lists::members();
+        let members = Self::members(weak);
         let sender = link.clone();
         let setup = Setup::new(move |request| sender.send(request));
 
@@ -135,6 +131,8 @@ impl Window {
             .sidebar(&scrolled(&members.view))
             .build();
         let header = Header::new();
+        let memory = Memory::of_user();
+        header.people.set_active(memory.shows_members);
         let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.0.upcast_ref()], &side);
         let list_view = toolbar_view(&[menu_bar().upcast_ref()], &scrolled(&sidebar.list));
         let split = list_and_chat(&list_view, &chat_view);
@@ -148,7 +146,7 @@ impl Window {
             .height_request(240)
             .content(&toasts)
             .build();
-        add_breakpoints(&frame, &split, &side, &header.people);
+        add_breakpoints(&frame, &split, &side, &header.people, &layout);
 
         Self {
             frame,
@@ -171,10 +169,44 @@ impl Window {
             setup,
             dialog: RefCell::default(),
             follows: Cell::new(true),
-            is_other_version: Cell::new(false),
+            background: Cell::default(),
+            restart: Cell::default(),
+            memory: RefCell::new(memory),
             page: Cell::new(None),
             is_wanted: Cell::new(false),
         }
+    }
+
+    fn sidebar(weak: &Weak<Self>) -> Sidebar {
+        let (selected, entered, folded) = (weak.clone(), weak.clone(), weak.clone());
+        Sidebar::new(
+            move |place| {
+                if let Some(window) = selected.upgrade() {
+                    window.start_chat(place);
+                }
+            },
+            move || {
+                if let Some(window) = entered.upgrade() {
+                    window.enter_chat();
+                }
+            },
+            move |network| {
+                if let Some(window) = folded.upgrade() {
+                    window.fold(|memory| &mut memory.folded_networks, network);
+                    window.show_chats();
+                }
+            },
+        )
+    }
+
+    fn members(weak: &Weak<Self>) -> lists::Members {
+        let clicked = weak.clone();
+        lists::members(move |role| {
+            if let Some(window) = clicked.upgrade() {
+                window.fold(|memory| &mut memory.folded_roles, role);
+                window.show_members();
+            }
+        })
     }
 
     fn connect(self: &Rc<Self>) {
@@ -204,6 +236,7 @@ impl Window {
         self.header.people.connect_toggled(move |_| {
             if let Some(window) = weak.upgrade() {
                 window.show_side();
+                window.remember_side();
             }
         });
         // A narrow window shows the members above the chat, and a click beside them closes them.
@@ -314,6 +347,11 @@ impl Window {
                 let now = glib::real_time() / 1000;
                 let change = self.model.borrow_mut().apply(notice, now);
                 match change {
+                    Some(Change::Background(background)) => self.meet(background),
+                    Some(Change::Networks) => {
+                        self.open_again();
+                        self.show_sidebar();
+                    }
                     Some(Change::Sidebar) => self.show_sidebar(),
                     Some(Change::Lines) => self.show_lines(),
                     Some(Change::OlderLines) => self.show_older_lines(),
@@ -327,15 +365,11 @@ impl Window {
                         }
                     }
                     Some(Change::Problem(text)) => self.show_problem(&text),
-                    Some(Change::OtherVersion) => {
-                        self.is_other_version.set(true);
-                        self.show_status();
-                    }
                     None => {}
                 }
             }
             Event::Lost(reason) => {
-                if self.is_other_version.get() {
+                if self.is_restarting() || self.background.get() == Background::Foreign {
                     return;
                 }
                 let text = gettext("Halfop does not run in the background: {reason}");
@@ -346,6 +380,24 @@ impl Window {
                 );
             }
         }
+    }
+
+    /// Takes note of the program that answers in the background.
+    fn meet(&self, background: Background) {
+        if background == Background::Foreign {
+            // The old program needs a moment to end.
+            if self.is_restarting() {
+                return;
+            }
+        } else {
+            self.restart.take();
+        }
+        self.background.set(background);
+        self.show_status();
+    }
+
+    fn is_restarting(&self) -> bool {
+        self.restart.get().is_some_and(|start| start.elapsed() < RESTART_LIMIT)
     }
 
     /// Shows a problem above the chat, or in a page of its own while there are no chats.
@@ -377,13 +429,30 @@ impl Window {
         if has_networks && self.model.borrow().open.is_none() {
             self.open_first();
         }
-        {
-            let model = self.model.borrow();
-            let open = model.open.as_ref().map(|open| &open.place);
-            self.sidebar.show(&model.networks, open);
-        }
+        self.show_chats();
         self.show_header();
         self.show_status();
+    }
+
+    fn show_chats(&self) {
+        let model = self.model.borrow();
+        let open = model.open.as_ref().map(|open| &open.place);
+        self.sidebar.show(&model.networks, open, &self.memory.borrow().folded_networks);
+    }
+
+    /// Hides a part of a list or shows it again, and remembers that.
+    fn fold(&self, part: impl Fn(&mut Memory) -> &mut BTreeSet<String>, name: &str) {
+        let mut memory = self.memory.borrow_mut();
+        memory::toggle(part(&mut memory), name);
+        save(&memory);
+    }
+
+    /// Asks a new background part for the content of the open chat.
+    fn open_again(&self) {
+        let place = self.model.borrow().open.as_ref().map(|open| open.place.clone());
+        let Some(place) = place else { return };
+        self.model.borrow_mut().open = None;
+        self.start_chat(place);
     }
 
     /// Closes the form once the background part has its network.
@@ -429,6 +498,7 @@ impl Window {
         self.follows.set(true);
         self.show_lines();
         self.show_members();
+        self.show_chats();
         self.show_header();
         self.show_status();
     }
@@ -436,8 +506,13 @@ impl Window {
     fn step(&self, by: isize) {
         let place = {
             let model = self.model.borrow();
-            let places: Vec<_> = model.places().collect();
             let open = model.open.as_ref().map(|open| &open.place);
+            let folded = &self.memory.borrow().folded_networks;
+            let is_shown = |place: &Place| {
+                let chat = model.chat(place);
+                chat.is_some_and(|chat| sidebar::is_shown(&place.network, chat, open, folded))
+            };
+            let places: Vec<_> = model.places().filter(is_shown).collect();
             let index = places.iter().position(|place| Some(place) == open);
             index
                 .and_then(|index| index.checked_add_signed(by))
@@ -446,9 +521,6 @@ impl Window {
         if let Some(place) = place {
             self.start_chat(place);
             self.enter_chat();
-            let model = self.model.borrow();
-            let open = model.open.as_ref().map(|open| &open.place);
-            self.sidebar.show(&model.networks, open);
         }
     }
 
@@ -469,10 +541,19 @@ impl Window {
     }
 
     fn show_status(&self) {
-        if self.is_other_version.get() {
-            let text = gettext("Halfop was updated, but its old version still runs");
-            let icon = Some("software-update-available-symbolic");
-            self.explain(icon, &text, Some(&gettext("Restart")));
+        let (old, restart) = (
+            gettext("Halfop was updated, but its old version still runs"),
+            Some(gettext("Restart")),
+        );
+        if self.background.get() == Background::Foreign {
+            if self.restart.get().is_some() {
+                // The program on the disk is the wrong one too, so another restart changes nothing.
+                let text = gettext("The parts of Halfop do not fit together. Install it again.");
+                self.explain(Some("dialog-warning-symbolic"), &text, None);
+            } else {
+                let icon = Some("software-update-available-symbolic");
+                self.explain(icon, &old, restart.as_deref());
+            }
             return;
         }
         let model = self.model.borrow();
@@ -483,6 +564,8 @@ impl Window {
         };
         let connect = gettext("Connect");
         let (text, button) = match &network.state {
+            // A lost connection is more urgent than an update.
+            State::Online if self.background.get() == Background::Old => (old, restart),
             State::Online => (String::new(), None),
             State::Offline => (gettext("Not connected"), Some(connect)),
             State::Connecting => (gettext("Connecting…"), None),
@@ -503,20 +586,24 @@ impl Window {
         }
     }
 
+    fn restart_background(&self) {
+        self.restart.set(Some(Instant::now()));
+        self.explain(None, &gettext("Starting…"), None);
+        link::restart();
+    }
+
     fn press_status(&self) {
-        if self.is_other_version.get() {
-            match link::restart() {
-                Ok(()) => {
-                    self.is_other_version.set(false);
-                    self.explain(None, &gettext("Starting…"), None);
-                }
-                Err(error) => self.show_problem(error.message()),
-            }
+        if self.background.get() == Background::Foreign {
+            self.restart_background();
             return;
         }
         let model = self.model.borrow();
         let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
         let Some(network) = network else { return };
+        if network.state == State::Online {
+            self.restart_background();
+            return;
+        }
         if matches!(network.state, State::Refused { .. }) {
             let link = self.link.clone();
             let account = network.account.as_ref().unwrap_or(&network.nick);
@@ -602,7 +689,8 @@ impl Window {
         let model = self.model.borrow();
         let members = model.open.as_ref().map_or(&[][..], |open| &open.members);
         let network = model.open.as_ref().and_then(|open| model.network(&open.place.network));
-        self.members.show(members, network.map_or("", |network| &network.nick));
+        let nick = network.map_or("", |network| &network.nick);
+        self.members.show(members, nick, &self.memory.borrow().folded_roles);
         self.header.show_people(members.len());
         self.show_side();
     }
@@ -610,6 +698,16 @@ impl Window {
     fn show_side(&self) {
         let has_people = self.header.people.is_visible();
         self.side.set_show_sidebar(has_people && self.header.people.is_active());
+    }
+
+    /// A narrow window shows the members only for a moment, so that is no choice for later.
+    fn remember_side(&self) {
+        let is_active = self.header.people.is_active();
+        let mut memory = self.memory.borrow_mut();
+        if !self.side.is_collapsed() && memory.shows_members != is_active {
+            memory.shows_members = is_active;
+            save(&memory);
+        }
     }
 
     fn send_text(&self) {
@@ -660,6 +758,13 @@ impl Window {
     /// Ends the background part too.
     pub fn quit(&self) {
         self.link.send(Request::Quit);
+    }
+}
+
+/// A full disk costs the user nothing but the look of the next start.
+fn save(memory: &Memory) {
+    if let Err(error) = memory.save() {
+        glib::g_warning!("halfop", "The state of the window was not saved: {error}");
     }
 }
 
@@ -760,6 +865,7 @@ fn add_breakpoints(
     split: &adw::NavigationSplitView,
     side: &adw::OverlaySplitView,
     people: &gtk::ToggleButton,
+    layout: &lists::Layout,
 ) {
     let new = |width: f64| {
         let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
@@ -774,16 +880,8 @@ fn add_breakpoints(
     frame.add_breakpoint(new(860.0));
     let narrow = new(600.0);
     narrow.add_setter(split, "collapsed", Some(&true.to_value()));
-    let (one, two) = (frame.downgrade(), frame.downgrade());
-    narrow.connect_apply(move |_| {
-        if let Some(frame) = one.upgrade() {
-            frame.add_css_class("narrow");
-        }
-    });
-    narrow.connect_unapply(move |_| {
-        if let Some(frame) = two.upgrade() {
-            frame.remove_css_class("narrow");
-        }
-    });
+    let (one, two) = (layout.clone(), layout.clone());
+    narrow.connect_apply(move |_| one.set_narrow(true));
+    narrow.connect_unapply(move |_| two.set_narrow(false));
     frame.add_breakpoint(narrow);
 }

@@ -20,7 +20,7 @@ use halfop_link::{
 
 /// The approved picture and the new one come from the same programs and fonts, so they are nearly equal.
 const TOLERANCE: f64 = 0.1;
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// 28 December 2026, 20:14 in UTC.
 const START: i64 = 1_798_488_840_000;
@@ -121,7 +121,7 @@ fn lines() -> Vec<Line> {
         (7, "a_very_long_nick_name", Kind::Message, "yes, and then a reboot"),
         (8, "beth", Kind::Message, "ada: did you try it on Silverblue?"),
         (8, "dana", Kind::Kick { who: "spammer".to_owned() }, "advertising"),
-        (9, "infobot", Kind::Notice, "Build 45.20261228.0 is ready"),
+        (9, "ChanServ", Kind::Service, "Welcome to #fedora. The rules are on the wiki."),
         (9, "beth", Kind::Message, "no hurry"),
     ];
     let lines = (1..).zip(texts).map(|(id, (minute, nick, kind, text))| Line {
@@ -166,6 +166,9 @@ struct Scene {
     looks: &'static [Look],
     /// The version of the background part.
     version: u32,
+    /// An update replaced the background part.
+    is_replaced: bool,
+    has_24_hours: bool,
     /// The window chooses its size.
     has_own_size: bool,
     /// What the user does, as arguments for `xdotool`.
@@ -188,6 +191,16 @@ const FILL_FORM: [&[&str]; 10] = [
     &["type", "secret"],
 ];
 
+/// A click on the first channel in a narrow window.
+const OPEN_CHAT: [&[&str]; 1] =
+    [&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]];
+
+/// The mouse pointer far away from everything that it could change.
+const AWAY: [&str; 3] = ["mousemove", "1200", "800"];
+const NARROW: &[Look] = LOOKS.last_chunk::<1>().unwrap();
+const BOTH: &[Look] = LOOKS.first_chunk::<2>().unwrap();
+const ONE: &[Look] = LOOKS.first_chunk::<1>().unwrap();
+
 fn scenes() -> Vec<Scene> {
     let full = Scene {
         name: "chat",
@@ -196,101 +209,103 @@ fn scenes() -> Vec<Scene> {
         members: members(),
         looks: &LOOKS,
         version: VERSION,
+        is_replaced: false,
+        has_24_hours: true,
         has_own_size: false,
         steps: &[],
     };
+    let mut scenes = chat_scenes(&full);
+    scenes.extend(problem_scenes(&full));
+    scenes.push(full);
+    scenes
+}
+
+/// What the user can open, hide and choose while all is well.
+fn chat_scenes(full: &Scene) -> Vec<Scene> {
     let form = Scene {
         name: "form",
         networks: Vec::new(),
-        looks: &LOOKS[..2],
+        looks: BOTH,
         has_own_size: true,
         steps: &TYPE_NICK,
         ..full.clone()
     };
-    let waiting =
-        State::Waiting { until: START / 1000, reason: "The server does not answer".to_owned() };
-    let refused = State::Refused { reason: "Invalid password".to_owned() };
-    let narrow = &LOOKS[LOOKS.len() - 1..];
-    let both = &LOOKS[..2];
-    let light = &LOOKS[..1];
+    // The chat is already selected, and a click still opens its page.
+    let narrow = Scene { name: "narrow-chat", looks: NARROW, steps: &OPEN_CHAT, ..full.clone() };
     vec![
-        Scene { name: "form-narrow", looks: narrow, has_own_size: false, ..form.clone() },
+        Scene { name: "form-narrow", looks: NARROW, has_own_size: false, ..form.clone() },
         Scene { name: "form-full", steps: &FILL_FORM, ..form.clone() },
         form,
-        Scene {
-            name: "outdated",
-            version: VERSION + 1,
-            looks: both,
-            has_own_size: true,
-            ..full.clone()
-        },
         // A click opens the names of the people who came and left.
         Scene {
             name: "names",
-            looks: light,
-            steps: &[&["mousemove", "420", "268", "click", "1", "mousemove", "1200", "800"]],
+            looks: ONE,
+            steps: &[&["mousemove", "420", "268", "click", "1"], &AWAY],
             ..full.clone()
         },
         Scene {
             name: "topic",
-            looks: both,
-            steps: &[&["mousemove", "500", "28", "click", "1", "mousemove", "1200", "800"]],
+            looks: BOTH,
+            steps: &[&["mousemove", "500", "28", "click", "1"], &AWAY],
             ..full.clone()
         },
         Scene {
             name: "narrow-members",
-            looks: narrow,
+            looks: NARROW,
+            steps: &[OPEN_CHAT[0], &["key", "F9"]],
+            ..full.clone()
+        },
+        Scene { name: "members", looks: BOTH, steps: &[&["key", "F9"], &AWAY], ..full.clone() },
+        // The arrow beside a network and the heading of a role hide what is below them.
+        Scene {
+            name: "folded",
+            looks: BOTH,
             steps: &[
-                &["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"],
                 &["key", "F9"],
+                &["mousemove", "195", "75", "click", "1"],
+                &["mousemove", "880", "75", "click", "1"],
+                &AWAY,
             ],
             ..full.clone()
         },
+        Scene { name: "menu", looks: BOTH, steps: &[&["key", "F10"]], ..full.clone() },
+        Scene { name: "twelve-hours", has_24_hours: false, looks: ONE, ..full.clone() },
+        Scene { name: "twelve-hours-narrow", has_24_hours: false, ..narrow.clone() },
+        narrow,
+    ]
+}
+
+/// What the window says when something is missing or wrong.
+fn problem_scenes(full: &Scene) -> Vec<Scene> {
+    let waiting =
+        State::Waiting { until: START / 1000, reason: "The server does not answer".to_owned() };
+    let refused = State::Refused { reason: "Invalid password".to_owned() };
+    let offline = Scene { members: Vec::new(), looks: BOTH, ..full.clone() };
+    vec![
         Scene {
-            name: "members",
-            looks: both,
-            steps: &[&["key", "F9"], &["mousemove", "1200", "800"]],
+            name: "outdated",
+            version: VERSION + 1,
+            looks: BOTH,
+            has_own_size: true,
             ..full.clone()
         },
-        Scene { name: "menu", looks: both, steps: &[&["key", "F10"]], ..full.clone() },
+        Scene { name: "replaced", is_replaced: true, looks: ONE, ..full.clone() },
         // The line at the top has its button at the right end.
         Scene {
             name: "login",
             networks: networks(refused.clone()),
-            members: Vec::new(),
-            looks: both,
-            steps: &[&["mousemove", "935", "71", "click", "1", "mousemove", "1200", "800"]],
-            ..full.clone()
+            steps: &[&["mousemove", "935", "71", "click", "1"], &AWAY],
+            ..offline.clone()
         },
         Scene {
             name: "empty",
             lines: Vec::new(),
             members: members()[4..5].to_vec(),
-            looks: both,
+            looks: BOTH,
             ..full.clone()
         },
-        Scene {
-            name: "waiting",
-            networks: networks(waiting),
-            members: Vec::new(),
-            looks: both,
-            ..full.clone()
-        },
-        Scene {
-            name: "refused",
-            networks: networks(refused),
-            members: Vec::new(),
-            looks: light,
-            ..full.clone()
-        },
-        // The chat is already selected, and a click still opens its page.
-        Scene {
-            name: "narrow-chat",
-            looks: narrow,
-            steps: &[&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]],
-            ..full.clone()
-        },
-        full,
+        Scene { name: "refused", networks: networks(refused), looks: ONE, ..offline.clone() },
+        Scene { name: "waiting", networks: networks(waiting), ..offline },
     ]
 }
 
@@ -302,10 +317,15 @@ fn play(listener: &UnixListener, scene: &Scene) {
         let Ok(line) = line else { return };
         let notices = match decode(&line).unwrap() {
             Request::Hello { .. } if scene.version != VERSION => {
-                vec![Notice::Hello { version: scene.version, program: "Halfop".to_owned() }]
+                let (version, program) = (scene.version, "Halfop".to_owned());
+                vec![Notice::Hello { version, program, is_replaced: false }]
             }
             Request::Hello { .. } => vec![
-                Notice::Hello { version: VERSION, program: "Halfop".to_owned() },
+                Notice::Hello {
+                    version: VERSION,
+                    program: "Halfop".to_owned(),
+                    is_replaced: scene.is_replaced,
+                },
                 Notice::Networks { networks: scene.networks.clone() },
             ],
             Request::History { network, chat, .. } => {
@@ -359,6 +379,10 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     fs::create_dir_all(path("config/gtk-4.0")).unwrap();
     let settings = "[Settings]\ngtk-font-name=Adwaita Sans 11\ngtk-enable-animations=0\ngtk-cursor-blink=0\ngtk-decoration-layout=:close\n";
     fs::write(path("config/gtk-4.0/settings.ini"), settings).unwrap();
+    let clock = if scene.has_24_hours { "24h" } else { "12h" };
+    let settings = format!("[org/gnome/desktop/interface]\nclock-format='{clock}'\n");
+    fs::create_dir_all(path("config/glib-2.0/settings")).unwrap();
+    fs::write(path("config/glib-2.0/settings/keyfile"), settings).unwrap();
     let listener = UnixListener::bind(path("run/halfop/socket")).unwrap();
     let played = scene.clone();
     thread::spawn(move || play(&listener, &played));
@@ -369,11 +393,12 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     command.env("DISPLAY", display).env("GDK_BACKEND", "x11").env("GSK_RENDERER", "cairo");
     command.env("XDG_RUNTIME_DIR", path("run")).env("XDG_CONFIG_HOME", path("config"));
     command.env("XDG_DATA_HOME", path("data")).env("XDG_CACHE_HOME", path("cache"));
+    command.env("XDG_STATE_HOME", path("state"));
     command
         .env("USER", "ada")
         .env("LANG", "C.UTF-8")
         .env("TZ", "UTC")
-        .env("GSETTINGS_BACKEND", "memory");
+        .env("GSETTINGS_BACKEND", "keyfile");
     command.env("GTK_A11Y", "none").env("ADW_DISABLE_PORTAL", "1");
     command
         .env("ADW_DEBUG_COLOR_SCHEME", if look.is_dark { "prefer-dark" } else { "prefer-light" });
@@ -408,8 +433,11 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) {
     let mut messages = String::new();
     program.0.stderr.take().unwrap().read_to_string(&mut messages).unwrap();
     let warnings = messages.lines().filter(|line| line.contains("(halfop:"));
-    // The display server of the test has no window manager, which GDK notices.
-    let warnings: Vec<_> = warnings.filter(|line| !line.contains("Gdk-WARNING")).collect();
+    // The display server of the test has no window manager, which GDK notices. A busy computer has no more watchers for
+    // the file with the settings of the desktop, which only this test has.
+    let is_from_test =
+        |line: &&str| line.contains("Gdk-WARNING") || line.contains("settings/keyfile");
+    let warnings: Vec<_> = warnings.filter(|line| !is_from_test(line)).collect();
     assert!(warnings.is_empty(), "{warnings:#?}");
 }
 

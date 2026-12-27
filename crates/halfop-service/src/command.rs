@@ -34,6 +34,43 @@ impl Wrong<'_> {
     }
 }
 
+/// A command for a service without its passwords, so the history never has one.
+pub fn without_secrets(text: &str) -> String {
+    const SECRETS: [&str; 14] = [
+        "confirm",
+        "drop",
+        "ghost",
+        "group",
+        "id",
+        "identify",
+        "login",
+        "password",
+        "recover",
+        "regain",
+        "register",
+        "release",
+        "setpass",
+        "sidentify",
+    ];
+    let is_secret = |word: &str| SECRETS.iter().any(|secret| secret.eq_ignore_ascii_case(word));
+    let mut words = text.split_whitespace();
+    let mut shown: Vec<&str> = Vec::new();
+    while let Some(word) = words.next() {
+        shown.push(word);
+        // "set password" has the secret word in the second place.
+        if shown.len() <= 2 && is_secret(word) {
+            let rest: Vec<_> = words.collect();
+            let is_name = |word: &&&str| word.starts_with('#');
+            shown.extend(rest.iter().filter(is_name));
+            if rest.iter().any(|word| !word.starts_with('#')) {
+                shown.push("…");
+            }
+            break;
+        }
+    }
+    shown.join(" ")
+}
+
 /// Reads the input. A slash starts a command, and two slashes start a message with one.
 pub fn parse(text: &str) -> Result<Command<'_>, Wrong<'_>> {
     let Some(command) = text.strip_prefix('/') else { return Ok(Command::Say(text)) };
@@ -78,6 +115,22 @@ mod tests {
         assert_eq!(parse("/etc/fstab"), Err(Wrong::Unknown("etc/fstab")));
         for text in ["/me", "/join ", "/msg", "/msg ben"] {
             assert!(matches!(parse(text), Err(Wrong::Incomplete(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_password_for_a_service_is_never_shown() {
+        for (text, shown) in [
+            ("help register", "help register"),
+            ("identify secret", "identify …"),
+            ("IDENTIFY ada secret", "IDENTIFY …"),
+            ("set password secret", "set password …"),
+            ("register #rust secret", "register #rust …"),
+            ("register #rust", "register #rust"),
+            ("op #rust ben", "op #rust ben"),
+            ("info  ben", "info ben"),
+        ] {
+            assert_eq!(without_secrets(text), shown);
         }
     }
 }

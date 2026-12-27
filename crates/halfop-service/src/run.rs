@@ -18,6 +18,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::connection::{self, Address};
 use crate::desktop;
 use crate::hub::{ConnectionId, Effect, Hub, WindowId};
+use crate::program::Program;
 use crate::secrets::Secrets;
 use crate::settings::SettingsFile;
 use crate::store::Store;
@@ -82,6 +83,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
     tokio::spawn(use_keyring(secrets, tasks, sender.clone()));
     let runtime = Runtime {
         hub,
+        program: Program::running(),
         keyring,
         uses_desktop,
         sender,
@@ -151,6 +153,7 @@ async fn use_keyring(
 
 struct Runtime {
     hub: Hub,
+    program: Option<Program>,
     keyring: UnboundedSender<KeyringTask>,
     uses_desktop: bool,
     sender: UnboundedSender<Input>,
@@ -200,7 +203,12 @@ impl Runtime {
     fn handle(&mut self, input: Input) {
         let now = Moment::now();
         match input {
-            Input::Request(window, request) => self.hub.request(window, request, now),
+            Input::Request(window, request) => {
+                if matches!(request, Request::Hello { .. }) {
+                    self.hub.is_replaced = self.program.as_ref().is_some_and(Program::is_replaced);
+                }
+                self.hub.request(window, request, now);
+            }
             Input::WindowClosed(window) => {
                 self.windows.remove(&window);
                 self.hub.window_closed(window);

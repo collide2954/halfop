@@ -8,7 +8,8 @@ use halfop_link::{Kind, Line, Position};
 use rusqlite::{Connection, OptionalExtension as _, Result, Row, params};
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 1] = ["
+const MIGRATIONS: [&str; 2] = [
+    "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL UNIQUE
@@ -39,7 +40,15 @@ const MIGRATIONS: [&str; 1] = ["
     ) STRICT;
     CREATE INDEX line_by_time ON line (chat, time, id);
     CREATE UNIQUE INDEX line_by_message ON line (chat, message) WHERE message IS NOT NULL;
-"];
+",
+    "
+    -- The services of a network no longer have chats of their own.
+    UPDATE chat SET is_open = 0 WHERE NOT is_channel AND folded IN (
+        'alis', 'botserv', 'chanserv', 'groupserv', 'helpserv', 'hostserv', 'infoserv', 'memoserv',
+        'nickserv', 'operserv', 'saslserv', 'statserv'
+    );
+",
+];
 
 /// The ID of a chat in the database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -260,6 +269,7 @@ const fn kind_to_number(kind: &Kind) -> (i64, Option<&String>) {
         Kind::Mode => (8, None),
         Kind::Topic => (9, None),
         Kind::Server => (10, None),
+        Kind::Service => (11, None),
     }
 }
 
@@ -275,6 +285,7 @@ fn number_to_kind(number: i64, who: Option<String>) -> Kind {
         8 => Kind::Mode,
         9 => Kind::Topic,
         10 => Kind::Server,
+        11 => Kind::Service,
         _ => Kind::Message,
     }
 }
@@ -315,6 +326,20 @@ mod tests {
         assert_eq!(chats, [StoredChat { seen: 1, ..chat }]);
         assert_eq!(texts(&store.lines(chats[0].id, None, 10).unwrap()), ["hello"]);
         assert_eq!(store.open_chats("Other").unwrap(), []);
+    }
+
+    #[test]
+    fn an_old_database_loses_the_chats_of_services_from_its_list() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.db");
+        let store = Store::open(&path).unwrap();
+        for name in ["#rust", "ChanServ", "ben"] {
+            store.open_chat("Test", &name.to_lowercase(), name, name.starts_with('#')).unwrap();
+        }
+        store.database.pragma_update(None, "user_version", 1).unwrap();
+        drop(store);
+        let chats = Store::open(&path).unwrap().open_chats("Test").unwrap();
+        assert_eq!(chats.iter().map(|chat| &*chat.name).collect::<Vec<_>>(), ["#rust", "ben"]);
     }
 
     #[test]

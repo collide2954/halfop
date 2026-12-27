@@ -2,7 +2,7 @@
 
 mod world;
 
-use halfop_link::{NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_link::{Kind, NetworkSettings, Notice, Password, Request, State, VERSION};
 use halfop_service::hub::{ConnectionId, Effect, WindowId};
 use world::{WINDOW, World, network};
 
@@ -366,4 +366,68 @@ fn a_channel_does_not_open_after_the_user_moved_on() {
     world.act(|hub, _, _| hub.window_closed(WINDOW));
     world.receive(":ada!a@test JOIN #kde");
     assert_eq!(opened(&world), []);
+}
+
+#[test]
+fn a_greeting_of_a_service_goes_to_its_channel() {
+    let mut world = World::online();
+    world.receive(":ChanServ!s@services.test NOTICE ada :[#Rust] Welcome to #Rust, ada");
+    world.receive(":ChanServ!s@services.test NOTICE ada :[#other] Welcome");
+    world.receive(":NickServ!s@services.test NOTICE ada :This nick is registered");
+    let chats = world.notices().into_iter().filter_map(|notice| match notice {
+        Notice::Line { chat, line, .. } => Some((chat.as_str(), &line.kind)),
+        _ => None,
+    });
+    let expected = [("#rust", &Kind::Service), ("", &Kind::Service), ("", &Kind::Service)];
+    assert_eq!(chats.collect::<Vec<_>>(), expected);
+    let has_new = world.notices().iter().any(|notice| matches!(notice, Notice::Chat { .. }));
+    assert!(!has_new, "neither a new chat nor an unread one");
+    assert_eq!(world.history("#rust"), ["ada ", "ChanServ Welcome to #Rust, ada"]);
+    let page = ["ChanServ [#other] Welcome", "NickServ This nick is registered"];
+    assert!(world.history("").ends_with(&page.map(str::to_owned)));
+}
+
+#[test]
+fn the_answer_of_a_service_goes_to_the_chat_of_the_command() {
+    let mut world = World::online();
+    world.say("#rust", "/msg nickserv identify secret");
+    assert_eq!(world.sent(), ["PRIVMSG nickserv :identify secret"]);
+    world.receive(":NickServ!s@services.test NOTICE ada :You are now identified");
+    world.receive(":ChanServ!s@services.test NOTICE ada :of another service");
+    world.milliseconds += 61_000;
+    world.receive(":NickServ!s@services.test NOTICE ada :much later");
+    let talk = ["ada ", "ada /msg nickserv identify …", "NickServ You are now identified"];
+    assert_eq!(world.history("#rust"), talk);
+    let page = ["ChanServ of another service", "NickServ much later"];
+    assert!(world.history("").ends_with(&page.map(str::to_owned)));
+}
+
+#[test]
+fn a_service_speaks_in_a_channel_like_a_person() {
+    let mut world = World::online();
+    world.receive(":ChanServ!s@services.test PRIVMSG #rust :hello");
+    world.receive(":ChanServ!s@services.test NOTICE #rust :ben set the mode");
+    assert_eq!(world.chat("#rust").unread, 1, "only the message is unread");
+    let talk = ["ada ", "ChanServ hello", "ChanServ ben set the mode"];
+    assert_eq!(world.history("#rust"), talk);
+}
+
+#[test]
+fn a_joined_channel_opens_in_each_spelling() {
+    let mut world = World::online();
+    world.receive(":ada!a@test PART #rust");
+    world.effects.clear();
+    world.request(join("Rust"));
+    world.receive(":ada!a@test JOIN #Rust");
+    assert_eq!(opened(&world), [(WINDOW, "#rust")]);
+}
+
+#[test]
+fn a_forwarded_channel_opens_in_place_of_the_wanted_one() {
+    let mut world = World::online();
+    world.request(join("c++"));
+    world.receive(":irc.test 470 ada #c++ ##c++ :Forwarding to another channel");
+    world.receive(":ada!a@test JOIN ##c++");
+    assert_eq!(opened(&world), [(WINDOW, "##c++")]);
+    assert_eq!(world.problems(), ["#c++ leads to ##c++ on this network"]);
 }

@@ -38,6 +38,10 @@ pub struct OpenChat {
 /// The part of the window that a notice changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
+    /// A connection to the background part starts.
+    Background(Background),
+    /// The background part sent all its networks.
+    Networks,
     /// Networks or chats came, went or changed.
     Sidebar,
     /// The open chat has other lines.
@@ -49,8 +53,17 @@ pub enum Change {
     Open(Place),
     /// An error without a chat of its own.
     Problem(String),
-    /// The background part has another version.
-    OtherVersion,
+}
+
+/// The program that runs in the background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Background {
+    #[default]
+    Current,
+    /// An update replaced it, but this window still understands it.
+    Old,
+    /// The window cannot read its messages.
+    Foreign,
 }
 
 #[derive(Debug, Default)]
@@ -132,13 +145,19 @@ impl Model {
 
     pub fn apply(&mut self, notice: Notice, now: i64) -> Option<Change> {
         match notice {
-            Notice::Hello { version, .. } => {
-                (version != halfop_link::VERSION).then_some(Change::OtherVersion)
+            Notice::Hello { version, is_replaced, .. } => {
+                Some(Change::Background(if version != halfop_link::VERSION {
+                    Background::Foreign
+                } else if is_replaced {
+                    Background::Old
+                } else {
+                    Background::Current
+                }))
             }
             Notice::Networks { networks } => {
                 self.networks = networks;
                 self.networks.iter_mut().for_each(|network| sort(&mut network.chats));
-                Some(Change::Sidebar)
+                Some(Change::Networks)
             }
             Notice::Network { mut network } => {
                 sort(&mut network.chats);
@@ -400,9 +419,14 @@ mod tests {
 
     #[test]
     fn another_version_is_noticed() {
-        let hello = |version| Notice::Hello { version, program: String::new() };
         let mut model = Model::default();
-        assert_eq!(model.apply(hello(halfop_link::VERSION), 0), None);
-        assert_eq!(model.apply(hello(halfop_link::VERSION + 1), 0), Some(Change::OtherVersion));
+        for (version, is_replaced, background) in [
+            (halfop_link::VERSION, false, Background::Current),
+            (halfop_link::VERSION, true, Background::Old),
+            (halfop_link::VERSION + 1, true, Background::Foreign),
+        ] {
+            let hello = Notice::Hello { version, program: String::new(), is_replaced };
+            assert_eq!(model.apply(hello, 0), Some(Change::Background(background)));
+        }
     }
 }

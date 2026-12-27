@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::time::{Duration, Instant};
 
-use halfop_irc::{Client, Event, Login, Moment, Output, Settings};
+use halfop_irc::{Client, Event, Login, Moment, Output, Settings, is_service};
 use halfop_link::{
     Chat, Kind, Member, Network, NetworkSettings, Notice, Password, Request, State, VERSION,
 };
@@ -27,6 +27,8 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(300);
 const GOOD: Duration = Duration::from_secs(60);
 /// A list of members goes to the windows at most this often.
 const MEMBERS_PAUSE: Duration = Duration::from_millis(200);
+/// The time that a service has to answer a command.
+const ANSWER_TIME: Duration = Duration::from_secs(60);
 
 /// A window that is connected to the background part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,6 +90,16 @@ struct ChatState {
     chat: Chat,
 }
 
+/// The last command of the user to a service of the network.
+#[derive(Debug)]
+struct Talk {
+    /// The nick of the service, in the form that is equal for all its spellings.
+    service: String,
+    /// Where the user typed the command.
+    chat: String,
+    start: Instant,
+}
+
 #[derive(Debug)]
 struct NetworkState {
     settings: NetworkSettings,
@@ -95,6 +107,7 @@ struct NetworkState {
     state: State,
     connection: Option<ConnectionId>,
     chats: Vec<ChatState>,
+    talk: Option<Talk>,
     /// The attempts since the last good connection.
     attempts: u32,
     /// When the network came online.
@@ -130,6 +143,8 @@ pub struct Hub {
     next_members: Option<Instant>,
     last_connection: u64,
     effects: VecDeque<Effect>,
+    /// An update replaced the program on the disk.
+    pub is_replaced: bool,
 }
 
 impl Hub {
@@ -144,6 +159,7 @@ impl Hub {
             next_members: None,
             last_connection: 0,
             effects: VecDeque::new(),
+            is_replaced: false,
         };
         for settings in hub.file.networks().to_vec() {
             let network = hub.new_network(settings)?;
@@ -190,6 +206,7 @@ impl Hub {
             state: State::Offline,
             connection: None,
             chats,
+            talk: None,
             attempts: 0,
             online: None,
             next_attempt: None,
@@ -198,7 +215,8 @@ impl Hub {
 
     /// Greets a window. A window with another version gets the greeting only, so it can say what is wrong.
     pub fn greet(&mut self, window: WindowId, version: u32) {
-        let hello = Notice::Hello { version: VERSION, program: PROGRAM.to_owned() };
+        let (program, is_replaced) = (PROGRAM.to_owned(), self.is_replaced);
+        let hello = Notice::Hello { version: VERSION, program, is_replaced };
         self.effects.push_back(Effect::Notice { to: Some(window), notice: hello });
         if version == VERSION {
             let networks = self.networks.iter().map(NetworkState::view).collect();
@@ -650,6 +668,14 @@ impl Hub {
             self.problem(Some(window), Some(&name), Some(chat), text.to_owned());
             return;
         }
+        let to = match command {
+            Command::Message { to, .. } => to,
+            _ => chat,
+        };
+        if is_service(to) {
+            let service = client.support().fold(to);
+            network.talk = Some(Talk { service, chat: chat.to_owned(), start: now.at });
+        }
         match command {
             Command::Say(text) => client.say(chat, text, now),
             Command::Act(text) => client.act(chat, text, now),
@@ -721,9 +747,15 @@ impl Hub {
                     chat.is_joined = true;
                     chat.topic.clear();
                 });
-                for window in self.take_wishes(index, &channel) {
-                    let network = self.networks[index].settings.name.clone();
-                    self.answer(window, Notice::Open { network, chat: channel.clone() });
+                // The chat can have another spelling from before.
+                if let Some(place) = self.open_chat(index, &channel) {
+                    let state = &self.networks[index];
+                    let network = state.settings.name.clone();
+                    let chat = state.chats[place].chat.name.clone();
+                    for window in self.take_wishes(index, &channel) {
+                        let (network, chat) = (network.clone(), chat.clone());
+                        self.answer(window, Notice::Open { network, chat });
+                    }
                 }
                 self.save_channels(index);
             }
@@ -736,11 +768,22 @@ impl Hub {
                 }
                 self.members_changed(index, &channel, now);
             }
+            Event::Forwarded { from, to } => {
+                let network = self.networks[index].settings.name.clone();
+                for window in self.take_wishes(index, &from) {
+                    let text = format!("{from} leads to {to} on this network");
+                    self.problem(Some(window), Some(&network), None, text);
+                    self.wish(window, network.clone(), to.clone());
+                }
+            }
             Event::Topic { channel, topic } => {
                 self.change_chat(index, &channel, |chat| chat.topic = topic);
             }
             Event::Members { channel } => self.members_changed(index, &channel, now),
-            Event::Line { chat, line } => self.line(index, &chat, &line),
+            Event::Line { chat, line } if line.is_service => {
+                self.service_line(index, &chat, line, now);
+            }
+            Event::Line { chat, line } => self.line(index, &chat, &line, kind(&line.kind)),
             Event::Server { text } => {
                 let line = NewLine {
                     time: now.time.as_millisecond(),
@@ -771,9 +814,43 @@ impl Hub {
         }
     }
 
-    fn line(&mut self, index: usize, chat: &str, line: &halfop_irc::Line) {
+    /// Puts a line of a service where it belongs. A service never gets a chat of its own.
+    fn service_line(&mut self, index: usize, chat: &str, mut line: halfop_irc::Line, now: Moment) {
         let network = &self.networks[index];
-        let kind = kind(&line.kind);
+        let support = network.client.support();
+        if support.is_channel(chat) {
+            // The whole channel sees it.
+            let is_notice = line.kind == halfop_irc::Kind::Notice;
+            let kind = if is_notice { Kind::Service } else { kind(&line.kind) };
+            self.line(index, chat, &line, kind);
+            return;
+        }
+        // A greeting names its channel: "[#rust] Welcome".
+        let greeting = line.text.strip_prefix('[').and_then(|text| text.split_once("] "));
+        let greeting = greeting.filter(|(channel, _)| {
+            support.is_channel(channel) && self.chat_id(index, channel).is_some()
+        });
+        let greeting = greeting.map(|(channel, text)| (channel.to_owned(), text.to_owned()));
+        let place = if let Some((channel, text)) = greeting {
+            line.text = text;
+            channel
+        } else {
+            let service = support.fold(chat);
+            let talk = network.talk.as_ref().filter(|talk| {
+                talk.service == service && now.at.duration_since(talk.start) < ANSWER_TIME
+            });
+            let place = talk.map(|talk| talk.chat.clone());
+            place.filter(|place| self.chat_id(index, place).is_some()).unwrap_or_default()
+        };
+        if line.is_own {
+            // The line says that only the service got it.
+            line.text = format!("/msg {chat} {}", command::without_secrets(&line.text));
+        }
+        self.line(index, &place, &line, Kind::Service);
+    }
+
+    fn line(&mut self, index: usize, chat: &str, line: &halfop_irc::Line, kind: Kind) {
+        let network = &self.networks[index];
         // Only a text opens a chat. The end of a channel that the user closed does not bring it back.
         if !kind.is_text() && self.chat_id(index, chat).is_none() {
             return;

@@ -21,6 +21,8 @@ async-channel.workspace = true
 gettext-rs.workspace = true
 gtk.workspace = true
 halfop-link.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

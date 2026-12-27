@@ -5,6 +5,7 @@ use jiff::Timestamp;
 
 use crate::outbox::Outbox;
 use crate::registration::Registration;
+use crate::service::is_service;
 use crate::{Channel, Event, Kind, Line, Lines, Message, Settings, Support};
 
 /// A quiet connection gets a question after this time.
@@ -241,6 +242,7 @@ impl Client {
             text,
             is_own: true,
             is_old: false,
+            is_service: is_service(chat),
         };
         self.event(Event::Line { chat: chat.to_owned(), line });
     }

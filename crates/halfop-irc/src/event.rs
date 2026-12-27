@@ -23,6 +23,11 @@ pub enum Event {
     Left {
         channel: String,
     },
+    /// The server lets the user into another channel than the wanted one.
+    Forwarded {
+        from: String,
+        to: String,
+    },
     Topic {
         channel: String,
         topic: String,
@@ -67,6 +72,8 @@ pub struct Line {
     pub is_own: bool,
     /// The server sent it from its history.
     pub is_old: bool,
+    /// It comes from a service of the network, or goes to one.
+    pub is_service: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

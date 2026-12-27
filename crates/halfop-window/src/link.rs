@@ -89,9 +89,21 @@ fn start() -> io::Result<()> {
     })
 }
 
-/// Replaces a background part of another version.
-pub fn restart() -> Result<(), gtk::glib::Error> {
-    systemd("RestartUnit")
+/// Replaces a background part of another version. If this fails, the old one greets the window again.
+pub fn restart() {
+    thread::spawn(|| {
+        // Without an installation there is no unit. The old program then ends, and the link starts the new one.
+        if systemd("RestartUnit").is_err() {
+            let _ = end();
+        }
+    });
+}
+
+/// Asks the background part to end. Each version understands this request, also without a greeting.
+fn end() -> io::Result<()> {
+    let path = halfop_link::socket_path().ok_or(ErrorKind::NotFound)?;
+    let mut stream = UnixStream::connect(path)?;
+    stream.write_all(halfop_link::encode(&Request::Quit)?.as_bytes())
 }
 
 fn systemd(method: &str) -> Result<(), gtk::glib::Error> {
