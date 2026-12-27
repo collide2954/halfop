@@ -1,0 +1,90 @@
+use jiff::Timestamp;
+
+/// A change that a program shows or stores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The server accepted the client under this nick.
+    Online {
+        nick: String,
+    },
+    /// The client has another nick.
+    Nick {
+        nick: String,
+    },
+    /// The name that the server gives its network.
+    Network {
+        name: String,
+    },
+    /// The client is in a channel.
+    Joined {
+        channel: String,
+    },
+    /// The client left a channel or was removed from it.
+    Left {
+        channel: String,
+    },
+    Topic {
+        channel: String,
+        topic: String,
+    },
+    /// The members of a channel changed.
+    Members {
+        channel: String,
+    },
+    /// Something to read in a chat. A chat is a channel or a person.
+    Line {
+        chat: String,
+        line: Line,
+    },
+    /// A text of the server that belongs to no chat.
+    Server {
+        text: String,
+    },
+    /// The server refused an action in a chat.
+    Refused {
+        chat: String,
+        text: String,
+    },
+    /// The server refused the login. Another attempt needs other settings.
+    LoginRefused {
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub time: Timestamp,
+    /// The ID that the server gave the message.
+    pub id: Option<String>,
+    pub nick: String,
+    pub account: Option<String>,
+    pub kind: Kind,
+    pub text: String,
+    /// The user of the client wrote it.
+    pub is_own: bool,
+    /// The server sent it from its history.
+    pub is_old: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Message,
+    /// A line in the form "ada waves".
+    Action,
+    Notice,
+    Join,
+    /// The text is the reason.
+    Leave,
+    /// The text is the reason.
+    Quit,
+    /// The text is the new nick.
+    Nick,
+    /// The text is the reason.
+    Kick {
+        who: String,
+    },
+    /// The text has the modes with their parameters.
+    Mode,
+    /// The text is the topic.
+    Topic,
+}

@@ -1,0 +1,24 @@
+//! An IRC client without input or output.
+//!
+//! [`Client`] receives the bytes of a connection and the current time. It returns the bytes to send and
+//! the events that a program shows or stores. The caller opens the connection and keeps the clock, so a
+//! test controls both.
+
+mod channel;
+mod client;
+mod event;
+mod line;
+mod message;
+mod outbox;
+mod receive;
+mod registration;
+mod settings;
+mod support;
+
+pub use channel::{Channel, Member};
+pub use client::{Client, Moment, Output};
+pub use event::{Event, Kind, Line};
+pub use line::Lines;
+pub use message::{Message, ParseError, Source, Tag};
+pub use settings::{Login, Settings};
+pub use support::{CaseMapping, Support};
