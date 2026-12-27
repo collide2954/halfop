@@ -70,6 +70,8 @@ pub enum Input {
     Online(bool),
     /// The user came back to the computer or left it.
     Present(bool),
+    /// The connection to the internet costs money for its data, or no longer.
+    Metered(bool),
     /// The user clicked on a notification.
     Clicked(Subject, Click),
 }
@@ -408,6 +410,7 @@ impl Runtime {
             }
             Input::Online(is_online) => self.hub.set_online(is_online, now),
             Input::Present(is_present) => self.hub.set_present(is_present, now),
+            Input::Metered(is_metered) => self.hub.set_metered(is_metered, now),
             Input::Clicked(subject, click) => self.hub.clicked(subject, click, now),
         }
     }

@@ -17,6 +17,8 @@ enum Heard {
     More(Vec<String>),
     /// The list has a time, more is on its way, and the problem.
     State(bool, bool, Option<String>),
+    /// The list waits for the word of the user.
+    Question,
 }
 
 fn open(world: &mut World, is_new: bool) -> Vec<Heard> {
@@ -34,6 +36,7 @@ fn heard(world: &mut World) -> Vec<Heard> {
             let names = names.collect();
             Some(if *is_first { Heard::First(names) } else { Heard::More(names) })
         }
+        Notice::ListState { is_metered: true, .. } => Some(Heard::Question),
         Notice::ListState { time, is_loading, problem, .. } => {
             Some(Heard::State(time.is_some(), *is_loading, problem.clone()))
         }
@@ -145,4 +148,19 @@ fn a_window_that_comes_later_gets_the_parts_before() {
         panic!("{heard:?}");
     };
     assert_eq!(channels.len(), 1_000);
+}
+
+#[test]
+fn a_metered_connection_loads_a_list_only_for_the_word_of_the_user() {
+    let mut world = World::online();
+    world.act(|hub, _, now| hub.set_metered(true, now));
+    assert_eq!(open(&mut world, false), [Heard::Question]);
+    assert_eq!(open(&mut world, true), [Heard::State(false, true, None)]);
+    let _ = serve(&mut world, &["#one"]);
+    // An old list stays as it is.
+    world.milliseconds += DAY + 1_000;
+    let one = Heard::First(names(&["#one 7 A topic"]));
+    assert_eq!(open(&mut world, false), [one, Heard::State(true, false, None)]);
+    world.act(|hub, _, now| hub.set_metered(false, now));
+    assert_eq!(open(&mut world, false)[1], Heard::State(true, true, None));
 }

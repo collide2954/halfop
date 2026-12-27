@@ -48,6 +48,7 @@ impl Login {
     async fn prepare_for_sleep(emitter: &SignalEmitter<'_>, starts: bool) -> zbus::Result<()>;
 }
 
+const NETWORK: &str = "/org/freedesktop/NetworkManager";
 const USER: &str = "/org/freedesktop/login1/user/self";
 const SESSION: &str = "/org/freedesktop/login1/session/_32";
 
@@ -85,11 +86,14 @@ impl Session {
 enum Signal {
     Sleep(bool),
     Lock(bool),
+    /// The number that `NetworkManager` has for a metered connection, or for another one.
+    Metered(u32),
 }
 
 /// Without a network, the background part would not wait for the signals of the system.
 struct Network {
     state: u32,
+    metered: u32,
 }
 
 #[interface(name = "org.freedesktop.NetworkManager")]
@@ -97,6 +101,11 @@ impl Network {
     #[zbus(name = "state")]
     fn state(&self) -> u32 {
         self.state
+    }
+
+    #[zbus(property)]
+    fn metered(&self) -> u32 {
+        self.metered
     }
 }
 
@@ -161,7 +170,7 @@ fn start_system(address: String, locks: Sender<UnixStream>) -> UnboundedSender<S
             .serve_at(LOGIN, Login { locks })
             .serve_at(USER, User)
             .serve_at(SESSION, Session { is_locked: false })
-            .serve_at("/org/freedesktop/NetworkManager", Network { state: 70 })
+            .serve_at(NETWORK, Network { state: 70, metered: 4 })
             .name("org.freedesktop.login1")
             .name("org.freedesktop.NetworkManager")
             .build()
@@ -169,8 +178,14 @@ fn start_system(address: String, locks: Sender<UnixStream>) -> UnboundedSender<S
             .unwrap();
         let emitter = SignalEmitter::new(&system, LOGIN).unwrap();
         let session = system.object_server().interface::<_, Session>(SESSION).await.unwrap();
+        let network = system.object_server().interface::<_, Network>(NETWORK).await.unwrap();
         while let Some(signal) = announced.recv().await {
             match signal {
+                Signal::Metered(metered) => {
+                    let mut manager = network.get_mut().await;
+                    manager.metered = metered;
+                    manager.metered_changed(network.signal_emitter()).await.unwrap();
+                }
                 Signal::Sleep(starts) => Login::prepare_for_sleep(&emitter, starts).await.unwrap(),
                 Signal::Lock(is_locked) => {
                     let mut screen = session.get_mut().await;
@@ -198,6 +213,11 @@ struct Computer {
 
 impl Computer {
     fn start() -> Self {
+        Self::with("")
+    }
+
+    /// The same with more settings.
+    fn with(settings: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let (bus, address) = start_bus(&folder);
         let (locks, taken) = channel();
@@ -207,7 +227,7 @@ impl Computer {
         let config = folder.path().join("config/halfop");
         std::fs::create_dir_all(&config).unwrap();
         let network = format!(
-            "[[network]]\nname = \"Test\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\nnick = \"ada\"\n"
+            "{settings}[[network]]\nname = \"Test\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\nnick = \"ada\"\n"
         );
         std::fs::write(config.join("settings.toml"), network).unwrap();
         let program = Command::new(env!("CARGO_BIN_EXE_halfop-service"))
@@ -261,4 +281,17 @@ fn the_computer_sleeps_only_after_the_goodbye() {
     computer.announce(Signal::Sleep(true));
     server.expect("QUIT");
     assert_eq!(lock.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn a_metered_connection_can_disconnect() {
+    let computer = Computer::with("[connections]\nwhen-metered = \"disconnect\"\n\n");
+    let mut server = Server::accept(&computer.listener);
+    computer.announce(Signal::Metered(3));
+    server.expect("QUIT");
+    drop(server);
+    // A computer without a connection does not know whether the next one is metered.
+    computer.announce(Signal::Metered(0));
+    computer.announce(Signal::Metered(4));
+    Server::accept(&computer.listener);
 }

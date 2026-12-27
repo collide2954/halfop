@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use halfop_link::{CopyFormat, Network, Preferences, Request, TEXT_SIZES, WhenClosed};
+use halfop_link::{CopyFormat, Network, Preferences, Request, TEXT_SIZES, WhenClosed, WhenMetered};
 
 use crate::form;
 
@@ -370,7 +370,18 @@ fn connections(rows: &Rc<Rows>, networks: &adw::PreferencesGroup) -> adw::Prefer
         &gettext("Halfop connects without a window"),
         |preferences| &mut preferences.connections.start_at_login,
     );
-    page.add(&group(&gettext("Background"), &[closed.upcast_ref(), login.upcast_ref()]));
+    let metered = rows.choice(
+        &gettext("On a _metered connection"),
+        vec![
+            (WhenMetered::LoadLess, gettext("Load Less")),
+            (WhenMetered::NoDifference, gettext("No Difference")),
+            (WhenMetered::Disconnect, gettext("Disconnect")),
+        ],
+        |preferences| &mut preferences.connections.when_metered,
+    );
+    metered.set_subtitle(&gettext("Such as the hotspot of a phone"));
+    let background = [closed.upcast_ref(), login.upcast_ref(), metered.upcast_ref()];
+    page.add(&group(&gettext("Background"), &background));
     page
 }
 

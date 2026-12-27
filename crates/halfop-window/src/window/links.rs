@@ -133,6 +133,7 @@ mod tests {
             account: None,
             state,
             offline_until: None,
+            saves_data: false,
             misses_login: false,
             chats: chats.iter().map(chat).collect(),
         }

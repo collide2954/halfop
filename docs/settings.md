@@ -34,6 +34,8 @@ Halfop does not tell others that you are typing until you allow it. "Message whe
 
 A click on a network opens its settings. Below the networks, you decide what happens when the window closes, and whether Halfop starts when you log in.
 
+On a metered connection, such as the hotspot of a phone, Halfop stays connected, because chat needs little data. It asks before it loads the channel list of a network. "Disconnect" leaves all networks instead, until the computer has another connection or you connect a network yourself. The desktop knows which connections are metered, and its network settings can change that.
+
 ## Shortcuts
 
 A click on a shortcut asks for its new keys. `Backspace` leaves the action without keys, and the arrow beside a changed shortcut brings the usual keys back. If another action has the keys already, Halfop names it and takes them from there after you confirm.

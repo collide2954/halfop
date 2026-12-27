@@ -20,6 +20,7 @@ const LOADING: &str = "loading";
 const FOUND: &str = "found";
 const NOTHING: &str = "nothing";
 const PROBLEM: &str = "problem";
+const METERED: &str = "metered";
 
 /// A channel with the texts that a search reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +104,18 @@ fn count(channels: usize) -> String {
     ngettext("%d channel", "%d channels", number).replace("%d", &channels.to_string())
 }
 
+/// A button in the middle of a page.
+fn pill(label: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .label(label)
+        .use_underline(true)
+        .css_classes(["pill"])
+        .halign(gtk::Align::Center)
+        .build();
+    button.set_can_shrink(true);
+    button
+}
+
 /// What the dialog does with the rest of the window.
 pub struct Handlers {
     /// Joins a channel, or opens it if the user is there already.
@@ -120,6 +133,8 @@ pub struct Channels {
     /// Moves in the place of the button while a list is on its way.
     spinner: adw::Spinner,
     is_loading: Cell<bool>,
+    /// The list waits for the word of the user.
+    is_metered: Cell<bool>,
     banner: adw::Banner,
     pages: gtk::Stack,
     progress: adw::StatusPage,
@@ -180,36 +195,36 @@ impl Channels {
             .build();
         let progress = adw::StatusPage::builder().title(gettext("Loading the List")).build();
         progress.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&progress))));
-        let button = |label: String| {
-            let button = gtk::Button::builder()
-                .label(label)
-                .use_underline(true)
-                .css_classes(["pill"])
-                .halign(gtk::Align::Center)
-                .build();
-            button.set_can_shrink(true);
-            button
-        };
-        let join = button(String::new());
+        let join = pill("");
         join.set_use_underline(false);
         let nothing =
             adw::StatusPage::builder().title(gettext("No Channels Found")).child(&join).build();
         nothing.set_icon_name(Some("system-search-symbolic"));
-        let again = button(gettext("_Try Again"));
+        let again = pill(&gettext("_Try Again"));
         let problem = adw::StatusPage::builder().title(gettext("No List")).child(&again).build();
         problem.set_icon_name(Some("network-offline-symbolic"));
+        let load = pill(&gettext("_Load the List"));
+        let metered = adw::StatusPage::builder()
+            .title(gettext("Load the List?"))
+            .description(gettext(
+                "This connection is metered, and the list of a large network can have a few megabytes.",
+            ))
+            .child(&load)
+            .build();
+        metered.set_icon_name(Some("network-server-symbolic"));
         let pages = gtk::Stack::builder().vexpand(true).build();
-        for (page, name) in [(&progress, LOADING), (&nothing, NOTHING), (&problem, PROBLEM)] {
+        for (page, name) in
+            [(&progress, LOADING), (&nothing, NOTHING), (&problem, PROBLEM), (&metered, METERED)]
+        {
             pages.add_named(page, Some(name));
         }
         pages.add_named(&found, Some(FOUND));
         pages.set_visible_child_name(LOADING);
 
-        let view = adw::ToolbarView::new();
+        let view = adw::ToolbarView::builder().content(&pages).build();
         view.add_top_bar(&bar);
         view.add_top_bar(&entry);
         view.add_top_bar(&banner);
-        view.set_content(Some(&pages));
         let dialog = adw::Dialog::builder()
             .title(gettext("Channels"))
             .content_width(WIDTH)
@@ -225,6 +240,7 @@ impl Channels {
             reload,
             spinner,
             is_loading: Cell::new(true),
+            is_metered: Cell::default(),
             banner,
             pages,
             progress,
@@ -241,12 +257,12 @@ impl Channels {
             handlers,
         });
         channels.show_loading(true);
-        channels.connect(&again);
+        channels.connect(&[again, load]);
         channels
     }
 
-    fn connect(self: &Rc<Self>, again: &gtk::Button) {
-        for button in [&self.reload, again] {
+    fn connect(self: &Rc<Self>, loads: &[gtk::Button]) {
+        for button in loads.iter().chain([&self.reload]) {
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(channels) = weak.upgrade() {
@@ -347,6 +363,7 @@ impl Channels {
         &self,
         time: Option<i64>,
         is_loading: bool,
+        is_metered: bool,
         problem: Option<&str>,
         now: i64,
         is_joined: impl Fn(&str) -> bool,
@@ -374,6 +391,7 @@ impl Channels {
             self.search();
         }
         self.time.set(time);
+        self.is_metered.set(is_metered);
         self.show_loading(is_loading);
         let has_list = self.has_list();
         let text = problem.unwrap_or_default();
@@ -409,7 +427,11 @@ impl Channels {
 
     fn show_page(&self) {
         let page = if !self.has_list() {
-            if self.is_loading.get() { LOADING } else { PROBLEM }
+            match (self.is_loading.get(), self.is_metered.get()) {
+                (true, _) => LOADING,
+                (false, true) => METERED,
+                (false, false) => PROBLEM,
+            }
         } else if self.store.n_items() == 0 {
             NOTHING
         } else {

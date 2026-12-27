@@ -27,6 +27,7 @@ mod encryption;
 mod keys;
 mod list;
 mod listing;
+mod metered;
 mod networks;
 mod people;
 mod presence;
@@ -59,6 +60,7 @@ const GOOD: Duration = Duration::from_secs(60);
 /// A network with one of these ends of its pause waits for the user, who disconnected this one or all of them.
 const UNTIL_CHANGED: i64 = i64::MAX;
 const WITH_ALL: i64 = i64::MAX - 1;
+const UNTIL_UNMETERED: i64 = i64::MAX - 2;
 /// A list of members goes to the windows at most this often.
 const MEMBERS_PAUSE: Duration = Duration::from_millis(200);
 /// The time that a service has to answer a command.
@@ -211,7 +213,7 @@ struct NetworkState {
     /// When the next attempt starts.
     next_attempt: Option<Instant>,
     /// The user disconnected the network until this time, in seconds since 1970. [`UNTIL_CHANGED`] and
-    /// [`WITH_ALL`] stand for a decision of the user.
+    /// [`WITH_ALL`] stand for a decision of the user, and [`UNTIL_UNMETERED`] for a setting.
     offline_until: i64,
 }
 
@@ -266,6 +268,10 @@ pub struct Hub {
     now: Moment,
     /// An update replaced the program on the disk.
     pub is_replaced: bool,
+    /// Whether the connection of the computer is metered, once the system has said it.
+    is_metered: Option<bool>,
+    /// Whether the networks are offline to save data.
+    is_saving: Option<bool>,
 }
 
 impl Hub {
@@ -294,6 +300,8 @@ impl Hub {
             lists: None,
             now,
             is_replaced: false,
+            is_metered: None,
+            is_saving: None,
         };
         if let Err(error) = hub.load() {
             hub.replace_store(&error);
@@ -867,7 +875,8 @@ impl Hub {
 impl NetworkState {
     /// When the network returns by itself, in seconds since 1970.
     fn end_of_pause(&self) -> Option<i64> {
-        let is_paused = self.state == State::Offline && (1..WITH_ALL).contains(&self.offline_until);
+        let is_paused =
+            self.state == State::Offline && (1..UNTIL_UNMETERED).contains(&self.offline_until);
         is_paused.then_some(self.offline_until)
     }
 
@@ -878,6 +887,7 @@ impl NetworkState {
             account: self.settings.account.clone(),
             state: self.state.clone(),
             offline_until: self.end_of_pause(),
+            saves_data: self.state == State::Offline && self.offline_until == UNTIL_UNMETERED,
             misses_login: self.client.misses_login(),
             host: self.settings.host.clone(),
             chats: self.chats.iter().map(|chat| chat.chat.clone()).collect(),

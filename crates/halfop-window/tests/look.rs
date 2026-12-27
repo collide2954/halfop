@@ -81,6 +81,7 @@ fn networks(state: State) -> Vec<Network> {
             account: Some("ada".to_owned()),
             state,
             offline_until: None,
+            saves_data: false,
             misses_login: false,
             host: "irc.libera.chat".to_owned(),
             chats: vec![
@@ -97,6 +98,7 @@ fn networks(state: State) -> Vec<Network> {
             account: Some("ada".to_owned()),
             state: State::Online,
             offline_until: None,
+            saves_data: false,
             misses_login: false,
             host: "irc.oftc.net".to_owned(),
             chats: vec![chat("", "", 0, 0), chat("#debian", "", 3, 0)],
@@ -1852,6 +1854,8 @@ enum Listing {
     Refused,
     /// The server gives no list, and an earlier one is visible.
     Kept,
+    /// The list waits for the user, because the connection is metered.
+    Metered,
 }
 
 fn list(network: &str, listing: Listing) -> Vec<Notice> {
@@ -1887,6 +1891,7 @@ fn list(network: &str, listing: Listing) -> Vec<Notice> {
         network: network.to_owned(),
         time,
         is_loading,
+        is_metered: matches!(listing, Listing::Metered),
         problem: problem.map(str::to_owned),
     };
     let part = Notice::Channels {
@@ -1902,6 +1907,7 @@ fn list(network: &str, listing: Listing) -> Vec<Notice> {
         Listing::Complete => vec![part, state(earlier, false, None)],
         Listing::Refused => vec![state(None, false, Some(text))],
         Listing::Kept => vec![part, state(earlier, false, Some(text))],
+        Listing::Metered => vec![state(None, false, None)],
     }
 }
 
@@ -1940,6 +1946,7 @@ fn channel_scenes(full: &Scene) -> Vec<Scene> {
         },
         Scene { name: "channels-refused", looks: BOTH, listing: Listing::Refused, ..list.clone() },
         Scene { name: "channels-kept", looks: BOTH, listing: Listing::Kept, ..list.clone() },
+        Scene { name: "channels-metered", looks: BOTH, listing: Listing::Metered, ..list.clone() },
         Scene {
             name: "channels-narrow",
             looks: NARROW,

@@ -330,6 +330,7 @@ mod tests {
             name: name.to_owned(),
             state: State::Online,
             offline_until: None,
+            saves_data: false,
             misses_login: false,
             host: "irc.example.org".to_owned(),
             nick: "ada".to_owned(),

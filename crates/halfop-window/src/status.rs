@@ -67,6 +67,10 @@ impl Problem {
                 (text, Some(Action::JoinAnyway))
             }
             State::Online => return None,
+            State::Offline if network.saves_data => {
+                let text = gettext("Not connected, because this connection is metered");
+                (text, Some(Action::Connect))
+            }
             State::Offline => {
                 let text = network.offline_until.map_or_else(
                     || gettext("Not connected"),
@@ -207,6 +211,7 @@ mod tests {
             account: None,
             state,
             offline_until,
+            saves_data: false,
             misses_login: false,
             host: "irc.example.org".to_owned(),
             chats: Vec::new(),
@@ -238,6 +243,7 @@ mod tests {
             account: Some("ada".to_owned()),
             state: State::Online,
             offline_until: None,
+            saves_data: false,
             misses_login: true,
             host: "irc.example.org".to_owned(),
             chats: Vec::new(),
@@ -259,6 +265,25 @@ mod tests {
         ] {
             assert_eq!(problem(Some(outside)), Some(Problem::new(text.to_owned(), Some(action))));
         }
+    }
+
+    #[test]
+    fn a_metered_connection_is_the_reason_until_the_user_connects() {
+        let network = Network {
+            name: "Test".to_owned(),
+            nick: "ada".to_owned(),
+            account: None,
+            state: State::Offline,
+            offline_until: None,
+            saves_data: true,
+            misses_login: false,
+            host: "irc.example.org".to_owned(),
+            chats: Vec::new(),
+        };
+        let clock = Clock { zone: glib::TimeZone::utc(), has_24_hours: true };
+        let problem = Problem::of(&network, &clock).unwrap();
+        assert_eq!(problem.text, "Not connected, because this connection is metered");
+        assert_eq!(problem.action, Some(Action::Connect));
     }
 
     #[test]

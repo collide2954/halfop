@@ -60,6 +60,8 @@ trait NetworkManager {
     fn state(&self) -> zbus::Result<u32>;
     #[zbus(signal)]
     fn state_changed(&self, state: u32) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn metered(&self) -> zbus::Result<u32>;
 }
 
 #[proxy(
@@ -115,9 +117,21 @@ impl SleepLock {
     }
 }
 
-/// Reports when the computer goes to sleep or wakes up, and when its network goes away or returns.
+/// Whether the connection costs money for its data. Without a connection, `NetworkManager` does not know it.
+const fn is_metered(value: u32) -> Option<bool> {
+    match value {
+        // The user or the other side says so, or `NetworkManager` takes the device for a phone.
+        1 | 3 => Some(true),
+        2 | 4 => Some(false),
+        _ => None,
+    }
+}
+
+/// Reports when the computer goes to sleep or wakes up, when its network goes away or returns, and whether that is
+/// metered.
 pub async fn watch(inputs: UnboundedSender<Input>) {
     if let Err(error) = follow(&inputs).await {
+        let _ = inputs.send(Input::Metered(false));
         // Without these signals, a dead connection is found by its silence.
         tracing::warn!(%error, "the signals of the system cannot be read");
     }
@@ -134,7 +148,15 @@ async fn follow(inputs: &UnboundedSender<Input>) -> zbus::Result<()> {
     if network.state().await.is_ok_and(|state| state != CONNECTED) {
         let _ = inputs.send(Input::Online(false));
     }
+    let mut meters = network.receive_metered_changed().await;
+    let mut was_metered = None;
     loop {
+        // An older system without this property has no metered connections.
+        let metered = is_metered(network.metered().await.unwrap_or(2)).or(was_metered);
+        if metered != was_metered && inputs.send(Input::Metered(metered == Some(true))).is_err() {
+            return Ok(());
+        }
+        was_metered = metered;
         let input = tokio::select! {
             Some(sleep) = sleeps.next() => {
                 if sleep.args()?.starts {
@@ -145,6 +167,7 @@ async fn follow(inputs: &UnboundedSender<Input>) -> zbus::Result<()> {
                 }
             }
             Some(state) = states.next() => Input::Online(state.args()?.state == CONNECTED),
+            Some(_) = meters.next() => continue,
             else => return Ok(()),
         };
         if inputs.send(input).is_err() {

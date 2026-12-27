@@ -14,7 +14,7 @@ use super::people::People;
 use super::presence::Presence;
 use super::{
     ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, UNTIL_CHANGED,
-    WITH_ALL, WindowId, chats, client_settings,
+    UNTIL_UNMETERED, WITH_ALL, WindowId, chats, client_settings,
 };
 use crate::mention::Keywords;
 use crate::notifications::Subject;
@@ -354,6 +354,7 @@ impl Hub {
         }
         self.starts_at_login = starts;
         self.follow_presence(self.now);
+        self.follow_meter(self.now);
         self.tell(Notice::Preferences { preferences });
     }
 
@@ -431,10 +432,23 @@ impl Hub {
         reason: Option<&str>,
         now: Moment,
     ) {
+        let until = until.unwrap_or(UNTIL_CHANGED);
+        self.pause(index, until, "You disconnected the network", reason, now);
+    }
+
+    /// Stays offline until this time. `cause` is for the messages that wait, and others see `reason`.
+    pub(super) fn pause(
+        &mut self,
+        index: usize,
+        until: i64,
+        cause: &str,
+        reason: Option<&str>,
+        now: Moment,
+    ) {
         self.disconnect_with(index, reason, now);
-        self.fail_waiting(index, "You disconnected the network");
+        self.fail_waiting(index, cause);
         let network = &mut self.networks[index];
-        network.offline_until = until.unwrap_or(UNTIL_CHANGED);
+        network.offline_until = until;
         let stored = self.store.set_offline_until(&network.settings.name, network.offline_until);
         if let Err(error) = stored {
             self.store_failed(&error);
@@ -456,7 +470,8 @@ impl Hub {
         let has_left = self.networks.iter().any(|network| network.offline_until == WITH_ALL);
         for index in 0..self.networks.len() {
             let network = &mut self.networks[index];
-            if network.state == State::Offline && (!has_left || network.offline_until == WITH_ALL) {
+            let is_with_all = [WITH_ALL, UNTIL_UNMETERED].contains(&network.offline_until);
+            if network.state == State::Offline && (!has_left || is_with_all) {
                 network.attempts = 0;
                 self.connect(index, now);
             }

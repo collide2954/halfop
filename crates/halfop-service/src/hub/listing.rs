@@ -36,8 +36,10 @@ impl Hub {
         if let Some((_, channels)) = kept.filter(|_| !is_new) {
             self.send_channels(&[window], index, &channels);
         }
+        let loads_less = self.loads_less();
         let network = &mut self.networks[index];
         let is_old = time.is_none_or(|time| (now.time.as_second() - time).abs() > OLD);
+        let waits = is_old && !is_new && loads_less;
         let mut problem = None;
         if let Some(listing) = &mut network.listing {
             if !listing.windows.contains(&window) {
@@ -47,12 +49,12 @@ impl Hub {
                     self.send_channels(&[window], index, &channels);
                 }
             }
-        } else if (is_new || is_old) && network.state == State::Online {
+        } else if (is_new || (is_old && !waits)) && network.state == State::Online {
             let (windows, channels) = (vec![window], Vec::new());
             network.listing = Some(Listing { windows, channels, has_earlier: time.is_some() });
             network.client.list_channels(now);
             self.take(index, now);
-        } else if is_new || time.is_none() {
+        } else if network.state != State::Online && (is_new || time.is_none()) {
             problem = Some("You are not connected to this network".to_owned());
         }
         self.send_list_state(&[window], index, time, problem);
@@ -138,8 +140,9 @@ impl Hub {
     ) {
         let network = &self.networks[index];
         let is_loading = network.listing.is_some();
+        let is_metered = !is_loading && time.is_none() && problem.is_none();
         let network = network.settings.name.clone();
-        let notice = Notice::ListState { network, time, is_loading, problem };
+        let notice = Notice::ListState { network, time, is_loading, is_metered, problem };
         for window in windows {
             self.answer(*window, notice.clone());
         }

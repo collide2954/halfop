@@ -421,6 +421,7 @@ mod tests {
             account: None,
             state,
             offline_until: None,
+            saves_data: false,
             misses_login: false,
             host: "irc.example.org".to_owned(),
             chats: Vec::new(),

@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 22;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -434,6 +434,8 @@ pub enum Notice {
         /// When the list came from the server, in seconds since 1970.
         time: Option<i64>,
         is_loading: bool,
+        /// Halfop waits for the word of the user, because the connection is metered.
+        is_metered: bool,
         /// Why the server gives no new list.
         problem: Option<String>,
     },
@@ -645,11 +647,24 @@ impl Default for PrivacySettings {
 pub struct ConnectionSettings {
     /// Starts with the session of the user, if a network connects by itself.
     pub start_at_login: bool,
+    pub when_metered: WhenMetered,
+}
+
+/// What happens on a connection that costs money for its data, such as the one of a phone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WhenMetered {
+    /// Stays connected, and asks before it loads much.
+    #[default]
+    LoadLess,
+    NoDifference,
+    /// Disconnects until another connection is there, or until the user connects.
+    Disconnect,
 }
 
 impl Default for ConnectionSettings {
     fn default() -> Self {
-        Self { start_at_login: true }
+        Self { start_at_login: true, when_metered: WhenMetered::default() }
     }
 }
 
@@ -748,6 +763,9 @@ pub struct Network {
     /// A network that the user disconnected for a while comes back at this time, in seconds since 1970.
     #[serde(default)]
     pub offline_until: Option<i64>,
+    /// The network is offline to save data, and comes back when the connection is no longer metered.
+    #[serde(default)]
+    pub saves_data: bool,
     /// The network did not confirm the login, so the channels wait for [`Request::JoinAnyway`].
     #[serde(default)]
     pub misses_login: bool,

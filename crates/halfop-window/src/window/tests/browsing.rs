@@ -20,7 +20,13 @@ impl Stage {
 
     fn list_state(&self, time: Option<i64>, is_loading: bool, problem: Option<&str>) {
         let problem = problem.map(str::to_owned);
-        self.tell(Notice::ListState { network: "Test".to_owned(), time, is_loading, problem });
+        self.tell(Notice::ListState {
+            network: "Test".to_owned(),
+            time,
+            is_loading,
+            is_metered: false,
+            problem,
+        });
         frames(&self.window.frame, 5);
     }
 
@@ -114,6 +120,7 @@ fn the_first_network_without_a_channel_opens_its_list() {
             account: None,
             state,
             offline_until: None,
+            saves_data: false,
             misses_login: false,
             chats: vec![chat("")],
         };

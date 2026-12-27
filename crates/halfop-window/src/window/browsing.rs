@@ -118,9 +118,7 @@ impl Window {
                     dialog.add(is_first, channels);
                 }
             }
-            Notice::ListState { network, time, is_loading, problem } => {
-                self.show_list(&network, time, is_loading, problem.as_deref());
-            }
+            Notice::ListState { .. } => self.show_list(&notice),
             Notice::ShowChannels { network, search } => self.browse(&network, &search),
             Notice::Joined { network, count, refusals } => {
                 self.show_arrival(&network, count, &refusals);
@@ -132,7 +130,10 @@ impl Window {
         }
     }
 
-    fn show_list(&self, network: &str, time: Option<i64>, is_loading: bool, problem: Option<&str>) {
+    fn show_list(&self, notice: &Notice) {
+        let Notice::ListState { network, time, is_loading, is_metered, problem } = notice else {
+            return;
+        };
         let Some(dialog) = self.channels_of(network) else { return };
         let joined: Vec<_> = {
             let model = self.model.borrow();
@@ -141,6 +142,7 @@ impl Window {
             joined.map(|chat| chat.name.to_lowercase()).collect()
         };
         let now = glib::real_time() / 1_000_000;
-        dialog.show(time, is_loading, problem, now, |name| joined.contains(&name.to_lowercase()));
+        let is_joined = |name: &str| joined.contains(&name.to_lowercase());
+        dialog.show(*time, *is_loading, *is_metered, problem.as_deref(), now, is_joined);
     }
 }
