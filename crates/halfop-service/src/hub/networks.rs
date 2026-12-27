@@ -121,6 +121,10 @@ impl Hub {
         let had_login = self.networks[index].settings.account.is_some();
         if is_renamed {
             self.rename(name, &new);
+            if had_login {
+                self.effects
+                    .push_back(Effect::MovePassword { from: name.to_owned(), to: new.clone() });
+            }
         }
         match password {
             _ if settings.account.is_none() => {
@@ -149,7 +153,6 @@ impl Hub {
         self.notifications.remove_network(name);
         self.wishes.retain(|wish| wish.network != name);
         self.watches.retain(|watch| watch.network != name);
-        self.effects.push_back(Effect::MovePassword { from: name.to_owned(), to: new.to_owned() });
     }
 
     /// Uses new settings. An open connection stays, because only the user knows a good moment for a new one.
@@ -214,8 +217,11 @@ impl Hub {
             self.problem(Some(window), Some(name), None, error.to_string());
             return;
         }
+        let had_login = self.networks[index].settings.account.is_some();
         self.forget(index, now);
-        self.effects.push_back(Effect::DeletePassword { network: name.to_owned() });
+        if had_login {
+            self.effects.push_back(Effect::DeletePassword { network: name.to_owned() });
+        }
         if deletes_history && let Err(error) = self.store.delete_network(name) {
             self.store_failed(&error);
         }
@@ -414,7 +420,7 @@ impl Hub {
             Err(error) => {
                 let name = &self.networks[index].settings.name;
                 tracing::warn!("{name}: the keyring cannot be read: {error}");
-                let reason = format!("The keyring cannot be read: {error}");
+                let reason = "The keyring for passwords is not available".to_owned();
                 self.refuse(index, Cause::Login, reason, now);
             }
         }

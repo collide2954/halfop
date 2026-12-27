@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use halfop_irc::{Client, Event, Kind, Line, Login, Moment, Output, Settings};
+use halfop_irc::{Client, Event, Failure, Kind, Line, Login, Moment, Output, Settings};
 
 /// A client with a server that the test plays.
 struct World {
@@ -322,7 +322,8 @@ fn an_own_message_is_confirmed_once() {
 
 #[test]
 fn a_refused_message_has_its_reason() {
-    let refused = |ticket| Event::NotSent { ticket, reason: Some("You are muted".to_owned()) };
+    let failure = Failure::Refused("You are muted".to_owned());
+    let refused = |ticket| Event::NotSent { ticket, failure: failure.clone() };
     for extensions in ["", "echo-message"] {
         let mut world = World::in_channel(extensions);
         world.act(|client, now| client.say(1, "#rust", "fine", false, now));
@@ -337,8 +338,8 @@ fn a_refused_message_has_its_reason() {
     let mut world = World::in_channel("echo-message");
     world.act(|client, now| client.say(5, "ben", "psst", false, now));
     world.receive(":irc.test 401 ada ben :No such nick");
-    let reason = Some("No such nick".to_owned());
-    assert_eq!(world.events, [Event::NotSent { ticket: 5, reason }]);
+    let failure = Failure::Refused("No such nick".to_owned());
+    assert_eq!(world.events, [Event::NotSent { ticket: 5, failure }]);
 }
 
 #[test]
@@ -353,14 +354,11 @@ fn a_lost_connection_names_each_message_that_did_not_arrive() {
         // The channel of the start took one of the five places.
         assert_eq!(world.sent.len(), 4);
         world.act(|client, _| client.closed());
-        let unsent = |ticket: i64, has_reason: bool| {
-            world.events.iter().any(|event| {
-                matches!(event, Event::NotSent { ticket: other, reason }
-                    if *other == ticket && reason.is_some() == has_reason)
-            })
+        let has = |ticket: i64, failure: Failure| {
+            world.events.contains(&Event::NotSent { ticket, failure })
         };
-        assert!((4..12).all(|ticket| unsent(ticket, false)), "{:?}", world.events);
-        assert!((0..4).all(|ticket| unsent(ticket, true) != extensions.is_empty()));
+        assert!((4..12).all(|ticket| has(ticket, Failure::Unsent)), "{:?}", world.events);
+        assert!((0..4).all(|ticket| has(ticket, Failure::Unconfirmed) != extensions.is_empty()));
     }
 }
 
@@ -373,7 +371,8 @@ fn a_message_without_an_answer_does_not_wait_for_ever() {
     world.wait(59);
     assert_eq!(world.events, []);
     world.wait(1);
-    assert!(matches!(world.events[..], [Event::NotSent { ticket: 1, reason: Some(_) }]));
+    let failure = Failure::Unconfirmed;
+    assert_eq!(world.events, [Event::NotSent { ticket: 1, failure }]);
 }
 
 #[test]

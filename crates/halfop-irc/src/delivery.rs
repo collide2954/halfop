@@ -3,9 +3,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::Event;
 use crate::client::{Client, Moment};
 use crate::message::Message;
+use crate::{Event, Failure};
 
 /// A server that returns each message does it within this time.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -114,7 +114,8 @@ impl Client {
         let Some(own) = place.and_then(|place| self.deliveries.0.remove(place)) else {
             return false;
         };
-        self.event(Event::NotSent { ticket: own.ticket, reason: Some(reason.to_owned()) });
+        let failure = Failure::Refused(reason.to_owned());
+        self.event(Event::NotSent { ticket: own.ticket, failure });
         true
     }
 
@@ -123,22 +124,20 @@ impl Client {
             !own.is_done && own.sent.is_some_and(|sent| now.duration_since(sent) >= PATIENCE)
         }) {
             if let Some(own) = self.deliveries.0.remove(place) {
-                let reason = Some("The server did not confirm this message".to_owned());
-                self.event(Event::NotSent { ticket: own.ticket, reason });
+                let failure = Failure::Unconfirmed;
+                self.event(Event::NotSent { ticket: own.ticket, failure });
             }
         }
     }
 
-    /// The connection ended. What still waited never went out.
+    /// The connection ended.
     pub(crate) fn end_deliveries(&mut self) {
         for own in std::mem::take(&mut self.deliveries).0 {
             if own.is_done {
                 continue;
             }
-            let reason = own.sent.map(|_| {
-                "The connection ended before the server confirmed this message".to_owned()
-            });
-            self.event(Event::NotSent { ticket: own.ticket, reason });
+            let failure = if own.sent.is_some() { Failure::Unconfirmed } else { Failure::Unsent };
+            self.event(Event::NotSent { ticket: own.ticket, failure });
         }
     }
 }

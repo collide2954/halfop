@@ -48,10 +48,9 @@ pub enum Event {
         ticket: i64,
         id: Option<String>,
     },
-    /// The server does not have this message. Without a reason, it never went out.
     NotSent {
         ticket: i64,
-        reason: Option<String>,
+        failure: Failure,
     },
     /// A notice from the server that belongs to none of the chats.
     Server {
@@ -118,4 +117,15 @@ pub enum Kind {
     Mode,
     /// The text is the topic.
     Topic,
+}
+
+/// Why a message of the user has no answer from the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The message never went out.
+    Unsent,
+    /// The message went out, and nobody knows whether it arrived.
+    Unconfirmed,
+    /// The server refused the message, with this reason.
+    Refused(String),
 }

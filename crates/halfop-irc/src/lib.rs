@@ -19,7 +19,7 @@ mod support;
 
 pub use channel::{Channel, Member};
 pub use client::{Client, Moment, Output};
-pub use event::{Event, Kind, Line};
+pub use event::{Event, Failure, Kind, Line};
 pub use line::Lines;
 pub use message::{Message, ParseError, Source, Tag};
 pub use service::is_service;

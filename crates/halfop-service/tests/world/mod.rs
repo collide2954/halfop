@@ -175,6 +175,7 @@ impl World {
                     Delivery::Sent => "s".to_owned(),
                     Delivery::Waiting => "w".to_owned(),
                     Delivery::Failed { reason } => format!("f ({reason})"),
+                    Delivery::Unconfirmed => "?".to_owned(),
                 };
                 format!("{state} {}", line.text)
             })

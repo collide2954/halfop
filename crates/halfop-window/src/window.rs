@@ -460,7 +460,13 @@ impl Window {
                 return;
             }
         }
-        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        self.notices().add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+    }
+
+    /// The place for a notice. A narrow window hides the conversation behind the list.
+    fn notices(&self) -> &adw::ToastOverlay {
+        let is_hidden = self.split.is_collapsed() && !self.split.shows_content();
+        if is_hidden { &self.toasts } else { &self.conversation.notices }
     }
 
     fn show_sidebar(self: &Rc<Self>) {

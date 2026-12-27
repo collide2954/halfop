@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use halfop_irc::{Moment, is_service};
+use halfop_irc::{Failure, Moment, is_service};
 use halfop_link::{Delivery, Kind, Line, Notice, State};
 
 use super::{Hub, Talk, WindowId};
@@ -254,27 +254,25 @@ impl Hub {
         }
     }
 
-    /// The server does not have a message. Without a reason, it never went out and waits again.
-    pub(super) fn not_sent(
-        &mut self,
-        index: usize,
-        line: i64,
-        reason: Option<String>,
-        now: Moment,
-    ) {
+    /// The server did not confirm a message. One that never went out waits again.
+    pub(super) fn not_sent(&mut self, index: usize, line: i64, failure: Failure, now: Moment) {
         let network = &mut self.networks[index];
         if let Some(place) = network.sent.iter().position(|own| own.line == line) {
             network.outgoing.extend(network.sent.remove(place));
         }
         let Some(own) = network.outgoing.iter_mut().find(|own| own.line == line) else { return };
-        if let Some(reason) = reason {
-            tracing::info!("{}: a message did not arrive", network.settings.name);
-            own.step = Step::Failed;
-            let place = own.place.clone();
-            self.set_delivery(index, &place, line, &Delivery::Failed { reason }, None);
-        } else {
-            own.step = Step::Waits { since: now.at };
-        }
+        let delivery = match failure {
+            Failure::Unsent => {
+                own.step = Step::Waits { since: now.at };
+                return;
+            }
+            Failure::Unconfirmed => Delivery::Unconfirmed,
+            Failure::Refused(reason) => Delivery::Failed { reason },
+        };
+        tracing::info!("{}: a message did not arrive", network.settings.name);
+        own.step = Step::Failed;
+        let place = own.place.clone();
+        self.set_delivery(index, &place, line, &delivery, None);
     }
 
     /// Whether the server returned a message after the client had given up on it.
@@ -444,7 +442,10 @@ impl Hub {
         let id = self.chat_id(index, chat)?;
         match self.store.line(id, line) {
             Ok(line) => {
-                line.filter(|line| line.is_own && matches!(line.delivery, Delivery::Failed { .. }))
+                let is_failed = |line: &Line| {
+                    matches!(line.delivery, Delivery::Failed { .. } | Delivery::Unconfirmed)
+                };
+                line.filter(|line| line.is_own && is_failed(line))
             }
             Err(error) => {
                 self.store_failed(&error);

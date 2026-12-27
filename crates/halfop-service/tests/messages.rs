@@ -131,7 +131,7 @@ fn no_message_of_a_long_text_disappears_with_the_connection() {
         let lines = world.own_lines("#rust");
         assert_eq!(lines.len(), 20);
         let count = |state: &str| lines.iter().filter(|line| line.starts_with(state)).count();
-        let sent = if has_echo { count("f") } else { count("s") };
+        let sent = if has_echo { count("?") } else { count("s") };
         assert!((4..=5).contains(&sent), "{lines:?}");
         assert_eq!(count("w"), 20 - sent);
         world.wait_for_connection();
@@ -149,8 +149,7 @@ fn a_restart_marks_what_was_not_sent() {
     world.lose();
     world.say("#rust", "hello");
     world.restart();
-    let reason = "Halfop ended before it could send this message";
-    assert_eq!(world.own_lines("#rust"), [format!("f ({reason}) hello")]);
+    assert_eq!(world.own_lines("#rust"), ["? hello"]);
 }
 
 #[test]

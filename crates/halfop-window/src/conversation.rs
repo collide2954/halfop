@@ -30,6 +30,7 @@ pub struct Handlers {
 
 pub struct Conversation {
     pub column: gtk::Box,
+    pub notices: adw::ToastOverlay,
     pub field: Field,
     messages: List,
     scroll: gtk::ScrolledWindow,
@@ -93,10 +94,14 @@ impl Conversation {
                 .orientation(gtk::Orientation::Vertical)
                 .css_classes(["conversation"])
                 .build();
-            column.append(&middle);
+            // A notice can speak about the text in the field, so it does not cover the field.
+            let notices = adw::ToastOverlay::new();
+            notices.set_child(Some(&middle));
+            column.append(&notices);
             column.append(&field.area);
             Self {
                 column,
+                notices,
                 field,
                 messages,
                 scroll,

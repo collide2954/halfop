@@ -273,11 +273,9 @@ fn a_network_can_be_removed() {
     let mut world = World::online();
     world.request(Request::RemoveNetwork { network: "Test".to_owned(), deletes_history: false });
     assert_eq!(world.sent(), ["QUIT"]);
-    for effect in [
-        Effect::Close { connection: world.connection },
-        Effect::DeletePassword { network: "Test".to_owned() },
-        Effect::StartAtLogin { is_on: false },
-    ] {
+    for effect in
+        [Effect::Close { connection: world.connection }, Effect::StartAtLogin { is_on: false }]
+    {
         assert!(world.effects.contains(&effect), "{effect:?}");
     }
     world.restart();

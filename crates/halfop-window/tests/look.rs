@@ -167,8 +167,8 @@ fn unsent() -> Vec<Line> {
     let failed = |reason: &str| Delivery::Failed { reason: reason.to_owned() };
     let texts = [
         ("is it safe to update now?", failed("You are not allowed to speak here")),
-        ("I have a backup", failed("The network was not connected")),
-        ("and a second computer", failed("The network was not connected")),
+        ("I have a backup", Delivery::Unconfirmed),
+        ("and a second computer", Delivery::Unconfirmed),
         ("then I will try it", Delivery::Sent),
         ("  sudo rpm-ostree upgrade", Delivery::Waiting),
         ("  systemctl reboot", Delivery::Waiting),

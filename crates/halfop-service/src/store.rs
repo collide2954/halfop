@@ -439,10 +439,9 @@ impl Store {
         Ok(())
     }
 
-    /// Ends the wait of all messages from the last run of the program.
-    pub fn fail_waiting(&self, reason: &str) -> Result<()> {
-        self.database
-            .execute("UPDATE line SET delivery = 2, reason = ?1 WHERE delivery = 1", [reason])?;
+    /// Ends the wait of all messages from the last run of the program. Some of them can be on the server.
+    pub fn fail_waiting(&self) -> Result<()> {
+        self.database.execute("UPDATE line SET delivery = 3 WHERE delivery = 1", [])?;
         Ok(())
     }
 
@@ -681,6 +680,7 @@ fn read_line(row: &Row<'_>) -> Result<Line> {
         delivery: match row.get(8)? {
             1 => Delivery::Waiting,
             2 => Delivery::Failed { reason: row.get::<_, Option<String>>(9)?.unwrap_or_default() },
+            3 => Delivery::Unconfirmed,
             _ => Delivery::Sent,
         },
     })
@@ -691,6 +691,7 @@ const fn delivery_to_number(delivery: &Delivery) -> (i64, Option<&String>) {
         Delivery::Sent => (0, None),
         Delivery::Waiting => (1, None),
         Delivery::Failed { reason } => (2, Some(reason)),
+        Delivery::Unconfirmed => (3, None),
     }
 }
 
@@ -911,9 +912,12 @@ mod tests {
         // Another line has this ID already.
         assert!(store.set_delivery(two.id, &Delivery::Sent, Some("a")).unwrap().is_some());
         let three = add(Delivery::Waiting);
-        store.fail_waiting("the end").unwrap();
+        store.fail_waiting().unwrap();
+        let delivery = || store.line(chat, three.id).unwrap().unwrap().delivery;
+        assert_eq!(delivery(), Delivery::Unconfirmed);
         let failed = Delivery::Failed { reason: "the end".to_owned() };
-        assert_eq!(store.line(chat, three.id).unwrap().unwrap().delivery, failed);
+        store.set_delivery(three.id, &failed, None).unwrap();
+        assert_eq!(delivery(), failed);
         store.delete_line(three.id).unwrap();
         assert_eq!(store.lines(chat, None, 9).unwrap().len(), 2);
     }

@@ -215,7 +215,7 @@ impl Hub {
 
     /// Reads the networks with their chats.
     fn load(&mut self) -> rusqlite::Result<()> {
-        match self.store.fail_waiting("Halfop ended before it could send this message") {
+        match self.store.fail_waiting() {
             Err(error) if !is_damage(&error) => {
                 tracing::warn!(%error, "the unsent messages keep their state");
             }
@@ -472,7 +472,7 @@ impl Hub {
                 self.line(index, &chat, line, kind, now);
             }
             Event::Sent { ticket, id } => self.sent(index, ticket, id.as_deref()),
-            Event::NotSent { ticket, reason } => self.not_sent(index, ticket, reason, now),
+            Event::NotSent { ticket, failure } => self.not_sent(index, ticket, failure, now),
             Event::Server { text } => {
                 let line = halfop_irc::Line {
                     time: now.time,

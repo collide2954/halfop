@@ -157,7 +157,9 @@ async fn use_keyring(
             KeyringTask::Move { from, to } => match move_password(&secrets, &from, &to).await {
                 Ok(()) => continue,
                 Err(error) => {
-                    Input::Problem(format!("The keyring did not rename the password: {error}"))
+                    tracing::warn!(%error, "a password keeps its old name");
+                    let text = "The keyring did not rename the password, so enter it again";
+                    Input::Problem(text.to_owned())
                 }
             },
             KeyringTask::Load(connection, network) => {
@@ -167,14 +169,17 @@ async fn use_keyring(
                 match secrets.store(&network, password).await {
                     Ok(()) => continue,
                     Err(error) => {
-                        Input::Problem(format!("The keyring did not take the password: {error}"))
+                        tracing::warn!(%error, "a password is not stored");
+                        let text = "The keyring did not take the password, so enter it again later";
+                        Input::Problem(text.to_owned())
                     }
                 }
             }
             KeyringTask::Delete(network) => match secrets.delete(&network).await {
                 Ok(()) => continue,
                 Err(error) => {
-                    Input::Problem(format!("The keyring did not delete the password: {error}"))
+                    tracing::warn!(%error, "a password is still in the keyring");
+                    Input::Problem("The password is still in the keyring".to_owned())
                 }
             },
         };

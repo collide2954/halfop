@@ -152,8 +152,8 @@ fn a_network_can_have_another_name() {
     world.effects.clear();
     let settings = NetworkSettings { name: "Home".to_owned(), ..network() };
     world.request(change(settings, None));
-    let from_to = Effect::MovePassword { from: name(), to: "Home".to_owned() };
-    assert!(world.effects.contains(&from_to));
+    let moves = |effect: &Effect| matches!(effect, Effect::MovePassword { .. });
+    assert!(!world.effects.iter().any(moves), "there is no password");
     let last = world.notices().into_iter().last().unwrap();
     assert_eq!(*last, Notice::NetworkRemoved { network: name() });
     let (network, chat) = ("Home".to_owned(), "#rust".to_owned());
@@ -168,13 +168,28 @@ fn a_network_can_have_another_name() {
 fn an_account_can_come_and_go() {
     let mut world = World::online();
     let settings = NetworkSettings { account: Some("ada".to_owned()), ..network() };
-    world.request(change(settings, Some("secret")));
+    world.request(change(settings.clone(), Some("secret")));
     let password = Password("secret".to_owned());
     let store = Effect::StorePassword { network: name(), password };
     assert!(world.effects.contains(&store));
+    let home = "Home".to_owned();
+    world.request(change(NetworkSettings { name: home.clone(), ..settings.clone() }, None));
+    assert!(world.effects.contains(&Effect::MovePassword { from: name(), to: home.clone() }));
+    world.request(Request::ChangeNetwork { network: home, settings, password: None });
+    world.effects.clear();
     world.request(change(network(), None));
     assert!(world.effects.contains(&Effect::DeletePassword { network: name() }));
     assert!(!file(&world).contains("account"));
+}
+
+#[test]
+fn a_removed_account_leaves_no_password() {
+    let mut world = World::online();
+    let settings = NetworkSettings { account: Some("ada".to_owned()), ..network() };
+    world.request(change(settings, Some("secret")));
+    world.effects.clear();
+    world.request(Request::RemoveNetwork { network: name(), deletes_history: false });
+    assert!(world.effects.contains(&Effect::DeletePassword { network: name() }));
 }
 
 #[test]

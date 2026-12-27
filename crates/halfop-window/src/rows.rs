@@ -158,13 +158,13 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
                     line.nick.clone()
                 };
                 rows.push(Row::Message { time: shown_time, exact_time, nick, line: line.clone() });
-                let Some(reason) = failure(item) else { continue };
+                let Some(failed) = failure(item) else { continue };
                 unsent.push(line.id);
                 // Messages with the same reason share one row.
-                if rest.first().and_then(failure) != Some(reason) {
+                if rest.first().and_then(failure) != Some(failed) {
                     writer = None;
                     let lines = std::mem::take(&mut unsent);
-                    rows.push(Row::Unsent { text: not_sent(lines.len(), reason), lines });
+                    rows.push(Row::Unsent { text: not_sent(lines.len(), failed), lines });
                 }
             }
             Item::Line(line) => {
@@ -194,19 +194,29 @@ pub fn rows(items: &[Item], seen: Option<i64>, opened: &HashSet<i64>, clock: &Cl
     rows
 }
 
-/// Why a message did not arrive.
-const fn failure(item: &Item) -> Option<&String> {
+/// The state of a message when the user has to decide about it.
+const fn failure(item: &Item) -> Option<&Delivery> {
     match item {
-        Item::Line(Line { delivery: Delivery::Failed { reason }, .. }) => Some(reason),
-        _ => None,
+        Item::Line(Line { delivery: Delivery::Sent | Delivery::Waiting, .. })
+        | Item::Problem { .. } => None,
+        Item::Line(line) => Some(&line.delivery),
     }
 }
 
-fn not_sent(count: usize, reason: &str) -> String {
+fn not_sent(count: usize, failure: &Delivery) -> String {
     let number = u32::try_from(count).unwrap_or(u32::MAX);
-    // Translators: {reason} is a sentence, such as "You are muted".
-    let text = ngettext("Not sent: {reason}", "%d messages were not sent: {reason}", number);
-    text.replace("%d", &count.to_string()).replace("{reason}", reason)
+    let text = if let Delivery::Failed { reason } = failure {
+        // Translators: {reason} is a sentence, such as "You are muted".
+        ngettext("Not sent: {reason}", "%d messages were not sent: {reason}", number)
+            .replace("{reason}", reason)
+    } else {
+        ngettext(
+            "Perhaps not sent, because the server did not confirm it",
+            "%d messages were perhaps not sent, because the server did not confirm them",
+            number,
+        )
+    };
+    text.replace("%d", &count.to_string())
 }
 
 const fn as_people(item: &Item) -> Option<&Line> {
@@ -351,19 +361,23 @@ mod tests {
 
     #[test]
     fn messages_with_the_same_reason_share_one_row() {
-        let failed = |id, reason: &str| {
+        let own = |id, delivery| {
             let Item::Line(line) = message(id, 0, "ada") else { unreachable!() };
-            let delivery = Delivery::Failed { reason: reason.to_owned() };
             Item::Line(Line { is_own: true, delivery, ..line })
         };
-        let items =
-            [failed(1, "Muted"), failed(2, "Muted"), failed(3, "Away"), message(4, 0, "ada")];
+        let muted = Delivery::Failed { reason: "Muted".to_owned() };
+        let items = [
+            own(1, muted.clone()),
+            own(2, muted),
+            own(3, Delivery::Unconfirmed),
+            message(4, 0, "ada"),
+        ];
         let expected = [
             "20:14|ada|text",
             "||text",
             "2 messages were not sent: Muted [1, 2]",
             "|ada|text",
-            "Not sent: Away [3]",
+            "Perhaps not sent, because the server did not confirm it [3]",
             "|ada|text",
         ];
         assert_eq!(show(&items, None, &[]), expected);
