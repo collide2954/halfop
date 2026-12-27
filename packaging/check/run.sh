@@ -11,4 +11,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --no-fail-fast
 GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run --auto-servernum --server-args='-screen 0 1300x900x24' \
   cargo test --workspace --bin halfop --test crash --locked -- --ignored
-cargo test --workspace --test look --locked -- --ignored
+# Three programs share the pictures, because most of the time passes with waiting for a window.
+pids=()
+for part in 0/3 1/3 2/3; do
+  HALFOP_PART=$part cargo test --workspace --test look --locked -- --ignored &
+  pids+=("$!")
+done
+is_good=true
+for pid in "${pids[@]}"; do
+  wait "$pid" || is_good=false
+done
+"$is_good"

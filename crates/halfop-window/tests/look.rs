@@ -2,7 +2,8 @@
 //!
 //! The test needs Xvfb, `ImageMagick`, `xdotool` and the fonts of Fedora, so it runs in the container of CI:
 //! `cargo test -p halfop-window --test look -- --ignored`. With `HALFOP_LOOK=approve`, it writes the pictures.
-//! `HALFOP_SCENES=jump` draws only the scenes whose name starts with `jump`.
+//! `HALFOP_SCENES="jump add"` draws only the scenes whose name starts with `jump` or `add`. `HALFOP_PART=0/3` draws
+//! every third picture from the first one, so that three programs can share the work.
 
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
@@ -2211,8 +2212,19 @@ fn each_screen_looks_as_approved() {
     let (_display, display) = start_display();
     let mut problems = String::new();
     let wanted = std::env::var("HALFOP_SCENES").unwrap_or_default();
-    for scene in scenes().into_iter().filter(|scene| scene.name.starts_with(&wanted)) {
+    let is_wanted = |scene: &Scene| {
+        wanted.is_empty() || wanted.split(' ').any(|start| scene.name.starts_with(start))
+    };
+    let part = std::env::var("HALFOP_PART").unwrap_or_else(|_| "0/1".to_owned());
+    let (part, parts) = part.split_once('/').unwrap();
+    let (part, parts): (usize, usize) = (part.parse().unwrap(), parts.parse().unwrap());
+    let mut number = 0;
+    for scene in scenes().into_iter().filter(is_wanted) {
         for look in scene.looks {
+            number += 1;
+            if number % parts != part {
+                continue;
+            }
             let name = format!("{}-{}.png", scene.name, look.name);
             let picture = result.join(&name);
             let problem = draw(&display, &scene, *look, &picture);
