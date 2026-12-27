@@ -769,6 +769,7 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
                 &["key", "Tab", "space"],
                 &AWAY,
             ],
+            rest: FOCUS_TIME,
             ..settings.clone()
         },
         Scene { name: "code-font", looks: &LOOKS, preferences: other, ..full.clone() },
