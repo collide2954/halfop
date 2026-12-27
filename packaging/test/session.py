@@ -83,6 +83,22 @@ def log_out():
     run("systemctl", "--user", "start", "test-shutdown.target")
 
 
+def open_keyring():
+    """Opens the keyring of the system, as the password does at a login."""
+    command = ["/usr/libexec/oo7-daemon", "--login"]
+    if not Path(command[0]).exists():
+        command = ["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"]
+    keyring = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    keyring.stdin.write("test")
+    keyring.stdin.close()
+    bus = ["busctl", "--user", "status", "org.freedesktop.secrets"]
+    wait(lambda: subprocess.run(bus, capture_output=True).returncode == 0, "the keyring does not start")
+    run("secret-tool", "store", "--label=test", "halfop-test", "yes", input="secret", timeout=LIMIT)
+    assert run("secret-tool", "lookup", "halfop-test", "yes", timeout=LIMIT) == "secret"
+    step("the system has a keyring for passwords")
+    return keyring
+
+
 def start_server():
     (HOME / "ngircd.conf").write_text(SERVER)
     server = subprocess.Popen(["ngircd", "-n", "-f", HOME / "ngircd.conf"], stdout=subprocess.DEVNULL)
@@ -189,7 +205,7 @@ def stored():
 def test():
     step(f"the system is {run('sh', '-c', '. /etc/os-release; echo $PRETTY_NAME')}")
     display = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1300x900x24"], stderr=subprocess.DEVNULL)
-    run("gnome-keyring-daemon", "--unlock", "--components=secrets", input="test")
+    keyring = open_keyring()
     server = start_server()
     beth = Person("beth")
     log_in()
@@ -265,6 +281,7 @@ def test():
     assert "does it work?" not in journal and "still there" not in journal, "the journal has messages"
     step("the journal has the connections and no messages")
     server.terminate()
+    keyring.terminate()
     display.terminate()
 
 

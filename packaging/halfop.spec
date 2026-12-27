@@ -24,8 +24,8 @@ BuildRequires:  pkgconfig(libadwaita-1) >= 1.9
 BuildRequires:  pkgconfig(sqlite3)
 
 Requires:       hicolor-icon-theme
-# The keyring for passwords. Another desktop can bring its own.
-Recommends:     gnome-keyring
+# The keyring for passwords. GNOME 51 has `oo7-daemon`, and must not get a second one next to it.
+Recommends:     (oo7-daemon or gnome-keyring)
 
 %description
 Halfop is an IRC app for GNOME with a background part. The background part
