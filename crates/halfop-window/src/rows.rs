@@ -201,7 +201,7 @@ impl Rows {
         let people: Vec<_> =
             items[place..].iter().map_while(as_people).take_while(is_here).collect();
         let (text, is_problem) = match item {
-            Item::Line(line) if line.kind.is_text() || line.kind == Kind::Service => {
+            Item::Line(line) if is_message(&line.kind) => {
                 self.add_message(items, place, state, (shown_time, exact_time));
                 return place + 1;
             }
@@ -260,6 +260,11 @@ impl Rows {
             self.list.push(Row::Unsent { text: not_sent(lines.len(), failed), lines });
         }
     }
+}
+
+/// Whether the row of a line has the nick on the left and the text on the right.
+const fn is_message(kind: &Kind) -> bool {
+    matches!(kind, Kind::Message | Kind::Action | Kind::Notice | Kind::Service)
 }
 
 /// Whether the word "New" belongs above a line, if it is the first such line after the last one that the user saw.
@@ -371,6 +376,11 @@ fn note(line: &Line) -> String {
         Kind::Topic if line.text.is_empty() => fill(gettext("{nick} removed the topic")),
         Kind::Topic => {
             fill(gettext("{nick} changed the topic: {topic}")).replace("{topic}", &line.text)
+        }
+        Kind::File => {
+            let text =
+                gettext("{nick} offers the file {file}. Halfop does not take files directly");
+            fill(text).replace("{file}", &line.text)
         }
         _ => line.text.clone(),
     }
@@ -579,6 +589,7 @@ mod tests {
             line(3, 0, "adam", Kind::Mode, "+o beth"),
             line(4, 0, "adam", Kind::Topic, "Hello"),
             line(5, 0, "adam", Kind::Topic, ""),
+            line(6, 0, "adam", Kind::File, "notes.pdf"),
             Item::Problem { time: START, text: "Not sent".to_owned() },
         ];
         assert_eq!(
@@ -589,6 +600,7 @@ mod tests {
                 "||adam set the mode +o beth",
                 "||adam changed the topic: Hello",
                 "||adam removed the topic",
+                "||adam offers the file notes.pdf. Halfop does not take files directly",
                 "||Not sent",
             ]
         );

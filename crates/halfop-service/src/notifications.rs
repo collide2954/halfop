@@ -149,6 +149,7 @@ impl Notifications {
         let body = match line.kind {
             _ if !self.settings.show_text => String::new(),
             Kind::Action => format!("{} {text}", line.nick),
+            Kind::File => format!("Offers the file {text}"),
             _ => text,
         };
         let entry = self.entry(subject);

@@ -906,3 +906,28 @@ fn an_encrypted_server_says_how_long_its_rule_holds() {
     assert_eq!(world.events, []);
     assert!(!world.is_closed);
 }
+
+#[test]
+fn an_offered_file_is_a_line_with_its_name() {
+    let mut world = World::in_channel("");
+    let offers = [
+        "DCC SEND notes.pdf 3232235777 5000 1024",
+        "DCC send \"my notes.pdf\" 3232235777 0 1024 7",
+        "DCC SSEND C:\\files\\a.txt 3232235777 5000",
+        "DCC SEND ../../.bashrc 3232235777 5000",
+        // None of these offers a file.
+        "DCC CHAT chat 3232235777 5000",
+        "DCC RESUME notes.pdf 5000 10",
+        "DCC SEND",
+        "DCC SEND / 1 2",
+        "DCC SEND \"notes.pdf 1 2",
+    ];
+    for offer in offers {
+        world.receive(&format!(":ben!b@test PRIVMSG ada :\u{1}{offer}\u{1}"));
+    }
+    world.receive(":ben!b@test PRIVMSG #rust :\u{1}DCC SEND notes.pdf 1 2 3\u{1}");
+    assert!(world.lines().iter().all(|(_, line)| line.kind == Kind::File));
+    let names = ["notes.pdf", "my notes.pdf", "a.txt", ".bashrc"];
+    assert_eq!(world.texts(), names.map(|name| format!("ben ben {name}")));
+    assert_eq!(world.sent, [""; 0], "the client asks for nothing");
+}

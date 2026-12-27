@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -511,12 +511,14 @@ pub enum Kind {
     Server,
     /// A line between the user and a service of the network, such as `NickServ`.
     Service,
+    /// Someone offers a file, which Halfop does not take. The text is its name.
+    File,
 }
 
 impl Kind {
-    /// A person wrote the line, so it counts as unread.
+    /// A person sent the line, so it counts as unread.
     pub const fn is_text(&self) -> bool {
-        matches!(self, Self::Message | Self::Action | Self::Notice)
+        matches!(self, Self::Message | Self::Action | Self::Notice | Self::File)
     }
 }
 

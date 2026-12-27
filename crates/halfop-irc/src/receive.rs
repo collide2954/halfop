@@ -10,6 +10,21 @@ use crate::{Event, Kind, Line, Message};
 /// A message needs a moment to arrive, so a smaller difference is no error of a clock.
 const CLOCK_TOLERANCE: SignedDuration = SignedDuration::from_secs(3);
 
+/// The name in an offer such as `SEND "my file.pdf" 3232235777 5000 1024`, without folders.
+fn offered_file(offer: &str) -> Option<&str> {
+    let (kind, rest) = offer.trim_start().split_once(' ')?;
+    if !["SEND", "SSEND", "TSEND"].iter().any(|send| kind.eq_ignore_ascii_case(send)) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let name = match rest.strip_prefix('"') {
+        Some(rest) => rest.split_once('"')?.0,
+        None => rest.split_ascii_whitespace().next()?,
+    };
+    let name = name.rsplit(['/', '\\']).next()?.trim();
+    (!name.is_empty()).then_some(name)
+}
+
 impl Client {
     pub(crate) fn handle(&mut self, message: &Message, now: Moment) {
         match message.command.as_str() {
@@ -336,6 +351,11 @@ impl Client {
                     ("VERSION", _) if !is_notice && !is_own => {
                         self.answer_version(from, now);
                         return;
+                    }
+                    // In a channel, such a text only annoys, because old routers fail at it.
+                    ("DCC", offer) if !is_notice && !is_own && !self.support.is_channel(target) => {
+                        let Some(name) = offered_file(offer) else { return };
+                        (Kind::File, name)
                     }
                     _ => return,
                 }

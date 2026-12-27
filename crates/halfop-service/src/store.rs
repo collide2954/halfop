@@ -417,7 +417,7 @@ impl Store {
             "SELECT count(*) FROM (
                  SELECT 1 FROM network JOIN chat ON chat.network = network.id
                  JOIN line ON line.chat = chat.id
-                 WHERE network.name = ?1 AND kind <= 2 LIMIT ?2
+                 WHERE network.name = ?1 AND kind IN (0, 1, 2, 12) LIMIT ?2
              )",
             params![network, i64::try_from(MOST_COUNTED).unwrap_or(i64::MAX)],
             |row| row.get::<_, i64>(0).map(i64::unsigned_abs),
@@ -640,7 +640,7 @@ impl Store {
             .prepare_cached(
                 "SELECT count(*), coalesce(sum(is_mention), 0) FROM line
                  WHERE chat = ?1 AND id > (SELECT seen FROM chat WHERE id = ?1)
-                 AND NOT is_own AND kind <= 2",
+                 AND NOT is_own AND kind IN (0, 1, 2, 12)",
             )?
             .query_row([chat.0], |row| Ok((row.get(0)?, row.get(1)?)))
     }
@@ -864,7 +864,7 @@ fn read_chat(row: &Row<'_>) -> Result<StoredChat> {
     })
 }
 
-/// The numbers are in the database, so they never change. The kinds up to 2 count as unread.
+/// The numbers are in the database, so they never change. The kinds up to 2 count as unread, and 12 too.
 const fn kind_to_number(kind: &Kind) -> (i64, Option<&String>) {
     match kind {
         Kind::Message => (0, None),
@@ -879,6 +879,7 @@ const fn kind_to_number(kind: &Kind) -> (i64, Option<&String>) {
         Kind::Topic => (9, None),
         Kind::Server => (10, None),
         Kind::Service => (11, None),
+        Kind::File => (12, None),
     }
 }
 
@@ -895,6 +896,7 @@ fn number_to_kind(number: i64, who: Option<String>) -> Kind {
         9 => Kind::Topic,
         10 => Kind::Server,
         11 => Kind::Service,
+        12 => Kind::File,
         _ => Kind::Message,
     }
 }
@@ -1248,9 +1250,10 @@ mod tests {
             Kind::Mode,
             Kind::Topic,
             Kind::Server,
+            Kind::File,
         ];
         for (time, kind) in (0..).zip(&kinds) {
-            assert_eq!(kind.is_text(), kind_to_number(kind).0 <= 2);
+            assert_eq!(kind.is_text(), [0, 1, 2, 12].contains(&kind_to_number(kind).0));
             store.add_line(chat, &NewLine { kind: kind.clone(), ..line(time, "") }).unwrap();
         }
         let read: Vec<_> =

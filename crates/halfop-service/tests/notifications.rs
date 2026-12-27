@@ -493,3 +493,17 @@ fn a_closed_chat_and_a_removed_network_take_their_notifications_with_them() {
     wait(&mut world, 5000);
     assert_eq!(changes(&mut world), [""; 0]);
 }
+
+#[test]
+fn an_offered_file_opens_a_chat_and_notifies() {
+    let mut world = World::online();
+    world.effects.clear();
+    world.receive(":ben!b@test PRIVMSG ada :\u{1}DCC SEND notes.pdf 3232235777 5000 1024\u{1}");
+    let chat = world.notices().into_iter().rev().find_map(|notice| match notice {
+        Notice::Chat { chat, .. } => Some((chat.name.clone(), chat.unread)),
+        _ => None,
+    });
+    assert_eq!(chat, Some(("ben".to_owned(), 1)));
+    wait(&mut world, 2000);
+    assert_eq!(changes(&mut world), ["ben: Offers the file notes.pdf"]);
+}

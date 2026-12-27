@@ -130,6 +130,8 @@ pub enum Kind {
     Mode,
     /// The text is the topic.
     Topic,
+    /// Someone offers the user a file over a direct connection (`DCC`). The text is its name.
+    File,
 }
 
 /// Why a message of the user has no answer from the server.

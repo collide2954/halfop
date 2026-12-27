@@ -713,5 +713,6 @@ fn kind(kind: &halfop_irc::Kind) -> Kind {
         halfop_irc::Kind::Kick { who } => Kind::Kick { who: who.clone() },
         halfop_irc::Kind::Mode => Kind::Mode,
         halfop_irc::Kind::Topic => Kind::Topic,
+        halfop_irc::Kind::File => Kind::File,
     }
 }
