@@ -1,4 +1,4 @@
-/// How a client introduces itself to a server.
+/// The identity of a client on a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub nick: String,

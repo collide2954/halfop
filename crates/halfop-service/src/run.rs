@@ -42,7 +42,7 @@ pub enum Input {
     Wake,
 }
 
-/// Where the background part keeps its files.
+/// The folders of the background part.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub socket: PathBuf,

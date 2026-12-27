@@ -8,7 +8,7 @@ use base64::prelude::BASE64_STANDARD;
 use crate::client::Client;
 use crate::{Event, Message, Output};
 
-/// The extensions that the client understands.
+/// The extensions that this client supports.
 const KNOWN: [&str; 16] = [
     "account-notify",
     "account-tag",
@@ -36,7 +36,7 @@ pub(crate) struct Registration {
     pub is_done: bool,
     offered: BTreeSet<String>,
     enabled: BTreeSet<String>,
-    /// How many nicks the server refused.
+    /// The number of nicks that the server refused.
     refused_nicks: usize,
 }
 
@@ -110,7 +110,7 @@ impl Client {
         }
     }
 
-    /// Logs in before the server shows the client to others, so nobody sees its address.
+    /// Logs in before the server shows the client to others, which keeps its address hidden.
     fn log_in(&mut self) {
         if self.settings.login.is_none() {
             self.send_now(&Message::new("CAP", ["END"]));

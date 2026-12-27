@@ -1,4 +1,4 @@
-//! What the background part learns from the system and asks of it.
+//! The signals from the system, and the requests to it.
 
 use futures_util::StreamExt as _;
 use tokio::sync::mpsc::UnboundedSender;

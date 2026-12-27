@@ -1,4 +1,4 @@
-//! What a server supports, from its numeric 005.
+//! The features of a server, from its numeric 005.
 
 /// The rule by which two names are the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

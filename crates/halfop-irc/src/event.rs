@@ -11,7 +11,7 @@ pub enum Event {
     Nick {
         nick: String,
     },
-    /// The name that the server gives its network.
+    /// The name of the network, from the server.
     Network {
         name: String,
     },
@@ -36,7 +36,7 @@ pub enum Event {
         chat: String,
         line: Line,
     },
-    /// A text of the server that belongs to no chat.
+    /// A notice from the server that belongs to none of the chats.
     Server {
         text: String,
     },
@@ -69,7 +69,7 @@ pub struct Line {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Message,
-    /// A line in the form "ada waves".
+    /// A line in the form "Ada waves".
     Action,
     Notice,
     Join,

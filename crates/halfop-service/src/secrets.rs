@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use halfop_link::Password;
 
-/// Where the passwords are.
+/// The storage of the passwords.
 #[derive(Clone, Debug)]
 pub enum Secrets {
     Keyring,

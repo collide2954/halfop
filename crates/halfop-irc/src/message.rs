@@ -28,14 +28,14 @@ pub struct Message {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseError {
-    /// The line has no command.
+    /// The command is missing.
     Command,
 }
 
 impl Display for ParseError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Command => f.write_str("the line has no command"),
+            Self::Command => f.write_str("the line lacks a command"),
         }
     }
 }

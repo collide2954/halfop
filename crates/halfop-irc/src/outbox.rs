@@ -9,7 +9,7 @@ const PAUSE: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug)]
 pub(crate) struct Outbox {
     lines: VecDeque<String>,
-    /// How many lines can go out at once.
+    /// The number of lines that can go out at once.
     free: u32,
     /// When the last free place came back.
     filled: Option<Instant>,

@@ -1,4 +1,4 @@
-//! What each message of the server changes.
+//! The changes that each message of the server makes.
 
 use jiff::Timestamp;
 

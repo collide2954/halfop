@@ -1,8 +1,8 @@
-//! Finds the nick of the user in a text.
+//! Finds the nick of the user in a message.
 
 use halfop_irc::Support;
 
-/// Whether a text has the nick as a whole word.
+/// Whether a message has the nick as a whole word.
 pub fn mentions(support: &Support, text: &str, nick: &str) -> bool {
     if nick.is_empty() {
         return false;

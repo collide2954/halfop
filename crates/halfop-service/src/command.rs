@@ -1,6 +1,6 @@
 //! The commands that a user types in place of a message.
 
-/// What a text in the message field does.
+/// The effect of the input in the message field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command<'a> {
     Say(&'a str),
@@ -34,7 +34,7 @@ impl Wrong<'_> {
     }
 }
 
-/// Reads a text. A slash starts a command, and two slashes start a message with one.
+/// Reads the input. A slash starts a command, and two slashes start a message with one.
 pub fn parse(text: &str) -> Result<Command<'_>, Wrong<'_>> {
     let Some(command) = text.strip_prefix('/') else { return Ok(Command::Say(text)) };
     if command.starts_with('/') {

@@ -206,7 +206,7 @@ impl Client {
         self.send(&Message::new("TOPIC", [channel, topic]), now);
     }
 
-    /// Sends a text to a channel or a person. A long text becomes more than one message.
+    /// Sends a message to a channel or a person. A long one becomes more than one message.
     pub fn say(&mut self, chat: &str, text: &str, now: Moment) {
         for part in self.parts(chat, text, 0) {
             self.send(&Message::new("PRIVMSG", [chat, &part]), now);
@@ -214,7 +214,7 @@ impl Client {
         }
     }
 
-    /// Sends an action, such as "ada waves".
+    /// Sends an action, such as "Ada waves".
     pub fn act(&mut self, chat: &str, text: &str, now: Moment) {
         for part in self.parts(chat, text, "\u{1}ACTION \u{1}".len()) {
             self.send(&Message::new("PRIVMSG", [chat, &format!("\u{1}ACTION {part}\u{1}")]), now);
@@ -245,7 +245,7 @@ impl Client {
         self.event(Event::Line { chat: chat.to_owned(), line });
     }
 
-    /// Splits a text into messages that the server does not cut.
+    /// Splits a string into messages that the server does not cut.
     fn parts(&self, chat: &str, text: &str, extra: usize) -> Vec<String> {
         // Without its own address, the client assumes the longest one.
         let address = self.address.as_ref().map_or(10 + 1 + 63, String::len);

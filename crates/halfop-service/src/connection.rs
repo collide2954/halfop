@@ -41,7 +41,7 @@ pub fn open(
             Ok(()) => "The server closed the connection".to_owned(),
             Err(error) => describe(&error),
         };
-        // The background part is about to end if nobody listens.
+        // The background part is about to end if the channel is closed.
         let _ = inputs.send(Input::Disconnected(id, reason));
     });
     sender
@@ -68,7 +68,7 @@ async fn connect(
 }
 
 async fn reach(address: &Address) -> io::Result<TcpStream> {
-    let mut last = io::Error::new(ErrorKind::NotFound, "The server has no address");
+    let mut last = io::Error::new(ErrorKind::NotFound, "No address was found for this server");
     for address in lookup_host((address.host.as_str(), address.port)).await? {
         match timeout(ADDRESS_LIMIT, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => return Ok(stream),
@@ -84,7 +84,10 @@ fn tls_config() -> io::Result<ClientConfig> {
     let certificates = rustls_native_certs::load_native_certs();
     roots.add_parsable_certificates(certificates.certs);
     if roots.is_empty() {
-        return Err(io::Error::new(ErrorKind::NotFound, "The system has no trusted certificates"));
+        return Err(io::Error::new(
+            ErrorKind::NotFound,
+            "No trusted certificates were found on this system",
+        ));
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     Ok(ClientConfig::builder_with_provider(provider)

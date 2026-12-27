@@ -22,7 +22,7 @@ struct Content {
 }
 
 impl SettingsFile {
-    /// Reads the file. A missing file has no networks.
+    /// Reads the file. A missing file counts as an empty one.
     pub fn open(path: &Path) -> io::Result<Self> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
