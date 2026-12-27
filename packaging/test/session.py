@@ -187,18 +187,24 @@ class Window:
         return wait(lambda: self.program.poll() is not None, "the window does not close")
 
 
-def ask(answer, *requests):
-    """Asks the background part itself, as a window does."""
+def talk(answer, version, *requests):
     with socket.socket(socket.AF_UNIX) as link:
         link.settimeout(LIMIT)
         link.connect(str(RUNTIME / "halfop/socket"))
-        for request in ({"hello": {"version": 3}}, *requests):
+        for request in ({"hello": {"version": version}}, *requests):
             link.sendall(f"{json.dumps(request)}\n".encode())
         for line in link.makefile(encoding="utf-8"):
             notice = json.loads(line)
             if answer in notice:
                 return notice[answer]
-    fail("the background part does not answer")
+    fail(f"the background part does not send {answer}")
+
+
+def ask(answer, *requests):
+    """Asks the background part itself, as a window does."""
+    # A window of another version gets the right number before its connection ends.
+    version = talk("hello", 0)["version"]
+    return talk(answer, version, *requests)
 
 
 def stored():
