@@ -27,6 +27,8 @@ side. A message has its time at that edge, then the nick, and then the text, eac
 only when the minute changes. The message field starts with the nick of the user, and the text follows directly.
 
 A narrow window has no space for three columns, so there the nick stands above the text.
+It also starts without the list of members. A wide window shows this list as the user left it there, whatever happened in a
+narrow window in between.
 
 A day and the word "New" stand in the middle of their line.
 

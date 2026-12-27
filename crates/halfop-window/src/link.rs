@@ -48,6 +48,13 @@ impl Link {
         self.is_open.load(Ordering::Relaxed)
     }
 
+    /// A link without a background part. The test reads the requests.
+    #[cfg(test)]
+    pub fn to_test() -> (Self, Receiver<Request>) {
+        let (requests, receiver) = channel();
+        (Self { requests, is_open: Arc::new(AtomicBool::new(true)) }, receiver)
+    }
+
     pub fn send(&self, request: Request) {
         // The thread ends only with the window.
         let _ = self.requests.send(request);

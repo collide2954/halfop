@@ -33,7 +33,7 @@ impl Memory {
     }
 
     /// Reads the file. Without a readable one, the window looks as at the first start.
-    fn load(path: PathBuf) -> Self {
+    pub fn load(path: PathBuf) -> Self {
         let text = fs::read(&path).unwrap_or_default();
         Self { path, ..serde_json::from_slice(&text).unwrap_or_default() }
     }

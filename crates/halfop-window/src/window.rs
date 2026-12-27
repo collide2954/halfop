@@ -85,9 +85,7 @@ enum Page {
 impl Window {
     pub fn new(app: &adw::Application) -> Rc<Self> {
         let (events, receiver) = async_channel::unbounded();
-        let link = Link::open(events);
-        let window = Rc::new_cyclic(|weak: &Weak<Self>| Self::build(app, link, weak));
-        window.connect();
+        let window = Self::with(app, Link::open(events), Memory::of_user());
         let weak = Rc::downgrade(&window);
         glib::spawn_future_local(async move {
             while let Ok(event) = receiver.recv().await {
@@ -98,7 +96,13 @@ impl Window {
         window
     }
 
-    fn build(app: &adw::Application, link: Link, weak: &Weak<Self>) -> Self {
+    fn with(app: &adw::Application, link: Link, memory: Memory) -> Rc<Self> {
+        let window = Rc::new_cyclic(|weak: &Weak<Self>| Self::build(app, link, memory, weak));
+        window.connect();
+        window
+    }
+
+    fn build(app: &adw::Application, link: Link, memory: Memory, weak: &Weak<Self>) -> Self {
         let sidebar = Self::sidebar(weak);
         let layout = lists::Layout::default();
         let conversation = Self::conversation(&layout, weak);
@@ -119,6 +123,8 @@ impl Window {
         blank.show(&Problem::new(gettext("Starting…"), None));
         let side = adw::OverlaySplitView::builder()
             .sidebar_position(gtk::PackType::End)
+            // Without this, the members open by themselves when the window becomes wide.
+            .pin_sidebar(true)
             .min_sidebar_width(150.0)
             .max_sidebar_width(200.0)
             .sidebar_width_fraction(0.2)
@@ -126,7 +132,6 @@ impl Window {
             .sidebar(&scrolled(&members.view))
             .build();
         let header = Header::new();
-        let memory = Memory::of_user();
         header.people.set_active(memory.shows_members);
         let chat_view = toolbar_view(&[header.bar.upcast_ref(), status.banner.upcast_ref()], &side);
         let list_view = toolbar_view(&[menu_bar().upcast_ref()], &sidebar.view);
@@ -141,7 +146,7 @@ impl Window {
             .height_request(240)
             .content(&toasts)
             .build();
-        add_breakpoints(&frame, &split, &side, &header.people, &layout);
+        add_breakpoints(&frame, &split, &side, &layout);
         let change = weak.clone();
         let networks = Networks::new(&frame, move |request| {
             if let Some(window) = change.upgrade() {
@@ -308,6 +313,16 @@ impl Window {
                 window.networks.choose(network, choice);
             }
         });
+
+        // A narrow window starts without the members, and a wide one shows them as the user left them there.
+        let weak = Rc::downgrade(self);
+        self.side.connect_collapsed_notify(move |side| {
+            if let Some(window) = weak.upgrade() {
+                let is_shown = !side.is_collapsed() && window.memory.borrow().shows_members;
+                window.header.people.set_active(is_shown);
+            }
+        });
+
         let action = |name: &str, run: fn(&Rc<Self>)| {
             let weak = Rc::downgrade(self);
             let action = gio::ActionEntry::builder(name)
@@ -1089,7 +1104,6 @@ fn add_breakpoints(
     frame: &adw::ApplicationWindow,
     split: &adw::NavigationSplitView,
     side: &adw::OverlaySplitView,
-    people: &gtk::ToggleButton,
     layout: &lists::Layout,
 ) {
     let new = |width: f64| {
@@ -1099,7 +1113,6 @@ fn add_breakpoints(
             adw::LengthUnit::Sp,
         ));
         breakpoint.add_setter(side, "collapsed", Some(&true.to_value()));
-        breakpoint.add_setter(people, "active", Some(&false.to_value()));
         breakpoint
     };
     frame.add_breakpoint(new(860.0));
@@ -1110,3 +1123,6 @@ fn add_breakpoints(
     narrow.connect_unapply(move |_| two.set_narrow(false));
     frame.add_breakpoint(narrow);
 }
+
+#[cfg(test)]
+mod tests;
