@@ -251,6 +251,10 @@ impl Hub {
                 self.store_failed(&error);
             }
         }
+        if let Some(place) = self.place_of_refusal(index, chat) {
+            self.problem(None, Some(&name), Some(&place), format!("{chat}: {text}"));
+            return;
+        }
         self.problem(None, Some(&name), Some(chat), text);
         self.save_channels(index);
     }

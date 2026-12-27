@@ -19,6 +19,7 @@ use crate::store::{EncryptionRule, Store, is_damage};
 
 mod absence;
 mod chats;
+mod commands;
 mod encryption;
 mod list;
 mod networks;
@@ -28,6 +29,7 @@ mod speech;
 pub use chats::{memory_report, repair_report};
 
 use chats::{ChatState, Late};
+use commands::Question;
 use encryption::Way;
 use speech::Outgoing;
 
@@ -151,6 +153,7 @@ struct NetworkState {
     /// The last messages that went out.
     sent: VecDeque<Outgoing>,
     talk: Option<Talk>,
+    question: Option<Question>,
     /// The window that asked for this attempt. It shows a refusal itself.
     asker: Option<WindowId>,
     /// The attempts since the last good connection.
@@ -389,7 +392,7 @@ impl Hub {
                 Ok(())
             }
             Request::Disconnect { until, .. } => {
-                self.disconnect_by_hand(index, until, now);
+                self.disconnect_by_hand(index, until, None, now);
                 Ok(())
             }
             Request::Join { channel, .. } => self.join(window, index, &channel, now),
@@ -627,6 +630,7 @@ impl Hub {
             Event::Server { text } => {
                 self.line(index, "", server_line(text, now), Kind::Server, now);
             }
+            Event::Answer { text } => self.answered(index, text, now),
             Event::MustEncrypt { port } => self.must_encrypt(index, port, now),
             Event::OnlyEncrypted { seconds } => self.only_encrypted(index, seconds, now),
             Event::Refused { code, chat, text } => self.refused(index, code, &chat, text),

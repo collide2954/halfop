@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use halfop_irc::{Client, Event, Failure, Kind, Line, Login, Moment, Output, Settings};
+use halfop_irc::{Client, Event, Failure, Form, Kind, Line, Login, Moment, Output, Settings};
 
 /// A client with a server that the test plays.
 struct World {
@@ -442,7 +442,7 @@ fn only_a_question_for_the_version_gets_an_answer() {
 fn an_own_message_is_confirmed_once() {
     let sent = |ticket, id: Option<&str>| Event::Sent { ticket, id: id.map(str::to_owned) };
     let mut world = World::in_channel("");
-    world.act(|client, now| client.say(7, "#rust", "hello", false, now));
+    world.act(|client, now| client.say(7, "#rust", "hello", Form::Message, now));
     assert_eq!(
         (&*world.sent, &*world.events),
         (&["PRIVMSG #rust hello".to_owned()][..], &[sent(7, None)][..])
@@ -450,9 +450,9 @@ fn an_own_message_is_confirmed_once() {
 
     let mut world = World::in_channel("echo-message message-tags");
     world.act(|client, now| {
-        client.say(1, "#rust", "one", false, now);
-        client.say(2, "#rust", "two", false, now);
-        client.say(3, "#Rust", "waves", true, now);
+        client.say(1, "#rust", "one", Form::Message, now);
+        client.say(2, "#rust", "two", Form::Message, now);
+        client.say(3, "#Rust", "waves", Form::Action, now);
     });
     assert_eq!(world.events, [], "the server has not returned them");
     // The server takes the colors away, and an answer for the second one is still the second one.
@@ -470,17 +470,17 @@ fn a_refused_message_has_its_reason() {
     let refused = |ticket| Event::NotSent { ticket, failure: failure.clone() };
     for extensions in ["", "echo-message"] {
         let mut world = World::in_channel(extensions);
-        world.act(|client, now| client.say(1, "#rust", "fine", false, now));
+        world.act(|client, now| client.say(1, "#rust", "fine", Form::Message, now));
         if !extensions.is_empty() {
             world.receive(":ada!~a@home.test PRIVMSG #rust :fine");
         }
-        world.act(|client, now| client.say(2, "#rust", "not fine", false, now));
+        world.act(|client, now| client.say(2, "#rust", "not fine", Form::Message, now));
         world.events.clear();
         world.receive(":irc.test 404 ada #rust :You are muted");
         assert_eq!(world.events, [refused(2)]);
     }
     let mut world = World::in_channel("echo-message");
-    world.act(|client, now| client.say(5, "ben", "psst", false, now));
+    world.act(|client, now| client.say(5, "ben", "psst", Form::Message, now));
     world.receive(":irc.test 401 ada ben :No such nick");
     let failure = Failure::Refused("No such nick".to_owned());
     assert_eq!(world.events, [Event::NotSent { ticket: 5, failure }]);
@@ -492,7 +492,7 @@ fn a_lost_connection_names_each_message_that_did_not_arrive() {
         let mut world = World::in_channel(extensions);
         world.act(|client, now| {
             for ticket in 0..12 {
-                client.say(ticket, "#rust", &format!("text {ticket}"), false, now);
+                client.say(ticket, "#rust", &format!("text {ticket}"), Form::Message, now);
             }
         });
         // The channel of the start took one of the five places.
@@ -509,7 +509,7 @@ fn a_lost_connection_names_each_message_that_did_not_arrive() {
 #[test]
 fn a_message_without_an_answer_does_not_wait_for_ever() {
     let mut world = World::in_channel("echo-message");
-    world.act(|client, now| client.say(1, "#rust", "lost", false, now));
+    world.act(|client, now| client.say(1, "#rust", "lost", Form::Message, now));
     let next = world.client.next_tick().unwrap();
     assert!(next <= world.start + Duration::from_secs(60));
     world.wait(59);
@@ -523,7 +523,9 @@ fn a_message_without_an_answer_does_not_wait_for_ever() {
 fn a_waiting_message_can_be_taken_back() {
     let mut world = World::in_channel("");
     for ticket in 0..7 {
-        world.act(|client, now| client.say(ticket, "#rust", &ticket.to_string(), false, now));
+        world.act(|client, now| {
+            client.say(ticket, "#rust", &ticket.to_string(), Form::Message, now);
+        });
     }
     world.act(|client, _| assert!(client.take_back(5) && !client.take_back(0)));
     world.wait(30);
@@ -538,18 +540,18 @@ fn a_waiting_message_can_be_taken_back() {
 fn a_long_text_becomes_messages_that_the_server_does_not_cut() {
     let mut world = World::in_channel("");
     let text = "word and more words ".repeat(60);
-    let parts = world.client.split("#rust", &format!("first\n\n{text}"), false);
+    let parts = world.client.split("#rust", &format!("first\n\n{text}"), Form::Message);
     assert_eq!(parts[0], "first");
     assert!(parts.len() > 3);
     for part in &parts {
-        world.act(|client, now| client.say(1, "#rust", part, false, now));
+        world.act(|client, now| client.say(1, "#rust", part, Form::Message, now));
     }
     world.wait(60);
     for line in world.sent.iter().filter(|line| line.starts_with("PRIVMSG")) {
         assert!(format!(":ada!~a@home.test {line}\r\n").len() <= 512);
     }
     assert_eq!(parts[1..].concat().replace(' ', ""), text.replace(' ', ""));
-    let action = world.client.split("#rust", &"a".repeat(2000), true);
+    let action = world.client.split("#rust", &"a".repeat(2000), Form::Action);
     assert!(action[0].len() < 512 - "PRIVMSG #rust :\u{1}ACTION \u{1}".len());
 }
 
@@ -723,7 +725,7 @@ fn questions_of_strangers_never_delay_the_user() {
         world.receive(":eve!e@test PRIVMSG ada :\u{1}VERSION\u{1}");
     }
     assert_eq!(world.sent.len(), 3);
-    world.act(|client, now| client.say(1, "#rust", "hello", false, now));
+    world.act(|client, now| client.say(1, "#rust", "hello", Form::Message, now));
     assert_eq!(world.sent.last().unwrap(), "PRIVMSG #rust hello");
 }
 
@@ -740,7 +742,7 @@ fn a_message_goes_before_the_channels_of_a_start() {
     assert_eq!(channels, 60);
     world.sent.clear();
     world.wait(2);
-    world.act(|client, now| client.say(1, "#rust", "hello", false, now));
+    world.act(|client, now| client.say(1, "#rust", "hello", Form::Message, now));
     assert_eq!(world.sent, ["PRIVMSG #rust hello"]);
 }
 
@@ -798,7 +800,7 @@ fn a_check_finds_a_dead_connection_soon() {
 fn the_next_tick_is_never_in_the_past() {
     let mut world = World::in_channel("");
     for text in 0..9 {
-        world.act(|client, now| client.say(text, "#rust", &text.to_string(), false, now));
+        world.act(|client, now| client.say(text, "#rust", &text.to_string(), Form::Message, now));
     }
     for _ in 0..300 {
         let Some(next) = world.client.next_tick() else { break };
@@ -846,7 +848,7 @@ fn the_text_of_a_server_is_for_people() {
         world.receive(&format!(":irc.test {line}"));
     }
     let texts = world.events.iter().map(|event| match event {
-        Event::Server { text } => text.as_str(),
+        Event::Answer { text } => text.as_str(),
         other => panic!("{other:?}"),
     });
     assert_eq!(
@@ -944,4 +946,125 @@ fn the_important_channels_come_first() {
     world.welcome("ada");
     assert_eq!(world.sent, ["JOIN #d,#b,#a,#c"]);
     assert_eq!(world.client.wanted(), ["#a", "#b", "#c", "#d"], "the settings keep their order");
+}
+
+fn ban(world: &mut World, who: &str) -> String {
+    // The server would end the connection of a faster client.
+    world.wait(2);
+    world.sent.clear();
+    world.act(|client, now| client.set_ban("#rust", who, true, now));
+    world.sent.pop().unwrap()
+}
+
+#[test]
+fn a_ban_fits_a_person_for_the_longest_time() {
+    let mut world = World::in_channel("extended-join");
+    assert_eq!(ban(&mut world, "ben"), "MODE #rust +b ben!*@*");
+    world.receive(":ben!~b@one.test PRIVMSG #rust :hi");
+    assert_eq!(ban(&mut world, "Ben"), "MODE #rust +b *!*@one.test");
+    world.receive(":ben!~b@one.test CHGHOST ~b two.test");
+    assert_eq!(ban(&mut world, "ben"), "MODE #rust +b *!*@two.test");
+    world.receive(":dan!d@three.test JOIN #rust daniel :Dan");
+    assert_eq!(ban(&mut world, "dan"), "MODE #rust +b *!*@three.test");
+    world.receive(":irc.test 005 ada EXTBAN=$,ajrxz :are supported");
+    assert_eq!(ban(&mut world, "dan"), "MODE #rust +b $a:daniel");
+    assert_eq!(ban(&mut world, "ben"), "MODE #rust +b *!*@two.test", "no account is known");
+    for mask in ["*!*@bad.test", "$a:eve", "eve!*@*"] {
+        assert_eq!(ban(&mut world, mask), format!("MODE #rust +b {mask}"));
+    }
+    world.wait(2);
+    world.act(|client, now| client.set_ban("#rust", "dan", false, now));
+    assert_eq!(world.sent.last().unwrap(), "MODE #rust -b $a:daniel");
+}
+
+#[test]
+fn the_list_of_members_can_have_addresses() {
+    let mut world = World::in_channel("userhost-in-names");
+    world.receive(":irc.test 353 ada = #rust :@ada!~a@home.test ben!b@one.test");
+    world.receive(":irc.test 366 ada #rust :End");
+    assert_eq!(world.members(), ["@ada", "ben"]);
+    assert_eq!(ban(&mut world, "ben"), "MODE #rust +b *!*@one.test");
+}
+
+#[test]
+fn commands_reach_the_server() {
+    let mut world = World::in_channel("");
+    world.act(|client, now| {
+        client.kick("#rust", "ben", Some("no spam"), now);
+        client.kick("#rust", "ben", None, now);
+        client.invite("eve", "#rust", now);
+        client.set_role("#rust", "cleo", 'v', true, now);
+        client.send_raw("LIST >100\r\nQUIT", now);
+    });
+    world.wait(2);
+    assert_eq!(
+        world.sent,
+        [
+            "KICK #rust ben :no spam",
+            "KICK #rust ben",
+            "INVITE eve #rust",
+            "MODE #rust +v cleo",
+            "LIST >100  QUIT",
+        ],
+        "a line break never starts a second command"
+    );
+}
+
+#[test]
+fn a_person_is_described_in_sentences() {
+    let mut world = World::in_channel("");
+    world.act(|client, now| client.who_is("ben", now));
+    assert_eq!(world.sent, ["WHOIS ben"]);
+    for line in [
+        "311 ada ben ~b one.test * :Ben B.",
+        "319 ada ben :@#rust #gtk ",
+        "312 ada ben irc.test :A server",
+        "671 ada ben :is using a secure connection",
+        "317 ada ben 7300 1798000000 :seconds idle, signon time",
+        "330 ada ben benny :is logged in as",
+        "318 ada ben :End of /WHOIS list.",
+        "341 ada eve #rust",
+    ] {
+        world.receive(&format!(":irc.test {line}"));
+    }
+    let texts = world.events.iter().map(|event| match event {
+        Event::Answer { text } => text.as_str(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(
+        texts.collect::<Vec<_>>(),
+        [
+            "ben is ~b@one.test, with the name Ben B.",
+            "ben is in @#rust #gtk",
+            "ben uses the server irc.test (A server)",
+            "ben is using a secure connection",
+            "ben was quiet for 2 hours",
+            "ben is logged in as benny",
+            "You invited eve to #rust",
+        ]
+    );
+}
+
+#[test]
+fn a_user_who_is_away_stays_away_on_the_next_connection() {
+    let mut world = World::in_channel("");
+    world.act(|client, now| client.set_away(Some("at lunch"), now));
+    assert_eq!(world.sent, ["AWAY :at lunch"]);
+    world.act(|client, _| client.closed());
+    world.act(|client, now| client.open(true, now));
+    world.sent.clear();
+    world.welcome("ada");
+    assert_eq!(world.sent, ["AWAY :at lunch", "JOIN #rust"]);
+    world.sent.clear();
+    world.act(|client, now| client.set_away(None, now));
+    assert_eq!(world.sent, ["AWAY"]);
+}
+
+#[test]
+fn a_notice_is_a_message_that_no_program_answers() {
+    let mut world = World::in_channel("echo-message");
+    world.act(|client, now| client.say(1, "#rust", "a note", Form::Notice, now));
+    assert_eq!(world.sent, ["NOTICE #rust :a note"]);
+    world.receive(":ada!~a@home.test NOTICE #rust :a note");
+    assert_eq!(world.events, [Event::Sent { ticket: 1, id: None }]);
 }

@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use halfop_irc::{Failure, Moment, is_service};
+use halfop_irc::{Failure, Form, Moment, is_service};
 use halfop_link::{Delivery, Kind, Line, Notice, State};
 
 use super::{Hub, Talk, WindowId};
-use crate::command::{self, Command};
+use crate::command;
 use crate::store::NewLine;
 
 /// The limits for one text of the user.
@@ -27,7 +27,7 @@ pub struct Outgoing {
     place: String,
     to: String,
     text: String,
-    is_action: bool,
+    form: Form,
     step: Step,
 }
 
@@ -42,7 +42,7 @@ enum Step {
 }
 
 /// A name that no person has, such as a list of names or a name with a sign of a channel.
-fn is_person(name: &str) -> bool {
+pub fn is_person(name: &str) -> bool {
     let is_wrong = |letter: char| ",*?!@ ".contains(letter) || letter.is_control();
     let starts_wrong = |first: char| "#&:=$+%~-".contains(first) || first.is_ascii_digit();
     !name.is_empty() && !name.starts_with(starts_wrong) && !name.contains(is_wrong)
@@ -59,7 +59,12 @@ impl Hub {
         is_plain: bool,
         now: Moment,
     ) {
-        if let Err(reason) = self.run(window, index, chat, text, is_plain, now) {
+        let result = if text.len() > LONGEST_TEXT {
+            Err("This text is too long for a chat".to_owned())
+        } else {
+            self.run(window, index, chat, text, is_plain, now)
+        };
+        if let Err(reason) = result {
             self.return_text(window, index, chat, text.to_owned(), reason);
         }
     }
@@ -76,68 +81,16 @@ impl Hub {
         self.answer(window, Notice::Returned { network, chat: chat.to_owned(), text, reason });
     }
 
-    fn run(
-        &mut self,
-        window: WindowId,
-        index: usize,
-        chat: &str,
-        text: &str,
-        is_plain: bool,
-        now: Moment,
-    ) -> Result<(), String> {
-        if text.len() > LONGEST_TEXT {
-            return Err("This text is too long for a chat".to_owned());
-        }
-        let command = if is_plain {
-            Command::Say(text)
-        } else {
-            command::parse(text).map_err(command::Wrong::text)?
-        };
-        let client = &mut self.networks[index].client;
-        let offline = || Err("This works only while the network is connected".to_owned());
-        match command {
-            Command::Say(text) => self.speak(window, index, chat, chat, text, false, now),
-            Command::Act(text) => self.speak(window, index, chat, chat, text, true, now),
-            Command::Message { to, text } => {
-                if !client.support().is_valid_channel(to) && !is_person(to) {
-                    return Err(format!("\"{to}\" is neither a channel nor one person"));
-                }
-                // The answer of a service belongs to the place of the question.
-                let place = if is_service(to) { chat } else { to };
-                self.speak(window, index, place, to, text, false, now)
-            }
-            Command::Join(channel) => self.join(window, index, channel, now),
-            Command::Close(other) => self.close_chat(index, other.unwrap_or(chat), now),
-            Command::Nick(nick) if !halfop_link::is_nick(nick) => {
-                Err("This nick has a character that IRC does not allow".to_owned())
-            }
-            Command::Topic(_) if !client.support().is_channel(chat) => {
-                Err("Only a channel has a topic".to_owned())
-            }
-            Command::Nick(_) | Command::Topic(_) if !client.is_online() => offline(),
-            Command::Nick(nick) => {
-                client.change_nick(nick, now);
-                self.take(index, now);
-                Ok(())
-            }
-            Command::Topic(topic) => {
-                client.change_topic(chat, topic, now);
-                self.take(index, now);
-                Ok(())
-            }
-        }
-    }
-
     /// Adds the messages of a text to a chat, and sends them as soon as the network takes them.
     #[expect(clippy::too_many_arguments, reason = "each of them is a part of the message")]
-    fn speak(
+    pub(super) fn speak(
         &mut self,
         window: WindowId,
         index: usize,
         place: &str,
         to: &str,
         text: &str,
-        is_action: bool,
+        form: Form,
         now: Moment,
     ) -> Result<(), String> {
         let network = &mut self.networks[index];
@@ -152,7 +105,7 @@ impl Hub {
         {
             return Err("Not sent, because you are not in this channel".to_owned());
         }
-        let parts = client.split(to, text, is_action);
+        let parts = client.split(to, text, form);
         if parts.len() > MOST_MESSAGES {
             return Err(format!("This text needs {} messages, which is too many", parts.len()));
         }
@@ -161,7 +114,7 @@ impl Hub {
             network.talk = Some(Talk { service, chat: place.to_owned(), start: now.at });
         }
         for (number, part) in parts.iter().enumerate() {
-            if let Err(error) = self.add_own(index, place, to, part, is_action, now) {
+            if let Err(error) = self.add_own(index, place, to, part, form, now) {
                 let reason = self.failure(&error);
                 if number == 0 {
                     return Err(reason);
@@ -180,7 +133,7 @@ impl Hub {
         place: &str,
         to: &str,
         text: &str,
-        is_action: bool,
+        form: Form,
         now: Moment,
     ) -> rusqlite::Result<()> {
         let chat = self.open_chat(index, place)?;
@@ -192,7 +145,12 @@ impl Hub {
             command = format!("/msg {to} {}", command::without_secrets(to, text));
             (Kind::Service, command.as_str())
         } else {
-            (if is_action { Kind::Action } else { Kind::Message }, text)
+            let kind = match form {
+                Form::Message => Kind::Message,
+                Form::Action => Kind::Action,
+                Form::Notice => Kind::Notice,
+            };
+            (kind, text)
         };
         let line = NewLine {
             time: state.place_in_time(now.time.as_millisecond(), false, now),
@@ -214,7 +172,7 @@ impl Hub {
             place: place.clone(),
             to: to.to_owned(),
             text: text.to_owned(),
-            is_action,
+            form,
             step: Step::Waits { since: now.at },
         });
         let network = network.settings.name.clone();
@@ -234,7 +192,7 @@ impl Hub {
                 !client.support().is_channel(&own.to) || client.channel(&own.to).is_some();
             if matches!(own.step, Step::Waits { .. }) && is_there {
                 own.step = Step::Sends;
-                client.say(own.line, &own.to, &own.text, own.is_action, now);
+                client.say(own.line, &own.to, &own.text, own.form, now);
             }
         }
         self.take(index, now);
@@ -366,15 +324,19 @@ impl Hub {
                 return;
             }
             let (place, to, text) = (own.place.clone(), own.to.clone(), own.text.clone());
-            self.speak(window, index, &place, &to, &text, own.is_action, now)
+            self.speak(window, index, &place, &to, &text, own.form, now)
         } else {
             match self.failed_line(index, chat, line) {
                 Some(Line { kind: Kind::Service, .. }) => {
                     Err("Type this command again, because Halfop did not keep all of it".to_owned())
                 }
                 Some(Line { kind, text, .. }) => {
-                    let is_action = kind == Kind::Action;
-                    self.speak(window, index, chat, chat, &text, is_action, now)
+                    let form = match kind {
+                        Kind::Action => Form::Action,
+                        Kind::Notice => Form::Notice,
+                        _ => Form::Message,
+                    };
+                    self.speak(window, index, chat, chat, &text, form, now)
                 }
                 None => return,
             }

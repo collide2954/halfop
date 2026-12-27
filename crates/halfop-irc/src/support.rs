@@ -25,6 +25,10 @@ pub struct Support {
     pub modes_with_param_when_set: String,
     /// The most channels in one `JOIN`.
     pub most_joins: usize,
+    /// What starts a ban that is no address, and the letters of these bans.
+    pub(crate) extended_bans: Option<(String, String)>,
+    /// The name of the ban for an account.
+    pub(crate) account_ban: Option<String>,
     /// The length of a line in bytes, with its line break and without its tags.
     pub line_length: usize,
 }
@@ -39,6 +43,8 @@ impl Default for Support {
             modes_with_param: "beIk".to_owned(),
             modes_with_param_when_set: "l".to_owned(),
             most_joins: usize::MAX,
+            extended_bans: None,
+            account_ban: None,
             line_length: 512,
         }
     }
@@ -81,6 +87,14 @@ impl Support {
                     self.most_joins =
                         most.and_then(|most| most.parse().ok()).unwrap_or(usize::MAX).max(1);
                 }
+                "EXTBAN" => {
+                    self.extended_bans = value
+                        .split_once(',')
+                        .map(|(start, types)| (start.to_owned(), types.to_owned()));
+                }
+                "ACCOUNTEXTBAN" => {
+                    self.account_ban = value.split(',').next().map(str::to_owned);
+                }
                 "LINELEN" => {
                     if let Ok(length) = value.parse::<usize>() {
                         self.line_length = length.clamp(512, 16_384);
@@ -89,6 +103,18 @@ impl Support {
                 _ => {}
             }
         }
+    }
+
+    /// The mask of a ban for an account, if the server knows such a ban.
+    pub fn account_mask(&self, account: &str) -> Option<String> {
+        let (start, types) = self.extended_bans.as_ref()?;
+        let name = match &self.account_ban {
+            Some(name) => name,
+            // The servers with one of these signs all use this letter for accounts.
+            None if ["$", "~"].contains(&start.as_str()) && types.contains('a') => "a",
+            None => return None,
+        };
+        Some(format!("{start}{name}:{account}"))
     }
 
     pub fn is_channel(&self, name: &str) -> bool {
@@ -162,6 +188,26 @@ mod tests {
         assert_eq!(support.modes_with_param, "eIbqk");
         assert_eq!(support.modes_with_param_when_set, "flj");
         assert!(support.is_channel("#rust") && !support.is_channel("&rust"));
+    }
+
+    #[test]
+    fn a_server_names_its_ban_for_accounts() {
+        let mask = |tokens: &[&str]| {
+            let mut support = Support::default();
+            support.read(tokens.iter().copied());
+            support.account_mask("ben")
+        };
+        for (tokens, wanted) in [
+            (&["EXTBAN=$,ajrxz"][..], "$a:ben"),
+            (&["ACCOUNTEXTBAN=R", "EXTBAN=$,ARar"], "$R:ben"),
+            (&["EXTBAN=~,a", "ACCOUNTEXTBAN=a,account"], "~a:ben"),
+            (&["EXTBAN=,ACR", "ACCOUNTEXTBAN=R"], "R:ben"),
+        ] {
+            assert_eq!(mask(tokens).as_deref(), Some(wanted));
+        }
+        for tokens in [&[][..], &["EXTBAN=,ACRa"], &["EXTBAN=$,jr"], &["ACCOUNTEXTBAN=R"]] {
+            assert_eq!(mask(tokens), None, "{tokens:?}");
+        }
     }
 
     #[test]

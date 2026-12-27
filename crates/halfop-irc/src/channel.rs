@@ -18,6 +18,8 @@ pub struct Member {
     /// The signs of the roles, such as `@+`, from the highest to the lowest.
     pub signs: String,
     pub account: Option<String>,
+    /// The host as others see it, once the server has named it.
+    pub host: Option<String>,
     pub is_away: bool,
 }
 
@@ -41,7 +43,13 @@ impl Channel {
 
 impl Member {
     pub(crate) fn new(nick: &str) -> Self {
-        Self { nick: nick.to_owned(), signs: String::new(), account: None, is_away: false }
+        Self {
+            nick: nick.to_owned(),
+            signs: String::new(),
+            account: None,
+            host: None,
+            is_away: false,
+        }
     }
 
     pub(crate) fn set_role(&mut self, support: &Support, sign: char, is_set: bool) {

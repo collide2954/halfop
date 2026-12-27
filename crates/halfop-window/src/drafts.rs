@@ -153,8 +153,9 @@ fn can_have_password(chat: &str, text: &str) -> bool {
             "msg" | "query" | "notice" => {
                 words.next().is_some_and(|names| names.split(',').any(is_service))
             }
-            // Halfop does not know these, but a user of another client can type them.
-            "ns" | "nickserv" | "identify" | "login" | "pass" | "oper" | "quote" | "raw" => true,
+            // Halfop does not know all of these, but a user of another client can type them.
+            "ns" | "nickserv" | "cs" | "chanserv" | "identify" | "login" | "pass" | "oper"
+            | "quote" | "raw" | "register" | "verify" => true,
             _ => false,
         }
     };

@@ -189,3 +189,28 @@ fn a_draft_opens_no_list() {
     assert_eq!(stage.rows(), NONE);
     assert_eq!(stage.window.talk(Pane::Chat).0.field.text(), "be");
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_slash_opens_the_list_of_commands() {
+    let stage = Stage::for_writing();
+    stage.write("/");
+    assert_eq!(stage.rows()[..3], ["*/away", "/back", "/close"]);
+    stage.write("to");
+    stage.wait_for_rows(&["*/topic"]);
+    press(&["Tab"]);
+    stage.wait_for_text("/topic ");
+    assert_eq!(stage.rows(), NONE);
+    // The rest of a command completes as in a message, but without a colon.
+    press(&["ctrl+a"]);
+    type_text("/msg be");
+    stage.wait_for_rows(&["*beth", "bella"]);
+    press(&["Tab"]);
+    stage.wait_for_text("/msg beth ");
+
+    press(&["ctrl+a"]);
+    type_text("/jion");
+    stage.wait_for_rows(&["*/join"]);
+    press(&["Tab"]);
+    stage.wait_for_text("/join ");
+}

@@ -6,6 +6,7 @@
 
 mod channel;
 mod client;
+mod command;
 mod delivery;
 mod event;
 mod line;
@@ -20,6 +21,7 @@ mod support;
 
 pub use channel::{Channel, Member};
 pub use client::{Client, Moment, Output};
+pub use delivery::Form;
 pub use event::{Event, Failure, Kind, Line};
 pub use line::Lines;
 pub use message::{Message, ParseError, Source, Tag};

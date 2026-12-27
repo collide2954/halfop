@@ -5,7 +5,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::channel::{Channel, Member};
 use crate::client::{Client, Moment};
 use crate::service::{is_from_service, is_service};
-use crate::{Event, Kind, Line, Message};
+use crate::{Event, Kind, Line, Message, command};
 
 /// A message needs a moment to arrive, so a smaller difference is no error of a clock.
 const CLOCK_TOLERANCE: SignedDuration = SignedDuration::from_secs(3);
@@ -65,6 +65,7 @@ impl Client {
             "ACCOUNT" => self.each_member(message, |member| {
                 member.account = account(message.param(0));
             }),
+            "CHGHOST" => self.handle_address(message),
             "PRIVMSG" | "NOTICE" => self.handle_text(message, now),
             "ERROR" if is_ban(last(message)) => self.stop(last(message)),
             "ERROR" => self.event(Event::Server { text: last(message).to_owned() }),
@@ -85,6 +86,9 @@ impl Client {
         message.param(0).clone_into(&mut self.nick);
         self.registration.is_done = true;
         self.event(Event::Online { nick: self.nick.clone() });
+        if self.away.is_some() {
+            self.send(&Message::new("AWAY", self.away.clone()), now);
+        }
         self.event(Event::Server { text: last(message).to_owned() });
     }
 
@@ -171,6 +175,7 @@ impl Client {
         let mut member = Member::new(nick);
         // The extension `extended-join` adds the account.
         member.account = message.params.get(1).and_then(|name| account(name));
+        member.host = message.source.as_ref().and_then(|source| source.host.clone());
         let Some(channel) = self.channels.get_mut(&self.support.fold(name)) else { return };
         channel.members.insert(folded, member);
         self.event(Event::Members { channel: name.to_owned() });
@@ -300,10 +305,13 @@ impl Client {
         for name in message.param(3).split_ascii_whitespace() {
             let (signs, nick) = self.support.split_signs(name);
             // The extension `userhost-in-names` adds an address.
-            let nick = nick.split_once('!').map_or(nick, |(nick, _)| nick);
+            let (nick, address) = nick.split_once('!').unwrap_or((nick, ""));
             let member =
                 channel.members.entry(self.support.fold(nick)).or_insert_with(|| Member::new(nick));
             signs.clone_into(&mut member.signs);
+            if let Some((_, host)) = address.split_once('@') {
+                member.host = Some(host.to_owned());
+            }
         }
     }
 
@@ -326,6 +334,14 @@ impl Client {
             }
             self.event(Event::Members { channel: name });
         }
+    }
+
+    fn handle_address(&mut self, message: &Message) {
+        let host = message.param(1);
+        if self.is_me(message.from()) {
+            self.address = Some(format!("{}@{host}", message.param(0)));
+        }
+        self.each_member(message, |member| member.host = Some(host.to_owned()));
     }
 
     fn handle_text(&mut self, message: &Message, now: Moment) {
@@ -367,6 +383,13 @@ impl Client {
         if is_notice {
             self.hear_nickserv(from, text, now);
         }
+        let folded = self.support.fold(from);
+        if let Some(channel) = self.channels.get_mut(&self.support.fold(chat))
+            && let Some(member) = channel.members.get_mut(&folded)
+        {
+            // The list of members can come without addresses.
+            member.host = message.source.as_ref().and_then(|source| source.host.clone());
+        }
         self.show(chat, message, kind, text.to_owned(), now);
     }
 
@@ -377,8 +400,8 @@ impl Client {
         }
     }
 
-    fn handle_numeric(&mut self, command: &str, message: &Message) {
-        let Ok(number) = command.parse::<u16>() else { return };
+    fn handle_numeric(&mut self, name: &str, message: &Message) {
+        let Ok(number) = name.parse::<u16>() else { return };
         let chat = message.param(1);
         if number == 470 {
             let (from, to) = (chat.to_owned(), message.param(2).to_owned());
@@ -414,9 +437,12 @@ impl Client {
             }
             // These numbers are also in the text.
             265 | 266 => last(message).to_owned(),
-            _ => message.params.get(1..).unwrap_or_default().join(" "),
+            _ => match command::describe(number, message.params.get(1..).unwrap_or_default()) {
+                Some(text) => text,
+                None => return,
+            },
         };
-        self.event(Event::Server { text });
+        self.event(Event::Answer { text });
     }
 
     /// The server refused something in a chat.

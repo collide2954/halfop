@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::delivery::Deliveries;
+use crate::delivery::{Deliveries, Form};
 use crate::nickserv::ServiceLogin;
 use crate::outbox::Outbox;
 use crate::registration::Registration;
@@ -48,6 +48,8 @@ pub struct Client {
     pub(crate) nick: String,
     /// The user and the host of the client as others see them, such as `~ada@example.org`.
     pub(crate) address: Option<String>,
+    /// The user is away, with this text.
+    pub(crate) away: Option<String>,
     /// The channels of this connection by the folded form of their name.
     pub(crate) channels: BTreeMap<String, Channel>,
     /// The channels that the client joins after the next connection.
@@ -91,6 +93,7 @@ impl Client {
             service_login: ServiceLogin::default(),
             support: Support::default(),
             address: None,
+            away: None,
             channels: BTreeMap::new(),
             batches: HashMap::new(),
             output: VecDeque::new(),
@@ -294,8 +297,8 @@ impl Client {
     }
 
     /// Splits a text into messages that the server does not cut.
-    pub fn split(&self, chat: &str, text: &str, is_action: bool) -> Vec<String> {
-        let extra = if is_action { "\u{1}ACTION \u{1}".len() } else { 0 };
+    pub fn split(&self, chat: &str, text: &str, form: Form) -> Vec<String> {
+        let extra = if form == Form::Action { "\u{1}ACTION \u{1}".len() } else { 0 };
         // Without its own address, the client assumes the longest one.
         let address = self.address.as_ref().map_or(10 + 1 + 63, String::len);
         let frame = ":! PRIVMSG  :\r\n".len() + self.nick.len() + address + chat.len() + extra;
@@ -329,6 +332,10 @@ impl Client {
 
     pub(crate) fn push(&mut self, ticket: Option<i64>, message: &Message) {
         self.outbox.push(ticket, message.to_string());
+    }
+
+    pub(crate) fn push_line(&mut self, line: String) {
+        self.outbox.push(None, line);
     }
 
     /// Answers someone else, but not too often.

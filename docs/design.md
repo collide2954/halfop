@@ -159,6 +159,10 @@ Each area has a design for each of its states.
   everyone in the channel. After "#", it has the channels of the network.
 - `Tab` takes the marked row, the arrows mark another one, and `Escape` closes the list until the next word. `Enter`
   always sends.
+- After "/", the list has the commands with a short explanation, from the first letter on. Commands for moderation are
+  there only for a user with a role. A likely mistake such as `/jion` gets the right command.
+- A wrong command is never sent, and its text stays in the field. A command that only the server knows goes there, and
+  the answer appears in the chat of the question.
 - A nick at the start of a message gets a colon, as in other IRC programs. Everything else gets only a space.
 - A person who is away is gray, as in the list of members.
 

@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use gettextrs::gettext;
+use halfop_link::commands::{self, COMMANDS, Scope};
 use halfop_link::{Kind, Line};
 
 use crate::model::{Model, OpenChat, Pane};
@@ -40,6 +42,8 @@ pub struct Choice {
     pub name: String,
     /// What takes the place of the word.
     pub text: String,
+    /// What a command does.
+    pub note: Option<String>,
     /// Such a person is gray, as in the list of members.
     pub is_away: bool,
 }
@@ -48,6 +52,9 @@ pub struct Choice {
 pub fn word_at(before: &str, after: &str) -> Option<Word> {
     if after.starts_with(is_nick_letter) {
         return None;
+    }
+    if before.strip_prefix('/').is_some_and(|name| name.chars().all(char::is_alphabetic)) {
+        return Some(Word { start: 0, text: before.to_owned(), is_first: true });
     }
     let chunk = before.rsplit(char::is_whitespace).next().unwrap_or_default();
     let text = chunk.trim_start_matches(OPENING);
@@ -74,6 +81,9 @@ fn is_name_letter(letter: char) -> bool {
 /// What completes a word in a chat, with the most likely first. `now` is in milliseconds since 1970.
 pub fn choices(model: &Model, pane: Pane, word: &Word, reach: Reach, now: i64) -> Vec<Choice> {
     let Some(open) = model.pane(pane) else { return Vec::new() };
+    if let Some(typed) = word.text.strip_prefix('/') {
+        return command_choices(model, open, typed);
+    }
     let is_channel = word.text.starts_with(is_channel_sign);
     let name = word.text.trim_start_matches(is_channel_sign);
     let least = match reach {
@@ -90,10 +100,77 @@ pub fn choices(model: &Model, pane: Pane, word: &Word, reach: Reach, now: i64) -
     let choice = |name: String| Choice {
         text: finished(&name, word.is_first && !is_channel),
         is_away: is_away(&name),
+        note: None,
         name,
     };
     let most = if reach == Reach::Likely { MOST } else { usize::MAX };
     names.take(most).map(choice).collect()
+}
+
+/// The commands that start with the typed letters, or the one that the user most likely meant.
+fn command_choices(model: &Model, open: &OpenChat, typed: &str) -> Vec<Choice> {
+    let is_channel = model.chat(&open.place).is_some_and(|chat| chat.is_channel);
+    let is_shown = |scope| match scope {
+        Scope::Everywhere => true,
+        Scope::Chat => !open.place.chat.is_empty(),
+        Scope::Channel => is_channel,
+        Scope::Moderation => is_channel && is_moderator(model, open),
+    };
+    let choice = |name: &str| {
+        let command = commands::find(name).filter(|command| is_shown(command.scope))?;
+        let note = explanation(command.name, is_channel);
+        let name = format!("/{name}");
+        Some(Choice { text: format!("{name} "), note: Some(note), is_away: false, name })
+    };
+    let typed = typed.to_lowercase();
+    // A name of another program appears only when the user types it.
+    let names = COMMANDS.iter().filter_map(|command| {
+        let mut names = [command.name].into_iter().chain(command.others.iter().copied());
+        names.find(|name| name.starts_with(&typed))
+    });
+    let found: Vec<_> = names.filter_map(choice).collect();
+    if found.is_empty() && !commands::is_for_server(&typed) {
+        return commands::similar(&typed).and_then(choice).into_iter().collect();
+    }
+    found
+}
+
+/// Whether the role of the user is higher than the right to speak.
+fn is_moderator(model: &Model, open: &OpenChat) -> bool {
+    let own = model.network(&open.place.network).map_or("", |network| &network.nick);
+    let member = open.members.iter().find(|member| fold(&member.nick) == fold(own));
+    member.is_some_and(|member| !["", "+"].contains(&member.sign.as_str()))
+}
+
+/// What a command does. A phone has space for about 30 letters.
+fn explanation(command: &str, is_channel: bool) -> String {
+    match command {
+        "away" => gettext("Show that you are away"),
+        "back" => gettext("Show that you are back"),
+        "ban" => gettext("Ban a person"),
+        "close" if is_channel => gettext("Leave this channel"),
+        "close" => gettext("Close this chat"),
+        "cs" => gettext("Write to the channel service"),
+        "deop" => gettext("Remove an operator"),
+        "devoice" => gettext("Take the voice from a person"),
+        "invite" => gettext("Invite a person"),
+        "join" => gettext("Join a channel"),
+        "kick" => gettext("Remove a person"),
+        "me" => gettext("Describe what you do"),
+        "mode" => gettext("Change the channel modes"),
+        "msg" => gettext("Write to a person"),
+        "nick" => gettext("Change your nick"),
+        "notice" => gettext("Send a notice"),
+        "ns" => gettext("Write to the nick service"),
+        "op" => gettext("Make a person an operator"),
+        "quit" => gettext("Disconnect from this network"),
+        "raw" => gettext("Send a line to the server"),
+        "topic" => gettext("Change the topic"),
+        "unban" => gettext("End a ban"),
+        "voice" => gettext("Give a person a voice"),
+        "whois" => gettext("Show who a person is"),
+        _ => String::new(),
+    }
 }
 
 /// A name with what follows it. A message to a person starts with a colon after the nick, as in other IRC programs.
@@ -260,6 +337,9 @@ mod tests {
         assert_eq!(word("one\nad", ""), is(4, "ad", true), "each line is a message of its own");
         assert_eq!(word("see (ad", ")"), is(5, "ad", false));
         assert_eq!(word("@ad", ""), is(1, "ad", false));
+        assert_eq!(word("/ad", ""), is(0, "/ad", true));
+        assert_eq!(word("/", ""), is(0, "/", true));
+        assert_eq!(word("/msg ad", ""), is(5, "ad", false));
         assert_eq!(word("thanks ad", ". And"), is(7, "ad", false));
         assert_eq!(word("ask in #fe", ""), is(7, "#fe", false));
         for (before, after) in [
@@ -267,7 +347,9 @@ mod tests {
             ("ad ", ""),
             ("ad", "am"),
             ("https://ad", ""),
-            ("/ad", ""),
+            ("/ad/", ""),
+            ("//", ""),
+            ("see /ad", ""),
             ("a,b", ""),
             ("one\n", ""),
             ("@", ""),
@@ -366,6 +448,42 @@ mod tests {
         let choices = choices(&model, Pane::Chat, &word, Reach::Everything, NOW);
         let states: Vec<_> = choices.iter().map(|choice| (&*choice.name, choice.is_away)).collect();
         assert_eq!(states, [("beth", false), ("bob", true)]);
+    }
+
+    #[test]
+    fn a_slash_lists_the_commands_that_make_sense() {
+        let count = |place: &str, members| names(&model(place, &[], members), "/", Reach::Likely);
+        let (page, person, channel) = (count("", &[]), count("Beth", &[]), count("#gtk", &["ada"]));
+        assert!(page.contains(&"/join".to_owned()) && !page.contains(&"/me".to_owned()));
+        assert!(person.contains(&"/me".to_owned()) && !person.contains(&"/topic".to_owned()));
+        assert!(channel.contains(&"/topic".to_owned()) && !channel.contains(&"/kick".to_owned()));
+        assert!(channel.is_sorted(), "{channel:?}");
+        for command in &COMMANDS {
+            let length = explanation(command.name, true).chars().count();
+            assert!((1..=30).contains(&length), "/{} has {length} letters", command.name);
+        }
+
+        let mut model = model("#gtk", &[], &["ada"]);
+        for (sign, has_rights) in [("+", false), ("%", true), ("@", true), ("~", true)] {
+            sign.clone_into(&mut model.open.as_mut().unwrap().members[0].sign);
+            assert_eq!(!names(&model, "/kick", Reach::Likely).is_empty(), has_rights, "{sign}");
+        }
+        assert_eq!(names(&model, "/", Reach::Likely).len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn typing_filters_the_commands() {
+        let model = model("#gtk", &[], &["ada"]);
+        assert_eq!(names(&model, "/no", Reach::Likely), ["/notice"]);
+        assert_eq!(names(&model, "/N", Reach::Likely), ["/nick", "/notice", "/ns"]);
+        assert_eq!(names(&model, "/le", Reach::Likely), ["/leave"], "a name from other programs");
+        assert_eq!(names(&model, "/jion", Reach::Likely), ["/join"], "a mistake");
+        assert_eq!(names(&model, "/motd", Reach::Likely), NOBODY, "the server knows it");
+        assert_eq!(names(&model, "/etc", Reach::Likely), NOBODY);
+        assert_eq!(names(&model, "/kick", Reach::Likely), NOBODY, "the user has no rights");
+        let word = word_at("/top", "").unwrap();
+        let choices = choices(&model, Pane::Chat, &word, Reach::Likely, NOW);
+        assert_eq!(choices[0].text, "/topic ");
     }
 
     #[test]

@@ -47,6 +47,7 @@ impl Hub {
             outgoing: Vec::new(),
             sent: VecDeque::new(),
             talk: None,
+            question: None,
             asker: None,
             attempts: 0,
             online: None,
@@ -382,8 +383,14 @@ impl Hub {
     }
 
     /// Stays offline until this time, or until the user connects again.
-    pub(super) fn disconnect_by_hand(&mut self, index: usize, until: Option<i64>, now: Moment) {
-        self.disconnect(index, now);
+    pub(super) fn disconnect_by_hand(
+        &mut self,
+        index: usize,
+        until: Option<i64>,
+        reason: Option<&str>,
+        now: Moment,
+    ) {
+        self.disconnect_with(index, reason, now);
         self.fail_waiting(index, "You disconnected the network");
         let network = &mut self.networks[index];
         network.offline_until = until.unwrap_or(UNTIL_CHANGED);
@@ -398,7 +405,7 @@ impl Hub {
     pub(super) fn go_offline(&mut self, now: Moment) {
         for index in 0..self.networks.len() {
             if self.networks[index].offline_until != UNTIL_CHANGED {
-                self.disconnect_by_hand(index, Some(WITH_ALL), now);
+                self.disconnect_by_hand(index, Some(WITH_ALL), None, now);
             }
         }
     }
@@ -614,6 +621,11 @@ impl Hub {
     }
 
     pub(super) fn disconnect(&mut self, index: usize, now: Moment) {
+        self.disconnect_with(index, None, now);
+    }
+
+    /// Disconnects with a text that others see.
+    fn disconnect_with(&mut self, index: usize, reason: Option<&str>, now: Moment) {
         if self.networks[index].connection.is_some() {
             self.renew_rule(index, now);
             self.goes_offline(index, now.time.as_millisecond());
@@ -626,7 +638,7 @@ impl Hub {
         if let Some(connection) = network.connection.take() {
             tracing::info!("{}: disconnected", network.settings.name);
             if network.client.is_online() {
-                network.client.quit(None);
+                network.client.quit(reason);
                 while let Some(output) = network.client.poll() {
                     if let Output::Send(bytes) = output {
                         self.effects.push_back(Effect::Send { connection, bytes });

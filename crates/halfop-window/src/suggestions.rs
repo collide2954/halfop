@@ -19,13 +19,14 @@ const SPACE: i32 = 6;
 /// The distance from the edge of the list to its text, so that a name stands above the typed word.
 const EDGE: i32 = 18;
 /// The height at which a longer list scrolls. Half a row says that more follow.
-const HEIGHT: i32 = 250;
+const HEIGHT: i32 = 266;
 
 type Source = Box<dyn Fn(&Word, Reach) -> Vec<Choice>>;
 
 pub struct Suggestions {
     view: gtk::TextView,
     popover: gtk::Popover,
+    scroll: gtk::ScrolledWindow,
     list: gtk::ListBox,
     /// The rows with the word that they complete.
     shown: RefCell<Option<(Word, Reach, Vec<Choice>)>>,
@@ -68,6 +69,7 @@ impl Suggestions {
         let suggestions = Rc::new(Self {
             view: view.clone(),
             popover,
+            scroll,
             list,
             shown: RefCell::default(),
             refused: Cell::default(),
@@ -222,8 +224,9 @@ impl Suggestions {
 
     fn show(&self, word: Word, reach: Reach, choices: Vec<Choice>) {
         self.list.remove_all();
+        let names = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
         for choice in &choices {
-            self.list.append(&row(choice));
+            self.list.append(&row(choice, &names));
         }
         let is_new = !self.is_open();
         self.point_to(&word);
@@ -241,21 +244,28 @@ impl Suggestions {
         }
     }
 
-    /// Puts the list above the field, with its names above the word.
+    /// Puts the list above the field, with its names above the word. It never reaches over the ends of the field.
     fn point_to(&self, word: &Word) {
         let Some(area) = self.popover.parent() else { return };
+        // The bounds include the edge around the text of the field.
+        let Some(bounds) = area.compute_bounds(&area) else { return };
+        let [left, top, width, height] = [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
+            .map(|value| lists::pixel(value.into()));
+        self.scroll.set_max_content_width(width);
         let start = self.view.iter_location(&self.place(word.start));
         let (x, _) =
             self.view.buffer_to_window_coords(gtk::TextWindowType::Widget, start.x(), start.y());
         let point = gtk::graphene::Point::new(0.0, 0.0);
-        let left = self.view.compute_point(&area, &point).map_or(0.0, |point| point.x());
-        let x = x + lists::pixel(left.into());
-        // The bounds include the edge around the text of the field.
-        let Some(bounds) = area.compute_bounds(&area) else { return };
-        let (top, height) = (lists::pixel(bounds.y().into()), lists::pixel(bounds.height().into()));
+        let text = self.view.compute_point(&area, &point).map_or(0.0, |point| point.x());
+        let word = x + lists::pixel(text.into());
+        let (_, list, ..) = self.scroll.measure(gtk::Orientation::Horizontal, -1);
+        let x = if area.direction() == gtk::TextDirection::Rtl {
+            (word + EDGE).min(left + width).max(left + list) - 1
+        } else {
+            (word - EDGE).min(left + width - list).max(left)
+        };
         self.popover.set_pointing_to(Some(&gdk::Rectangle::new(x, top, 1, height)));
-        let is_mirrored = area.direction() == gtk::TextDirection::Rtl;
-        self.popover.set_offset(if is_mirrored { EDGE } else { -EDGE }, -SPACE);
+        self.popover.set_offset(0, -SPACE);
     }
 
     fn place(&self, letters: usize) -> gtk::TextIter {
@@ -288,7 +298,7 @@ impl Suggestions {
         let text = gettext("{name}, {number} of {count}")
             .replace("{number}", &(index + 1).to_string())
             .replace("{count}", &choices.len().to_string())
-            .replace("{name}", &choice.name);
+            .replace("{name}", &spoken(choice));
         announce(&self.view, &text, priority);
     }
 
@@ -326,23 +336,42 @@ impl Suggestions {
     }
 }
 
-fn row(choice: &Choice) -> gtk::ListBoxRow {
-    let name = gtk::Label::builder()
-        .label(&choice.name)
-        .xalign(0.0)
-        .hexpand(true)
-        .max_width_chars(32)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    lists::explain_cut(&name);
-    let row = gtk::ListBoxRow::builder().child(&name).build();
+/// A row with the name, and with its note in a column of its own.
+fn row(choice: &Choice, names: &gtk::SizeGroup) -> gtk::ListBoxRow {
+    let label = |text: &str| {
+        let label = gtk::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        lists::explain_cut(&label);
+        label
+    };
+    let name = label(&choice.name);
     if choice.is_away {
         name.add_css_class("quiet");
-        // Translators: A person in the list of members who is away.
-        let label = gettext("{nick}, away").replace("{nick}", &choice.name);
-        row.update_property(&[Property::Label(&label)]);
     }
+    names.add_widget(&name);
+    let content = gtk::Box::builder().spacing(6).build();
+    content.append(&name);
+    if let Some(note) = &choice.note {
+        let note = label(note);
+        note.add_css_class("quiet");
+        content.append(&note);
+    }
+    let row = gtk::ListBoxRow::builder().child(&content).build();
+    row.update_property(&[Property::Label(&spoken(choice))]);
     row
+}
+
+/// What a screen reader says about a row.
+fn spoken(choice: &Choice) -> String {
+    if choice.is_away {
+        // Translators: A person in the list of members who is away.
+        return gettext("{nick}, away").replace("{nick}", &choice.name);
+    }
+    let parts = [Some(choice.name.as_str()), choice.note.as_deref()];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 /// Scrolls a list to a row that has no focus.
@@ -360,7 +389,8 @@ impl Suggestions {
     pub fn rows(&self) -> Vec<String> {
         assert_eq!(self.is_open(), self.popover.is_visible());
         let texts = |row: gtk::ListBoxRow| {
-            let name = row.child().and_downcast::<gtk::Label>().unwrap().text();
+            let name = row.child().unwrap().first_child().and_downcast::<gtk::Label>();
+            let name = name.unwrap().text();
             format!("{}{name}", if row.is_selected() { "*" } else { "" })
         };
         let rows = (0..).map_while(|index| self.list.row_at_index(index)).map(texts);

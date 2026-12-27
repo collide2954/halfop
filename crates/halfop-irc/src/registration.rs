@@ -9,7 +9,7 @@ use crate::client::Client;
 use crate::{Event, Message};
 
 /// The extensions that this client supports.
-const KNOWN: [&str; 16] = [
+const KNOWN: [&str; 17] = [
     "account-notify",
     "account-tag",
     "away-notify",
@@ -26,6 +26,7 @@ const KNOWN: [&str; 16] = [
     "server-time",
     "setname",
     "standard-replies",
+    "userhost-in-names",
 ];
 
 /// What follows the nick of the user when others have it. The list ends, because a server that refuses

@@ -1,19 +1,55 @@
 //! The commands that a user types in place of a message.
 
+use halfop_link::commands;
+
 /// The effect of the input in the message field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command<'a> {
     Say(&'a str),
     Act(&'a str),
+    Notice {
+        to: &'a str,
+        text: &'a str,
+    },
+    Message {
+        to: &'a str,
+        text: &'a str,
+    },
     Join(&'a str),
     /// Leaves the current chat, or the named one.
     Close(Option<&'a str>),
     Nick(&'a str),
     Topic(&'a str),
-    Message {
-        to: &'a str,
-        text: &'a str,
+    /// Without a text, the text is "Away".
+    Away(Option<&'a str>),
+    Back,
+    /// Disconnects from the network, with a text for the others.
+    Quit(Option<&'a str>),
+    WhoIs(&'a str),
+    /// Invites a person to the current channel, or to the named one.
+    Invite {
+        nick: &'a str,
+        channel: Option<&'a str>,
     },
+    Kick {
+        nick: &'a str,
+        reason: Option<&'a str>,
+    },
+    /// Bans a person or a mask, or ends the ban.
+    Ban {
+        who: &'a str,
+        is_set: bool,
+    },
+    /// Gives a role such as `o` to people, or takes it away.
+    Role {
+        nicks: &'a str,
+        role: char,
+        is_set: bool,
+    },
+    /// Changes the modes of the current channel, or shows them.
+    Mode(&'a str),
+    /// A line for the server as it is.
+    Raw(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,9 +62,10 @@ pub enum Wrong<'a> {
 impl Wrong<'_> {
     pub fn text(self) -> String {
         match self {
-            Self::Unknown(name) => {
-                format!("/{name} is not a command. Start with // to send a slash.")
-            }
+            Self::Unknown(name) => match commands::similar(name) {
+                Some(other) => format!("/{name} is not a command. Did you mean /{other}?"),
+                None => format!("/{name} is not a command. Start with // to send a slash."),
+            },
             Self::Incomplete(name) => format!("/{name} needs more"),
         }
     }
@@ -90,18 +127,49 @@ pub fn parse(text: &str) -> Result<Command<'_>, Wrong<'_>> {
     }
     let (name, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
     let rest = rest.trim();
-    let needed = if rest.is_empty() { Err(Wrong::Incomplete(name)) } else { Ok(rest) };
-    match name.to_ascii_lowercase().as_str() {
+    let option = (!rest.is_empty()).then_some(rest);
+    let needed = option.ok_or(Wrong::Incomplete(name));
+    let two = || {
+        let (one, two) = needed?.split_once(char::is_whitespace).ok_or(Wrong::Incomplete(name))?;
+        Ok((one, two.trim_start()))
+    };
+    let one_or_two = || {
+        let (one, two) = needed?.split_once(char::is_whitespace).unzip();
+        Ok((one.unwrap_or(rest), two.map(str::trim_start)))
+    };
+    let role = |role, is_set| needed.map(|nicks| Command::Role { nicks, role, is_set });
+    let Some(known) = commands::find(name) else {
+        // The server knows best what a command of its own needs.
+        return if commands::is_for_server(name) {
+            Ok(Command::Raw(format!("{} {rest}", name.to_ascii_uppercase()).trim_end().to_owned()))
+        } else {
+            Err(Wrong::Unknown(name))
+        };
+    };
+    match known.name {
+        "away" => Ok(Command::Away(option)),
+        "back" => Ok(Command::Back),
+        "ban" => needed.map(|who| Command::Ban { who, is_set: true }),
+        "close" => Ok(Command::Close(option)),
+        "cs" => needed.map(|text| Command::Message { to: "ChanServ", text }),
+        "deop" => role('o', false),
+        "devoice" => role('v', false),
+        "invite" => one_or_two().map(|(nick, channel)| Command::Invite { nick, channel }),
+        "join" => needed.map(Command::Join),
+        "kick" => one_or_two().map(|(nick, reason)| Command::Kick { nick, reason }),
         "me" => needed.map(Command::Act),
-        "join" | "j" => needed.map(Command::Join),
-        "part" | "leave" | "close" => Ok(Command::Close((!rest.is_empty()).then_some(rest))),
+        "mode" => Ok(Command::Mode(rest)),
+        "msg" => two().map(|(to, text)| Command::Message { to, text }),
         "nick" => needed.map(Command::Nick),
+        "notice" => two().map(|(to, text)| Command::Notice { to, text }),
+        "ns" => needed.map(|text| Command::Message { to: "NickServ", text }),
+        "op" => role('o', true),
+        "quit" => Ok(Command::Quit(option)),
+        "raw" => needed.map(|line| Command::Raw(line.to_owned())),
         "topic" => needed.map(Command::Topic),
-        "msg" | "query" => {
-            let (to, text) =
-                needed?.split_once(char::is_whitespace).ok_or(Wrong::Incomplete(name))?;
-            Ok(Command::Message { to, text: text.trim_start() })
-        }
+        "unban" => needed.map(|who| Command::Ban { who, is_set: false }),
+        "voice" => role('v', true),
+        "whois" => needed.map(Command::WhoIs),
         _ => Err(Wrong::Unknown(name)),
     }
 }
@@ -130,6 +198,45 @@ mod tests {
         for text in ["/me", "/join ", "/msg", "/msg ben"] {
             assert!(matches!(parse(text), Err(Wrong::Incomplete(_))), "{text}");
         }
+    }
+
+    #[test]
+    fn each_command_of_the_list_works() {
+        for command in &commands::COMMANDS {
+            for name in command.others.iter().chain([&command.name]) {
+                let text = format!("/{name} one two");
+                assert!(!matches!(parse(&text), Err(_) | Ok(Command::Say(_))), "{text}");
+            }
+        }
+        assert_eq!(parse("/away"), Ok(Command::Away(None)));
+        assert_eq!(parse("/quit good night"), Ok(Command::Quit(Some("good night"))));
+        assert_eq!(
+            parse("/kick ben  no spam"),
+            Ok(Command::Kick { nick: "ben", reason: Some("no spam") })
+        );
+        assert_eq!(parse("/kick ben"), Ok(Command::Kick { nick: "ben", reason: None }));
+        assert_eq!(
+            parse("/ns info ben"),
+            Ok(Command::Message { to: "NickServ", text: "info ben" })
+        );
+        assert_eq!(parse("/mode"), Ok(Command::Mode("")));
+    }
+
+    #[test]
+    fn a_command_of_the_server_goes_there() {
+        assert_eq!(parse("/who #rust"), Ok(Command::Raw("WHO #rust".to_owned())));
+        assert_eq!(parse("/motd"), Ok(Command::Raw("MOTD".to_owned())));
+        assert_eq!(parse("/quote LIST >100"), Ok(Command::Raw("LIST >100".to_owned())));
+    }
+
+    #[test]
+    fn a_likely_mistake_names_the_right_command() {
+        let text = |text| parse(text).unwrap_err().text();
+        assert_eq!(text("/jion #rust"), "/jion is not a command. Did you mean /join?");
+        assert_eq!(
+            text("/etc/fstab"),
+            "/etc/fstab is not a command. Start with // to send a slash."
+        );
     }
 
     #[test]

@@ -242,6 +242,30 @@ fn unsent() -> Vec<Line> {
     lines
 }
 
+/// What a server knows about a person.
+fn whois() -> Vec<Line> {
+    let texts = [
+        "beth is ~beth@user/beth, with the name Beth",
+        "beth is in #fedora @#gtk",
+        "beth uses the server lead.libera.chat (Prague, CZ, EU)",
+        "beth is using a secure connection",
+        "beth was quiet for 2 minutes",
+        "beth is logged in as beth",
+    ];
+    let mut lines = lines();
+    lines.extend((18..).zip(texts).map(|(id, text)| Line {
+        id,
+        time: START + 10 * MINUTE,
+        nick: String::new(),
+        kind: Kind::Server,
+        text: text.to_owned(),
+        is_own: false,
+        is_mention: false,
+        delivery: Delivery::Sent,
+    }));
+    lines
+}
+
 /// Messages with colors and styles, and others that try to look like something else.
 fn styled() -> Vec<Line> {
     let colors: Vec<_> = (0..16).map(|code| format!("\u{3}{code:02}{code:02}\u{3}")).collect();
@@ -415,6 +439,7 @@ const ADD_NETWORK: [&[&str]; 2] = [&["mousemove", "20", "23", "click", "1"], &AW
 const OPEN_CHAT: [&[&str]; 1] =
     [&["mousemove", "100", "125", "click", "1", "mousemove", "1200", "800"]];
 
+const SLASH: [&[&str]; 2] = [OPEN_CHAT[0], &["type", "/"]];
 const TAB: [&[&str]; 3] = [OPEN_CHAT[0], &["type", "thanks a"], &["key", "Tab"]];
 
 /// A click with `Alt` on the channel with many new messages.
@@ -547,6 +572,7 @@ fn scenes() -> Vec<Scene> {
         rest: Duration::from_millis(500),
     };
     let mut scenes = chat_scenes(&full);
+    scenes.extend(writing_scenes(&full));
     scenes.extend(peek_scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
@@ -587,8 +613,6 @@ fn about_scenes(full: &Scene) -> Vec<Scene> {
 
 /// What the user can open, hide and choose while all is well.
 fn chat_scenes(full: &Scene) -> Vec<Scene> {
-    let mut adam_away = members();
-    adam_away[0].is_away = true;
     // The chat is already selected, and a click still opens its page.
     let narrow = Scene { name: "narrow-chat", looks: NARROW, steps: &OPEN_CHAT, ..full.clone() };
     vec![
@@ -650,19 +674,6 @@ fn chat_scenes(full: &Scene) -> Vec<Scene> {
             name: "draft-back",
             looks: ONE,
             steps: &[&["type", "a private word"], &["key", "alt+Down"], &["key", "alt+Up"], &AWAY],
-            ..full.clone()
-        },
-        // `Tab` shows everyone in the channel. The first name is marked, and people who are away are gray. The names that appear without it look the
-        // same, but they depend on the clock of the computer.
-        Scene { name: "complete", looks: &LOOKS, steps: &TAB, members: adam_away, ..full.clone() },
-        // The list is above the word, also at the end of a line, and has the channels of the network.
-        Scene {
-            name: "complete-channel",
-            looks: ONE,
-            steps: &[
-                &["type", "I think that is a better question for the people in #"],
-                &["key", "Tab", "Down"],
-            ],
             ..full.clone()
         },
         // The rest of a long chat waits below, and the button says how much there is.
@@ -753,6 +764,49 @@ fn list_scenes(full: &Scene) -> Vec<Scene> {
             asks: vec![arrange("#gtk", Section::Detached)],
             ..full
         },
+    ]
+}
+
+/// The message field, and the list that completes a word in it.
+fn writing_scenes(full: &Scene) -> Vec<Scene> {
+    let mut with_role = members();
+    with_role
+        .iter_mut()
+        .filter(|member| member.nick == "ada")
+        .for_each(|ada| "@".clone_into(&mut ada.sign));
+    let mut adam_away = members();
+    adam_away[0].is_away = true;
+    vec![
+        // `Tab` shows everyone in the channel. The first name is marked, and people who are away are gray. The names that appear without it look the
+        // same, but they depend on the clock of the computer.
+        Scene { name: "complete", looks: &LOOKS, steps: &TAB, members: adam_away, ..full.clone() },
+        // The list is above the word, also at the end of a line, and has the channels of the network.
+        Scene {
+            name: "complete-channel",
+            looks: ONE,
+            steps: &[
+                &["type", "I think that is a better question for the people in #"],
+                &["key", "Tab", "Down"],
+            ],
+            ..full.clone()
+        },
+        // A person with a role sees all commands, and the rest of the list follows below.
+        Scene {
+            name: "commands",
+            looks: &LOOKS,
+            steps: &SLASH,
+            members: with_role,
+            ..full.clone()
+        },
+        // A likely mistake gets the right command.
+        Scene {
+            name: "commands-mistake",
+            looks: ONE,
+            steps: &[&["type", "/jion"]],
+            ..full.clone()
+        },
+        // The answer to `/whois` is in the chat of the question.
+        Scene { name: "whois", looks: BOTH, lines: whois(), ..full.clone() },
     ]
 }
 

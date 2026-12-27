@@ -56,6 +56,10 @@ pub enum Event {
     Server {
         text: String,
     },
+    /// A text with a number from the server. It answers a command, or it is a part of the greeting.
+    Answer {
+        text: String,
+    },
     /// The server takes only encrypted connections, on this port. The connection without encryption ends.
     MustEncrypt {
         port: u16,

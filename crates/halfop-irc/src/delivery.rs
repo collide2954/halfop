@@ -12,6 +12,16 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The number of sent messages that a refusal can still belong to.
 const MOST_SENT: usize = 50;
 
+/// How a message looks to others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Message,
+    /// A line in the form "Ada waves".
+    Action,
+    /// A message that no program answers.
+    Notice,
+}
+
 /// A message that the client got from its caller.
 #[derive(Clone, Debug)]
 pub(crate) struct Own {
@@ -44,7 +54,7 @@ impl Deliveries {
 impl Client {
     /// Sends one message to a channel or a person. The ticket comes back in [`Event::Sent`] or
     /// [`Event::NotSent`]. [`Client::split`] cuts a text that is too long for one message.
-    pub fn say(&mut self, ticket: i64, chat: &str, text: &str, is_action: bool, now: Moment) {
+    pub fn say(&mut self, ticket: i64, chat: &str, text: &str, form: Form, now: Moment) {
         self.deliveries.0.push_back(Own {
             ticket,
             chat: self.support.fold(chat),
@@ -53,13 +63,14 @@ impl Client {
             is_done: false,
         });
         let action;
-        let text = if is_action {
+        let text = if form == Form::Action {
             action = format!("\u{1}ACTION {text}\u{1}");
             &action
         } else {
             text
         };
-        self.push(Some(ticket), &Message::new("PRIVMSG", [chat, text]));
+        let command = if form == Form::Notice { "NOTICE" } else { "PRIVMSG" };
+        self.push(Some(ticket), &Message::new(command, [chat, text]));
         self.flush(now.at);
     }
 

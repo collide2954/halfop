@@ -3,6 +3,8 @@
 //! Both sides write one JSON object on each line of a Unix socket. The window sends a [`Request`], and
 //! the background part sends a [`Notice`]. The first message of each side names the [`VERSION`].
 
+pub mod commands;
+
 use std::fmt::{self, Debug, Formatter};
 use std::path::PathBuf;
 
