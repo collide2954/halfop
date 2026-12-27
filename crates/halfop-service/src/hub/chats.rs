@@ -7,6 +7,7 @@ use halfop_irc::{Client, Moment};
 use halfop_link::{Chat, Delivery, Kind, Member, Notice};
 use rusqlite::ErrorCode;
 
+use super::absence::Absence;
 use super::{ANSWER_TIME, CLOCK_ERROR, Hub, MEMBERS_PAUSE, NetworkState, WindowId, Wish};
 use crate::command;
 use crate::mention::mentions;
@@ -31,6 +32,9 @@ pub struct ChatState {
     pub last_time: i64,
     /// Seconds since 1970.
     pub muted_until: i64,
+    pub absence: Option<Absence>,
+    /// The line about the absence is there, and the one about the way in comes next.
+    pub has_returned: bool,
 }
 
 impl ChatState {
@@ -64,6 +68,8 @@ impl ChatState {
             last_line: 0,
             last_time,
             muted_until: stored.muted_until,
+            absence: None,
+            has_returned: false,
         })
     }
 
@@ -204,6 +210,7 @@ impl Hub {
                 let chat = chat.clone();
                 let name = chat.name.clone();
                 self.tell(Notice::Chat { network: network.clone(), chat });
+                self.show_absence(index, place, now);
                 for window in self.take_wishes(index, channel) {
                     let (network, chat) = (network.clone(), name.clone());
                     self.answer(window, Notice::Open { network, chat });

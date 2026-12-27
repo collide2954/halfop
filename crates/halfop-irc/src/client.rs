@@ -52,6 +52,8 @@ pub struct Client {
     pub(crate) channels: BTreeMap<String, Channel>,
     /// The channels that the client joins after the next connection.
     pub(crate) wanted: Vec<String>,
+    /// The channels that come before the other wanted ones.
+    first: Vec<String>,
     /// The wanted channels that the user has not been in yet. A refusal ends the wish for them.
     pub(crate) new: Vec<String>,
     /// The wanted channels that did not let the user in on this connection.
@@ -79,6 +81,7 @@ impl Client {
         Self {
             nick: settings.nick.clone(),
             wanted: settings.channels.clone(),
+            first: Vec::new(),
             new: Vec::new(),
             refused: Vec::new(),
             leaving: Vec::new(),
@@ -334,8 +337,17 @@ impl Client {
         self.flush(now.at);
     }
 
+    /// Sets the channels that the client joins before the others, because a server takes only a few at a time.
+    pub fn join_first(&mut self, channels: Vec<String>) {
+        self.first = channels;
+    }
+
     /// Joins channels once the user has nothing to send.
-    pub(crate) fn join_later(&mut self, channels: Vec<String>, now: Moment) {
+    pub(crate) fn join_later(&mut self, mut channels: Vec<String>, now: Moment) {
+        channels.sort_by_cached_key(|channel| {
+            let is_same = |other: &String| self.support.is_same(other, channel);
+            self.first.iter().position(is_same).unwrap_or(usize::MAX)
+        });
         self.outbox.most_joins = self.support.most_joins;
         for channel in channels {
             self.outbox.push_join(channel);

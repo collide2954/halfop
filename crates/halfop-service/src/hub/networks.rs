@@ -1,5 +1,6 @@
 //! The networks with their settings and connections.
 
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::io;
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 use halfop_irc::{Client, Login, Moment, Output};
 use halfop_link::{Cause, NetworkSettings, Notice, Password, State};
 
+use super::absence::Absence;
 use super::encryption::Way;
 use super::{
     ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, WindowId, chats,
@@ -24,8 +26,17 @@ impl Hub {
         // The names of the history follow the rule that the server named last.
         let stored = self.store.network(&settings.name)?;
         client.assume(stored.case_mapping);
+        let mut chats = chats::load(&self.store, &settings.name, &client, self.now)?;
+        if stored.online_until > 0 {
+            let last = chats.iter().map(|chat| chat.last_time).max().unwrap_or_default();
+            let since = if stored.is_online { last } else { 0 }.max(stored.online_until);
+            let absence = Absence { since, is_crash: stored.is_online };
+            for chat in chats.iter_mut().filter(|chat| client.wants(&chat.chat.name)) {
+                chat.absence = Some(absence);
+            }
+        }
         Ok(NetworkState {
-            chats: chats::load(&self.store, &settings.name, &client, self.now)?,
+            chats,
             settings,
             client,
             state: State::Offline,
@@ -39,6 +50,8 @@ impl Hub {
             asker: None,
             attempts: 0,
             online: None,
+            heard: None,
+            noted: None,
             next_attempt: None,
             offline_until: stored.offline_until,
         })
@@ -411,8 +424,10 @@ impl Hub {
 
     fn open(&mut self, index: usize, connection: ConnectionId, login: Option<Login>) {
         let way = self.way(index);
+        let first = self.first_channels(index);
         let network = &mut self.networks[index];
         network.client.set_settings(client_settings(&network.settings, login));
+        network.client.join_first(first);
         network.way = way.clone();
         network.rule = None;
         let name = &network.settings.name;
@@ -420,6 +435,16 @@ impl Hub {
         let text = if tls { "with TLS" } else { "without encryption" };
         tracing::info!("{name}: connecting to {host} on port {port} {text}");
         self.effects.push_back(Effect::Open { connection, host, port, tls });
+    }
+
+    /// The channels that a window waits for, and then those that the user read last.
+    fn first_channels(&self, index: usize) -> Vec<String> {
+        let network = &self.networks[index];
+        let wishes = self.wishes.iter().filter(|wish| wish.network == network.settings.name);
+        let mut chats: Vec<_> = network.chats.iter().map(|chat| &chat.chat).collect();
+        chats.sort_by_key(|chat| Reverse(chat.seen));
+        let chats = chats.into_iter().map(|chat| &chat.name);
+        wishes.map(|wish| &wish.channel).chain(chats).cloned().collect()
     }
 
     /// The answer to [`Effect::LoadPassword`].
@@ -467,6 +492,7 @@ impl Hub {
         if let Some(index) = self.find_connection(connection) {
             self.networks[index].client.receive(bytes, now);
             self.take(index, now);
+            self.is_online(index, now);
         }
     }
 
@@ -475,6 +501,8 @@ impl Hub {
         self.now = now;
         let Some(index) = self.find_connection(connection) else { return };
         self.renew_rule(index, now);
+        let heard = self.networks[index].heard.unwrap_or(now.time.as_millisecond());
+        self.goes_offline(index, heard);
         let network = &mut self.networks[index];
         let reason = if network.way.is_encrypted && !network.settings.tls {
             // The user expects a connection without encryption, and another reason would only confuse.
@@ -556,6 +584,7 @@ impl Hub {
     pub(super) fn disconnect(&mut self, index: usize, now: Moment) {
         if self.networks[index].connection.is_some() {
             self.renew_rule(index, now);
+            self.goes_offline(index, now.time.as_millisecond());
         }
         let network = &mut self.networks[index];
         network.next_attempt = None;

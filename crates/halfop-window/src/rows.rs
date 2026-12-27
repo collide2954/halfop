@@ -218,7 +218,7 @@ impl Rows {
                 state.writer = None;
                 return place + people.len();
             }
-            Item::Line(line) => (note(line), false),
+            Item::Line(line) => (note(line, view.clock), false),
             Item::Problem { text, .. } => (text.clone(), true),
         };
         self.list.push(Row::Note { time: shown_time, exact_time, text, is_problem, is_start });
@@ -365,7 +365,7 @@ fn names(people: &[&Line]) -> String {
     parts.join(", ")
 }
 
-fn note(line: &Line) -> String {
+fn note(line: &Line, clock: &Clock) -> String {
     let fill = |text: String| text.replace("{nick}", &line.nick);
     match &line.kind {
         Kind::Kick { who } => {
@@ -377,6 +377,7 @@ fn note(line: &Line) -> String {
         Kind::Topic => {
             fill(gettext("{nick} changed the topic: {topic}")).replace("{topic}", &line.text)
         }
+        Kind::Absence { since, is_one } => absence(*since, line.time, *is_one, clock),
         Kind::File => {
             let text =
                 gettext("{nick} offers the file {file}. Halfop does not take files directly");
@@ -384,6 +385,26 @@ fn note(line: &Line) -> String {
         }
         _ => line.text.clone(),
     }
+}
+
+/// A text such as "You were offline from 23:10 to 08:05".
+fn absence(since: i64, until: i64, is_one: bool, clock: &Clock) -> String {
+    let (start, end) = (clock.day_and_minute(since), clock.day_and_minute(until));
+    if start == end {
+        return gettext("You were offline for a moment");
+    }
+    let mut from = clock.minute(since);
+    if start.0 != end.0 {
+        // Translators: The start of an absence on an earlier day, such as "26 Dec, 23:10".
+        let text = gettext("{day}, {time}");
+        from = text.replace("{day}", &clock.short(since, until)).replace("{time}", &from);
+    }
+    let text = if is_one {
+        gettext("You were offline from {start} to {end}")
+    } else {
+        gettext("You were offline several times between {start} and {end}")
+    };
+    text.replace("{start}", &from).replace("{end}", &clock.minute(until))
 }
 
 /// The part of a list with `count` values that changed: where it starts, how many old values go, and the new ones.
@@ -604,6 +625,19 @@ mod tests {
                 "||Not sent",
             ]
         );
+    }
+
+    #[test]
+    fn an_absence_says_from_when_to_when() {
+        let absence = |minutes, is_one| {
+            let kind = Kind::Absence { since: START - minutes * MINUTE, is_one };
+            show(&[line(1, 0, "", kind, "")], None, &[]).remove(0)
+        };
+        assert_eq!(absence(74, true), "20:14||You were offline from 19:00 to 20:14");
+        assert_eq!(absence(24 * 60, true), "20:14||You were offline from 27 Dec, 20:14 to 20:14");
+        let several = "20:14||You were offline several times between 27 Dec, 19:14 and 20:14";
+        assert_eq!(absence(25 * 60, false), several);
+        assert_eq!(absence(0, true), "20:14||You were offline for a moment");
     }
 
     #[test]

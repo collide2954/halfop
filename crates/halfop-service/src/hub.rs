@@ -17,6 +17,7 @@ use crate::notifications::{Change, Notifications, Subject};
 use crate::settings::SettingsFile;
 use crate::store::{EncryptionRule, Store, is_damage};
 
+mod absence;
 mod chats;
 mod encryption;
 mod networks;
@@ -152,6 +153,10 @@ struct NetworkState {
     attempts: u32,
     /// When the network came online.
     online: Option<Moment>,
+    /// When the server wrote last, in milliseconds since 1970.
+    heard: Option<i64>,
+    /// When the history got to know last that the user is online.
+    noted: Option<Instant>,
     /// When the next attempt starts.
     next_attempt: Option<Instant>,
     /// The user disconnected the network until this time, in seconds since 1970. [`i64::MAX`] stands for
@@ -489,6 +494,7 @@ impl Hub {
         for index in 0..self.networks.len() {
             self.take(index, now);
             self.renew_rule(index, now);
+            self.goes_offline(index, now.time.as_millisecond());
         }
         // The messages are worth more than the last room on the disk.
         self.write_held();
@@ -577,6 +583,7 @@ impl Hub {
             }
             Event::Members { channel } => self.members_changed(index, &channel, now),
             Event::Line { chat, line } if self.is_late_copy(index, &chat, &line) => {}
+            Event::Line { chat, line } if self.is_return(index, &chat, &line) => {}
             Event::Line { chat, line } if line.is_service => {
                 self.service_line(index, &chat, line, now);
             }
@@ -587,18 +594,7 @@ impl Hub {
             Event::Sent { ticket, id } => self.sent(index, ticket, id.as_deref()),
             Event::NotSent { ticket, failure } => self.not_sent(index, ticket, failure, now),
             Event::Server { text } => {
-                let line = halfop_irc::Line {
-                    time: now.time,
-                    id: None,
-                    nick: String::new(),
-                    account: None,
-                    kind: halfop_irc::Kind::Notice,
-                    text,
-                    is_own: false,
-                    is_old: false,
-                    is_service: false,
-                };
-                self.line(index, "", line, Kind::Server, now);
+                self.line(index, "", server_line(text, now), Kind::Server, now);
             }
             Event::MustEncrypt { port } => self.must_encrypt(index, port, now),
             Event::OnlyEncrypted { seconds } => self.only_encrypted(index, seconds, now),
@@ -698,6 +694,21 @@ fn client_settings(settings: &NetworkSettings, login: Option<Login>) -> Settings
         uses_nickserv: has_nickserv(&settings.host),
         channels: settings.channels.clone(),
         version: Some(PROGRAM.to_owned()),
+    }
+}
+
+/// A line that nobody wrote.
+const fn server_line(text: String, now: Moment) -> halfop_irc::Line {
+    halfop_irc::Line {
+        time: now.time,
+        id: None,
+        nick: String::new(),
+        account: None,
+        kind: halfop_irc::Kind::Notice,
+        text,
+        is_own: false,
+        is_old: false,
+        is_service: false,
     }
 }
 

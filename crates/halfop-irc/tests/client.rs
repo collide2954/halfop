@@ -931,3 +931,17 @@ fn an_offered_file_is_a_line_with_its_name() {
     assert_eq!(world.texts(), names.map(|name| format!("ben ben {name}")));
     assert_eq!(world.sent, [""; 0], "the client asks for nothing");
 }
+
+#[test]
+fn the_important_channels_come_first() {
+    let mut settings = Settings::new("ada");
+    settings.channels = ["#a", "#b", "#c", "#d"].map(str::to_owned).to_vec();
+    let mut world = World::new(settings);
+    let first = ["#other", "#D", "#b"].map(str::to_owned).to_vec();
+    world.act(|client, _| client.join_first(first));
+    world.receive(":irc.test CAP * LS :");
+    world.sent.clear();
+    world.welcome("ada");
+    assert_eq!(world.sent, ["JOIN #d,#b,#a,#c"]);
+    assert_eq!(world.client.wanted(), ["#a", "#b", "#c", "#d"], "the settings keep their order");
+}

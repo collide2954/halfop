@@ -1,5 +1,6 @@
 //! The history on the disk.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io;
@@ -156,11 +157,15 @@ pub struct NewLine<'a> {
 }
 
 /// What the history knows about a network, apart from its chats.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoredNetwork {
     pub case_mapping: CaseMapping,
     /// Seconds since 1970.
     pub offline_until: i64,
+    /// When the user was on the network last, in milliseconds since 1970.
+    pub online_until: i64,
+    /// Halfop ended while the user was online, so it had no time for a goodbye.
+    pub is_online: bool,
 }
 
 /// The result of a repair.
@@ -308,18 +313,33 @@ impl Store {
     pub fn network(&self, name: &str) -> Result<StoredNetwork> {
         let stored = self
             .database
-            .prepare_cached("SELECT case_mapping, offline_until FROM network WHERE name = ?1")?
+            .prepare_cached(
+                "SELECT case_mapping, offline_until, online_until, is_online FROM network
+                 WHERE name = ?1",
+            )?
             .query_row([name], |row| {
                 let case_mapping = match row.get(0)? {
                     1 => CaseMapping::Ascii,
                     2 => CaseMapping::StrictRfc1459,
                     _ => CaseMapping::Rfc1459,
                 };
-                Ok(StoredNetwork { case_mapping, offline_until: row.get(1)? })
+                Ok(StoredNetwork {
+                    case_mapping,
+                    offline_until: row.get(1)?,
+                    online_until: row.get(2)?,
+                    is_online: row.get(3)?,
+                })
             })
             .optional()?;
-        Ok(stored
-            .unwrap_or(StoredNetwork { case_mapping: CaseMapping::default(), offline_until: 0 }))
+        Ok(stored.unwrap_or_default())
+    }
+
+    /// Notes when the user was on a network last, in milliseconds since 1970.
+    pub fn set_online(&self, network: &str, until: i64, is_online: bool) -> Result<()> {
+        self.database
+            .prepare_cached("UPDATE network SET online_until = ?2, is_online = ?3 WHERE name = ?1")?
+            .execute(params![network, until, is_online])?;
+        Ok(())
     }
 
     pub fn set_offline_until(&self, network: &str, until: i64) -> Result<()> {
@@ -865,7 +885,7 @@ fn read_chat(row: &Row<'_>) -> Result<StoredChat> {
 }
 
 /// The numbers are in the database, so they never change. The kinds up to 2 count as unread, and 12 too.
-const fn kind_to_number(kind: &Kind) -> (i64, Option<&String>) {
+fn kind_to_number(kind: &Kind) -> (i64, Option<Cow<'_, str>>) {
     match kind {
         Kind::Message => (0, None),
         Kind::Action => (1, None),
@@ -874,12 +894,15 @@ const fn kind_to_number(kind: &Kind) -> (i64, Option<&String>) {
         Kind::Leave => (4, None),
         Kind::Quit => (5, None),
         Kind::Nick => (6, None),
-        Kind::Kick { who } => (7, Some(who)),
+        Kind::Kick { who } => (7, Some(who.into())),
         Kind::Mode => (8, None),
         Kind::Topic => (9, None),
         Kind::Server => (10, None),
         Kind::Service => (11, None),
         Kind::File => (12, None),
+        Kind::Absence { since, is_one } => {
+            (if *is_one { 13 } else { 14 }, Some(since.to_string().into()))
+        }
     }
 }
 
@@ -897,6 +920,10 @@ fn number_to_kind(number: i64, who: Option<String>) -> Kind {
         10 => Kind::Server,
         11 => Kind::Service,
         12 => Kind::File,
+        13 | 14 => {
+            let since = who.and_then(|since| since.parse().ok()).unwrap_or_default();
+            Kind::Absence { since, is_one: number == 13 }
+        }
         _ => Kind::Message,
     }
 }
@@ -1251,6 +1278,8 @@ mod tests {
             Kind::Topic,
             Kind::Server,
             Kind::File,
+            Kind::Absence { since: 1_800_000_000_000, is_one: true },
+            Kind::Absence { since: 1_800_000_000_000, is_one: false },
         ];
         for (time, kind) in (0..).zip(&kinds) {
             assert_eq!(kind.is_text(), [0, 1, 2, 12].contains(&kind_to_number(kind).0));

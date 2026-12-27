@@ -513,6 +513,13 @@ pub enum Kind {
     Service,
     /// Someone offers a file, which Halfop does not take. The text is its name.
     File,
+    /// The user was not in the channel until the time of the line.
+    Absence {
+        /// Milliseconds since 1970.
+        since: i64,
+        /// Without a line in between, several absences share one.
+        is_one: bool,
+    },
 }
 
 impl Kind {

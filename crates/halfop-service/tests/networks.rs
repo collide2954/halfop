@@ -5,7 +5,7 @@ mod world;
 
 use std::fs;
 
-use halfop_link::{Cause, NetworkSettings, Notice, Password, Request, State, VERSION};
+use halfop_link::{Cause, Kind, Line, NetworkSettings, Notice, Password, Request, State, VERSION};
 use halfop_service::hub::Effect;
 use world::{WINDOW, World, network};
 
@@ -462,4 +462,113 @@ fn a_server_can_end_its_rule() {
     world.request(request);
     assert_eq!(world.problems(), [""; 0]);
     assert_eq!(opened(&world), [(6667, false)]);
+}
+
+/// The absences that a channel shows, in seconds before their lines, with those of its other lines as texts.
+fn absences(world: &mut World, chat: &str) -> Vec<String> {
+    world.effects.clear();
+    let (network, chat) = ("Test".to_owned(), chat.to_owned());
+    world.request(Request::History { network, chat, before: None, limit: 100 });
+    let [Notice::History { lines, .. }] = world.notices()[..] else {
+        panic!("{:?}", world.effects)
+    };
+    let text = |line: &Line| match &line.kind {
+        Kind::Absence { since, is_one } => {
+            let seconds = (line.time - since) / 1000;
+            if *is_one { format!("{seconds} s") } else { format!("{seconds} s in parts") }
+        }
+        Kind::Join => format!("{} joined", line.nick),
+        _ => line.text.clone(),
+    };
+    lines.iter().map(text).collect()
+}
+
+/// The connection ends, and the next one begins after this time.
+fn be_away(world: &mut World, seconds: u64) {
+    world.lose();
+    world.milliseconds += seconds * 1000;
+    world.act(|hub, _, now| hub.tick(now));
+    world.accept();
+}
+
+#[test]
+fn a_channel_shows_when_the_user_was_offline() {
+    let mut world = World::online();
+    world.receive(":ben!b@test PRIVMSG #rust :one");
+    // The server wrote last three seconds before Halfop notices the end.
+    world.milliseconds += 3000;
+    be_away(&mut world, 600);
+    assert_eq!(absences(&mut world, "#rust"), ["ada joined", "one", "603 s"]);
+    // Nothing happened in between, so one line is enough.
+    world.milliseconds += 100_000;
+    world.receive(":irc.test PONG irc.test :halfop");
+    be_away(&mut world, 300);
+    let removed = world.notices().iter().any(|notice| matches!(notice, Notice::LineRemoved { .. }));
+    assert!(removed);
+    assert_eq!(absences(&mut world, "#rust"), ["ada joined", "one", "1003 s in parts"]);
+    world.receive(":ben!b@test PRIVMSG #rust :two");
+    be_away(&mut world, 90);
+    let lines = ["ada joined", "one", "1003 s in parts", "two", "90 s"];
+    assert_eq!(absences(&mut world, "#rust"), lines);
+    // A short absence is not worth a line.
+    be_away(&mut world, 30);
+    assert_eq!(absences(&mut world, "#rust")[5..], ["ada joined"]);
+}
+
+#[test]
+fn a_crash_leaves_a_line_even_after_a_short_absence() {
+    let mut world = World::online();
+    world.receive(":ben!b@test PRIVMSG #rust :one");
+    world.receive(":ben!b@test PRIVMSG ada :a word");
+    world.milliseconds += 5000;
+    world.restart();
+    world.accept();
+    assert_eq!(absences(&mut world, "#rust"), ["ada joined", "one", "5 s"]);
+    assert_eq!(absences(&mut world, "ben"), ["a word"], "ben knows that ada was not there");
+}
+
+#[test]
+fn an_absence_starts_at_the_end_of_halfop() {
+    let mut world = World::online();
+    world.receive(":ben!b@test PRIVMSG #rust :one");
+    world.milliseconds += 50_000;
+    world.request(Request::Quit);
+    world.milliseconds += 8 * 3600 * 1000;
+    world.restart();
+    world.accept();
+    // A channel that the user left has no absence.
+    let (network, channel) = ("Test".to_owned(), "#gtk".to_owned());
+    world.request(Request::Join { network, channel });
+    world.receive(":ada!a@test JOIN #gtk");
+    assert_eq!(absences(&mut world, "#rust"), ["ada joined", "one", "28800 s"]);
+    assert_eq!(absences(&mut world, "#gtk"), ["ada joined"]);
+}
+
+#[test]
+fn the_channels_that_the_user_read_last_come_first() {
+    let mut world = World::empty();
+    let channels = ["#rust", "#gtk", "#irc"].map(str::to_owned).to_vec();
+    world.request(Request::AddNetwork {
+        settings: NetworkSettings { channels, ..network() },
+        password: None,
+    });
+    world.accept();
+    for channel in ["#rust", "#gtk", "#irc"] {
+        world.receive(&format!(":ada!a@test JOIN {channel}"));
+        world.receive(&format!(":ben!b@test PRIVMSG {channel} :hello {channel}"));
+    }
+    for channel in ["#rust", "#gtk"] {
+        let line = world.line(channel, &format!("hello {channel}"));
+        let (network, chat) = ("Test".to_owned(), channel.to_owned());
+        world.request(Request::Seen { network, chat, line });
+    }
+    world.restart();
+    world.accept();
+    let joins = world.effects.iter().find_map(|effect| match effect {
+        Effect::Send { bytes, .. } if bytes.starts_with(b"JOIN") => {
+            String::from_utf8(bytes.clone()).ok()
+        }
+        _ => None,
+    });
+    assert_eq!(joins.unwrap(), "JOIN #gtk,#rust,#irc\r\n");
 }
