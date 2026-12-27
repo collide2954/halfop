@@ -552,7 +552,7 @@ const OPEN_EDIT: &[&[&str]] = &[OPEN_MENU[0], &["key", "e"]];
 const OPEN_REMOVE: &[&[&str]] = &[OPEN_MENU[0], &["key", "r"]];
 /// The same with the mouse. After a key, a slow computer shows where the focus is, and a fast one does not.
 const CLICK_REMOVE: &[&[&str]] =
-    &[OPEN_MENU[0], &["mousemove", "110", "217", "click", "1", "mousemove", "1200", "800"]];
+    &[OPEN_MENU[0], &["mousemove", "110", "266", "click", "1", "mousemove", "1200", "800"]];
 /// From the field to the first network, and through its menu to the last pause.
 const PAUSE_WITH_KEYS: [&[&str]; 7] = [
     &["key", "Tab", "Tab", "Tab"],
@@ -734,6 +734,7 @@ fn shortcut_scenes(full: &Scene) -> Vec<Scene> {
             looks: &WIDER,
             steps: &[OPEN_SETTINGS, &["key", "alt+s"], &AWAY],
             preferences: changed.clone(),
+            rest: FOCUS_TIME,
             ..full.clone()
         },
         Scene {
@@ -1846,9 +1847,18 @@ fn channel_scenes(full: &Scene) -> Vec<Scene> {
     const OPEN: &[&str] = &["type", "/list "];
     const ENTER: &[&str] = &["key", "Return"];
     // A space ends the suggestions, so Enter sends the command.
+    let network = "Libera.Chat".to_owned();
+    let command = Request::Say {
+        network: network.clone(),
+        chat: "#fedora".to_owned(),
+        text: "/list ".to_owned(),
+        is_plain: false,
+    };
     let list = Scene {
         name: "channels",
+        looks: LOOKS.first_chunk::<5>().unwrap(),
         steps: const { &[OPEN, ENTER, &AWAY] },
+        asks: vec![command, Request::Channels { network, is_new: false }],
         rest: FOCUS_TIME,
         ..full.clone()
     };
@@ -1867,6 +1877,12 @@ fn channel_scenes(full: &Scene) -> Vec<Scene> {
         },
         Scene { name: "channels-refused", looks: BOTH, listing: Listing::Refused, ..list.clone() },
         Scene { name: "channels-kept", looks: BOTH, listing: Listing::Kept, ..list.clone() },
+        Scene {
+            name: "channels-narrow",
+            looks: NARROW,
+            steps: const { &[OPEN_CHAT[0], OPEN, ENTER, &AWAY] },
+            ..list.clone()
+        },
         list,
     ]
 }
@@ -2018,7 +2034,7 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 let chat = Chat { seen: line, ..chat(&name, "", 0, 0) };
                 vec![Notice::Chat { network, chat }]
             }
-            Request::Say { network, text, .. } if text == "/list" => {
+            Request::Say { network, text, .. } if text.trim() == "/list" => {
                 vec![Notice::ShowChannels { network, search: String::new() }]
             }
             Request::Channels { network, .. } => list(&network, scene.listing),

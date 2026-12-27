@@ -16,6 +16,7 @@ Halfop is at an early stage and has no release yet. This works today:
 - A [peek](docs/peek.md) at a chat, which stays unread
 - [Settings](docs/settings.md) for keywords, colors, shortcuts and the size of the text
 - A menu for each [message](docs/messages.md), and a copy of several messages with their times and nicks
+- A [list of all public channels](docs/list.md) of a network, and links to channels in a browser
 - A new connection after sleep or a lost network
 - Away for others while the screen is locked
 
