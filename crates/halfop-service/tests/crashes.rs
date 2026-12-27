@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -137,7 +137,8 @@ impl Stage {
     }
 
     async fn with(restarts: u32, knows_unit: bool) -> Self {
-        let folder = tempfile::tempdir().unwrap();
+        // The program can only have a second name in its own file system.
+        let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let settings = r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>
             <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
         fs::write(folder.path().join("bus.conf"), settings).unwrap();
@@ -161,13 +162,12 @@ impl Stage {
             .build()
             .await
             .unwrap();
-        // The window is a script beside the program.
-        let copy = folder.path().join("halfop-service");
-        fs::copy(env!("CARGO_BIN_EXE_halfop-service"), copy).unwrap();
-        let window = folder.path().join("halfop");
-        let script = "#!/bin/sh\necho \"$*|$XDG_ACTIVATION_TOKEN\" > \"${0%/*}/opened\"\n";
-        fs::write(&window, script).unwrap();
-        fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).unwrap();
+        // Links, because a program cannot start while somebody writes it. Another test that starts a program at the same
+        // moment would keep a new file open for a while.
+        let part = |name: &str| folder.path().join(name);
+        fs::hard_link(env!("CARGO_BIN_EXE_halfop-service"), part("halfop-service")).unwrap();
+        let window = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/window.sh");
+        symlink(window, part("halfop")).unwrap();
         Self { folder, address, session, calls, _bus: Running(bus) }
     }
 
