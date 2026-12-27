@@ -16,9 +16,10 @@ use crate::notifications::plain;
 /// A window never shows more hits at once.
 const MOST_HITS: usize = 200;
 /// The time after which a search shows what it has. The next one continues there.
-const PATIENCE: Duration = Duration::from_millis(500);
-/// A long text needs only some of its parts for the index, because each hit is compared with the whole text.
-const MOST_PARTS: usize = 16;
+const PATIENCE: Duration = Duration::from_millis(150);
+/// A long text needs only some of its parts for the index, because each hit is compared with the whole text. The index
+/// reads the lines of all parts, so more of them take longer than the comparison of some lines that do not fit.
+const MOST_PARTS: usize = 3;
 /// The search names at most so many chats or months to the index. More of them are compared line by line.
 const MOST_KEYS: usize = 240;
 
@@ -174,7 +175,7 @@ impl Filter {
     }
 
     /// The first and the last ID of the lines in this time, with other lines between them. Most lines are in the order
-    /// of their time, so these IDs leave out most of the history.
+    /// of their time, so these IDs leave out most of the history. A time without a start or an end needs only one.
     fn ids(&self, database: &Connection) -> Result<(i64, i64)> {
         let (mut first, mut last) = (i64::MIN, i64::MAX);
         if self.start == i64::MIN && self.end == i64::MAX {
@@ -188,9 +189,17 @@ impl Filter {
         let Some(months) = months(start.max(self.start), self.end) else {
             return Ok((first, last));
         };
-        (first, last) = (i64::MAX, i64::MIN);
+        let mut ends = Vec::new();
+        if self.start != i64::MIN {
+            first = i64::MAX;
+            ends.push(("ASC", &mut first));
+        }
+        if self.end != i64::MAX {
+            last = i64::MIN;
+            ends.push(("DESC", &mut last));
+        }
         for month in months {
-            for (order, end) in [("ASC", &mut first), ("DESC", &mut last)] {
+            for (order, end) in &mut ends {
                 let id: Option<i64> = database
                     .prepare_cached(&format!(
                         "SELECT rowid FROM search WHERE search MATCH ?1 ORDER BY rowid {order} LIMIT 1"
@@ -198,7 +207,7 @@ impl Filter {
                     .query_row([quote(&key("month", &month))], |row| row.get(0))
                     .optional()?;
                 if let Some(id) = id {
-                    *end = if order == "ASC" { id.min(*end) } else { id.max(*end) };
+                    **end = if *order == "ASC" { id.min(**end) } else { id.max(**end) };
                 }
             }
         }
@@ -279,9 +288,10 @@ impl Store {
             return Ok(Found::default());
         }
         let limit = usize::try_from(limit).unwrap_or(MOST_HITS).clamp(1, MOST_HITS);
-        let started = Instant::now();
         let mut found = Found::default();
         let (first, last) = filter.ids(&self.database)?;
+        // Only the lines count, so each part of a long search has more than one.
+        let started = Instant::now();
         let last = before.map_or(last, |before| last.min(before.saturating_sub(1)));
         let source = if question.is_some() {
             "search CROSS JOIN line ON line.id = search.rowid

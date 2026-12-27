@@ -98,8 +98,13 @@ fn a_long_history_stays_fast() {
         );
     }
     let reader = store.reader().unwrap().unwrap();
-    let sample =
-        reader.search(&Query { start: Some(START), ..Query::default() }, None, 200).unwrap();
+    let sample = reader
+        .search(
+            &Query { place: Some(("Test".to_owned(), "#channel1".to_owned())), ..Query::default() },
+            None,
+            200,
+        )
+        .unwrap();
     let texts: Vec<_> = sample.hits.iter().map(|hit| hit.line.text.clone()).collect();
     let word = |number: usize| texts[number].split(' ').next().unwrap().to_owned();
     let text = |text: &str| Term::Text(text.to_owned());
@@ -114,14 +119,22 @@ fn a_long_history_stays_fast() {
         ("a rare part in a quiet chat", vec![text("qzx")], quiet),
         ("a common part of a rare person", vec![text("the"), Term::Nick(word(150))], None),
         ("mentions", vec![Term::Mention], None),
+        ("only a time", Vec::new(), None),
         ("two letters of a person", vec![text("qz"), Term::Nick(word(3))], None),
     ];
     let end = START + i64::try_from(count).unwrap() * STEP / 10;
     let mut slow = Vec::new();
     for (name, wanted, place) in queries {
         for end in [None, Some(end)] {
-            let query =
-                Query { wanted: wanted.clone(), place: place.clone(), end, ..Query::default() };
+            // A start before the first line makes the search look for it.
+            let start = wanted.is_empty().then_some(START + 1);
+            let query = Query {
+                wanted: wanted.clone(),
+                place: place.clone(),
+                start,
+                end,
+                ..Query::default()
+            };
             let start = Instant::now();
             let found = reader.search(&query, None, 100).unwrap();
             let time = start.elapsed();
