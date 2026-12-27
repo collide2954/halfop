@@ -24,6 +24,8 @@ pub enum Action {
     Connect,
     LogIn,
     EditNick,
+    /// Joins the channels without a login.
+    JoinAnyway,
     /// Shows what is wrong in the settings file.
     ShowMistake,
 }
@@ -35,6 +37,7 @@ impl Action {
             Self::Connect => gettext("Connect"),
             Self::LogIn => gettext("Log In…"),
             Self::EditNick => gettext("Edit…"),
+            Self::JoinAnyway => gettext("Join Anyway"),
             Self::ShowMistake => gettext("Show"),
         }
     }
@@ -49,10 +52,14 @@ impl Problem {
         Self { text, icon: Some("dialog-warning-symbolic"), action }
     }
 
-    /// Why a network is not online.
+    /// Why a network is not online, or not in its channels.
     pub fn of(network: &Network, clock: &Clock) -> Option<Self> {
         let because = |text: String, reason: &str| text.replace("{reason}", reason);
         let (text, action) = match &network.state {
+            State::Online if network.misses_login => {
+                let text = gettext("NickServ does not confirm your login, so your channels wait");
+                (text, Some(Action::JoinAnyway))
+            }
             State::Online => return None,
             State::Offline => {
                 let text = network.offline_until.map_or_else(
@@ -185,6 +192,7 @@ mod tests {
             account: None,
             state,
             offline_until,
+            misses_login: false,
             chats: Vec::new(),
         };
         Problem::of(&network, &Clock { zone: glib::TimeZone::utc(), has_24_hours })
@@ -204,6 +212,22 @@ mod tests {
             );
         }
         assert_eq!(problem(State::Online, None, true), None);
+    }
+
+    #[test]
+    fn a_login_without_an_answer_leaves_the_channels_to_the_user() {
+        let network = Network {
+            name: "Test".to_owned(),
+            nick: "ada".to_owned(),
+            account: Some("ada".to_owned()),
+            state: State::Online,
+            offline_until: None,
+            misses_login: true,
+            chats: Vec::new(),
+        };
+        let clock = Clock { zone: glib::TimeZone::utc(), has_24_hours: true };
+        let action = Problem::of(&network, &clock).and_then(|problem| problem.action);
+        assert_eq!(action, Some(Action::JoinAnyway));
     }
 
     #[test]

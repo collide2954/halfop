@@ -35,9 +35,17 @@ pub struct Notification {
     pub title: String,
     /// The text without styles. It is not markup yet.
     pub body: String,
-    /// The buttons of a chat are "Mark as Read" and "Mute for an hour".
-    pub has_buttons: bool,
+    pub buttons: Buttons,
     pub has_sound: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Buttons {
+    None,
+    /// "Mark as Read" and "Mute for an hour".
+    Chat,
+    /// "Join Anyway".
+    Login,
 }
 
 /// Something that the desktop does.
@@ -57,6 +65,7 @@ pub enum Click {
     },
     MarkAsRead,
     Mute,
+    JoinAnyway,
 }
 
 #[derive(Debug)]
@@ -71,6 +80,8 @@ enum News {
     Away {
         reason: String,
     },
+    /// The network does not confirm the login.
+    Unanswered,
     Refused {
         cause: Cause,
         reason: String,
@@ -81,7 +92,7 @@ impl News {
     const fn line(&self) -> Option<i64> {
         match self {
             Self::Message { line, .. } => Some(*line),
-            Self::Away { .. } | Self::Refused { .. } => None,
+            Self::Away { .. } | Self::Unanswered | Self::Refused { .. } => None,
         }
     }
 }
@@ -172,6 +183,18 @@ impl Notifications {
         if is_online {
             entry.due.get_or_insert(now + AWAY_TIME);
         }
+        // Without a connection, its button can do nothing.
+        if entry.shown.take_if(|news| matches!(news, News::Unanswered)).is_some() {
+            let subject = entry.subject.clone();
+            self.changes.push_back(Change::Remove(subject));
+        }
+    }
+
+    /// The network does not confirm the login, so the channels wait for the user.
+    pub fn unanswered(&mut self, network: &str, now: Instant) {
+        let entry = self.entry(Subject::network(network));
+        entry.waiting = Some(News::Unanswered);
+        entry.due = Some(now);
     }
 
     /// The network waits for a decision of the user.
@@ -271,6 +294,10 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
             format!("{network} is unreachable"),
             format!("{}. Halfop keeps trying.", reason.trim_end_matches('.')),
         ),
+        News::Unanswered => (
+            format!("{network} does not confirm your login"),
+            "Your channels wait, because others could see your address there.".to_owned(),
+        ),
         News::Refused { cause, reason } => {
             let title = match cause {
                 Cause::Login => format!("Cannot log in to {network}"),
@@ -280,8 +307,12 @@ fn notification(network: &str, news: &News, has_sound: bool) -> Notification {
             (title, reason.clone())
         }
     };
-    let has_buttons = matches!(news, News::Message { .. });
-    Notification { title, body, has_buttons, has_sound }
+    let buttons = match news {
+        News::Message { .. } => Buttons::Chat,
+        News::Unanswered => Buttons::Login,
+        News::Away { .. } | News::Refused { .. } => Buttons::None,
+    };
+    Notification { title, body, buttons, has_sound }
 }
 
 /// The text of a message without the codes of IRC for styles and colors.

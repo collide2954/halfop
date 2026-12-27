@@ -10,6 +10,7 @@ mod delivery;
 mod event;
 mod line;
 mod message;
+mod nickserv;
 mod outbox;
 mod receive;
 mod registration;

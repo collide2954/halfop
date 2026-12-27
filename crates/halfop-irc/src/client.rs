@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::delivery::Deliveries;
+use crate::nickserv::ServiceLogin;
 use crate::outbox::Outbox;
 use crate::registration::Registration;
 use crate::{CaseMapping, Channel, Event, Lines, Message, Settings, Support};
@@ -42,6 +43,7 @@ pub enum Output {
 pub struct Client {
     pub(crate) settings: Settings,
     pub(crate) registration: Registration,
+    pub(crate) service_login: ServiceLogin,
     pub(crate) support: Support,
     pub(crate) nick: String,
     /// The user and the host of the client as others see them, such as `~ada@example.org`.
@@ -79,6 +81,7 @@ impl Client {
             deliveries: Deliveries::default(),
             settings,
             registration: Registration::default(),
+            service_login: ServiceLogin::default(),
             support: Support::default(),
             address: None,
             channels: BTreeMap::new(),
@@ -129,6 +132,7 @@ impl Client {
 
     fn reset(&mut self) {
         self.registration = Registration::default();
+        self.service_login = ServiceLogin::default();
         // The names in the program that uses the client still follow the rule of this server.
         self.support = Support {
             case_mapping: self.support.case_mapping,
@@ -165,6 +169,7 @@ impl Client {
     pub fn tick(&mut self, now: Moment) {
         self.flush(now.at);
         self.check_deliveries(now.at);
+        self.check_nickserv(now.at);
         if let Some(asked) = self.asked {
             if now.at.duration_since(asked) >= PATIENCE {
                 self.asked = None;
@@ -194,7 +199,8 @@ impl Client {
             Some(asked) => Some(asked + PATIENCE),
             None => self.heard.map(|heard| heard + QUIET),
         };
-        [quiet, self.outbox.next(), self.deliveries.next()].into_iter().flatten().min()
+        let others = [self.outbox.next(), self.deliveries.next(), self.service_login.next_tick()];
+        others.into_iter().chain([quiet]).flatten().min()
     }
 
     pub fn is_online(&self) -> bool {

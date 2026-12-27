@@ -458,6 +458,7 @@ mod tests {
             account: None,
             state: State::Online,
             offline_until: None,
+            misses_login: false,
             chats: vec![
                 Chat { unread: 9, ..chat("") },
                 Chat { unread: 5, mentions: 2, ..chat("#rust") },
@@ -485,6 +486,7 @@ mod tests {
             account: None,
             state: State::Online,
             offline_until: None,
+            misses_login: false,
             chats: vec![chat(""), chat("#rust"), chat("#gtk")],
         };
         let place = |chat: &str| Place { network: "Test".to_owned(), chat: chat.to_owned() };

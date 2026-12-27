@@ -322,6 +322,7 @@ impl Hub {
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
             Request::Quit => self.quit(now),
             Request::Connect { ref network }
+            | Request::JoinAnyway { ref network }
             | Request::Disconnect { ref network, .. }
             | Request::Join { ref network, .. }
             | Request::Close { ref network, .. }
@@ -341,6 +342,10 @@ impl Hub {
         let result = match request {
             Request::Connect { .. } => {
                 self.connect_by_hand(window, index, now);
+                Ok(())
+            }
+            Request::JoinAnyway { .. } => {
+                self.join_anyway(index, now);
                 Ok(())
             }
             Request::Disconnect { until, .. } => {
@@ -568,6 +573,18 @@ impl Hub {
                 self.line(index, "", line, Kind::Server, now);
             }
             Event::Refused { code, chat, text } => self.refused(index, code, &chat, text),
+            Event::LoggedIn => {
+                let name = &self.networks[index].settings.name;
+                tracing::info!("{name}: logged in");
+                self.notifications.remove(&Subject::network(name));
+                self.show_network(index);
+            }
+            Event::LoginUnanswered => {
+                let name = &self.networks[index].settings.name;
+                tracing::warn!("{name}: no answer to the login, so the channels wait");
+                self.notifications.unanswered(name, now.at);
+                self.show_network(index);
+            }
             Event::LoginRefused { code, text } => {
                 let name = &self.networks[index].settings.name;
                 let code = code.map_or_else(|| "no login".to_owned(), |code| code.to_string());
@@ -629,9 +646,17 @@ impl NetworkState {
             account: self.settings.account.clone(),
             state: self.state.clone(),
             offline_until: is_paused.then_some(self.offline_until),
+            misses_login: self.client.misses_login(),
             chats: self.chats.iter().map(|chat| chat.chat.clone()).collect(),
         }
     }
+}
+
+/// Whether a network takes logins only through `NickServ`. Elsewhere, a stranger could have that nick,
+/// so a password never goes there by itself.
+fn has_nickserv(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.strip_suffix("oftc.net").is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 fn client_settings(settings: &NetworkSettings, login: Option<Login>) -> Settings {
@@ -640,6 +665,7 @@ fn client_settings(settings: &NetworkSettings, login: Option<Login>) -> Settings
         second_nick: settings.second_nick.clone(),
         real_name: settings.real_name.clone(),
         login,
+        uses_nickserv: has_nickserv(&settings.host),
         channels: settings.channels.clone(),
         version: Some(PROGRAM.to_owned()),
     }

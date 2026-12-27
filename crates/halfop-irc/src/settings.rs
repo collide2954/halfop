@@ -6,6 +6,9 @@ pub struct Settings {
     pub second_nick: Option<String>,
     pub real_name: Option<String>,
     pub login: Option<Login>,
+    /// The login goes to `NickServ` if the server offers no SASL. This is only safe on a network that
+    /// keeps this nick for its services.
+    pub uses_nickserv: bool,
     /// The channels to join after each connection.
     pub channels: Vec<String>,
     /// The answer to a question for the version of the client.
@@ -19,6 +22,7 @@ impl Settings {
             second_nick: None,
             real_name: None,
             login: None,
+            uses_nickserv: false,
             channels: Vec::new(),
             version: None,
         }

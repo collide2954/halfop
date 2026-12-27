@@ -564,6 +564,7 @@ mod tests {
             account: None,
             state: State::Online,
             offline_until: None,
+            misses_login: false,
             chats: vec![chat("ben", 0), chat("#rust", 700), chat("", 0)],
         }
     }

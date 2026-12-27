@@ -30,7 +30,7 @@ impl Client {
                 self.handle_refused_nick(message);
             }
             // OFTC and others accept a login only after the connection.
-            "900" if self.is_online() => self.join_refused(now),
+            "900" if self.is_online() => self.has_logged_in(now),
             "465" => self.stop(last(message)),
             "BATCH" => self.handle_batch(message),
             "JOIN" => self.handle_join(message, now),
@@ -98,14 +98,14 @@ impl Client {
 
     fn finish_registration(&mut self, now: Moment) {
         // The end of the message of the day can come again later, after a request for it.
-        if !self.channels.is_empty() {
+        if !self.channels.is_empty() || self.waits_for_nickserv(now) {
             return;
         }
         self.join_later(self.wanted.clone(), now);
     }
 
     /// Tries the channels again that did not let the user in without a login.
-    fn join_refused(&mut self, now: Moment) {
+    pub(crate) fn join_refused(&mut self, now: Moment) {
         let refused = std::mem::take(&mut self.refused);
         self.join_later(refused, now);
     }
@@ -226,7 +226,7 @@ impl Client {
         if !self.support.is_channel(name) {
             // Some networks tell the user about a login only with this mode.
             if self.is_me(name) && has_login_mode(message.param(1)) {
-                self.join_refused(now);
+                self.has_logged_in(now);
             }
             return;
         }
@@ -341,8 +341,11 @@ impl Client {
                 }
             }
         };
-        if is_own && self.confirm(chat, text, message.tag("msgid")) {
+        if is_own && (self.is_login(chat, text) || self.confirm(chat, text, message.tag("msgid"))) {
             return;
+        }
+        if is_notice {
+            self.hear_nickserv(from, text, now);
         }
         self.show(chat, message, kind, text.to_owned(), now);
     }
@@ -367,6 +370,9 @@ impl Client {
                 }
             }
             self.event(Event::Forwarded { from, to });
+            return;
+        }
+        if matches!(number, 401 | 440) && self.misses_nickserv(chat) {
             return;
         }
         let is_chat = message.params.len() > 2

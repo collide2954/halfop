@@ -123,8 +123,10 @@ impl Client {
     fn log_in(&mut self) {
         if self.settings.login.is_none() {
             self.send_now(&Message::new("CAP", ["END"]));
-        } else if self.registration.has("sasl") {
+        } else if self.has_sasl() {
             self.send_now(&Message::new("AUTHENTICATE", ["PLAIN"]));
+        } else if self.settings.uses_nickserv {
+            self.send_now(&Message::new("CAP", ["END"]));
         } else {
             self.refuse_login(None, "The server does not offer a login with SASL");
         }
@@ -149,6 +151,10 @@ impl Client {
             }
             rest = after;
         }
+    }
+
+    pub(crate) fn has_sasl(&self) -> bool {
+        self.registration.has("sasl")
     }
 
     pub(crate) fn finish_login(&mut self) {

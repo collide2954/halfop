@@ -335,6 +335,15 @@ impl Hub {
         self.connect(index, now);
     }
 
+    /// Joins the channels although the network does not confirm the login.
+    pub(super) fn join_anyway(&mut self, index: usize, now: Moment) {
+        let network = &mut self.networks[index];
+        network.client.join_anyway(now);
+        self.notifications.remove(&Subject::network(&network.settings.name));
+        self.take(index, now);
+        self.show_network(index);
+    }
+
     /// Stays offline until this time, or until the user connects again.
     pub(super) fn disconnect_by_hand(&mut self, index: usize, until: Option<i64>, now: Moment) {
         self.disconnect(index, now);

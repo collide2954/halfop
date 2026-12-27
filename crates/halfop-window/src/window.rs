@@ -1138,6 +1138,7 @@ impl Window {
         match action {
             Action::Connect => self.networks.choose(&network.name, Choice::Connect),
             Action::EditNick => self.networks.choose(&network.name, Choice::EditNick),
+            Action::JoinAnyway => self.link.send(Request::JoinAnyway { network: network.name }),
             Action::LogIn => {
                 let link = self.link.clone();
                 let account = network.account.as_ref().unwrap_or(&network.nick);

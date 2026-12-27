@@ -390,6 +390,88 @@ fn a_refused_login_notifies_until_the_user_acts() {
     assert_eq!(changes(&mut world), expected);
 }
 
+/// A network that takes logins only through `NickServ`, which does not answer.
+fn unanswered() -> World {
+    let mut world = World::empty();
+    let settings = NetworkSettings {
+        account: Some("ada".to_owned()),
+        host: "irc.oftc.net".to_owned(),
+        ..network()
+    };
+    world.request(Request::AddNetwork { settings, password: None });
+    let load = login(&world);
+    let password = Password("secret".to_owned());
+    world.act(|hub, _, now| hub.password(load, Ok(Some(password)), now));
+    world.connect();
+    for line in ["CAP * LS :", "001 ada :Welcome", "422 ada :No message"] {
+        world.receive(&format!(":irc.test {line}"));
+    }
+    assert_eq!(world.sent().last().unwrap(), "PRIVMSG NickServ :IDENTIFY secret");
+    wait(&mut world, 30_000);
+    world
+}
+
+const UNANSWERED: &str = "Test does not confirm your login: \
+                          Your channels wait, because others could see your address there.";
+
+fn misses_login(world: &World) -> bool {
+    let mut networks = world.notices().into_iter().filter_map(|notice| match notice {
+        Notice::Network { network } => Some(network.misses_login),
+        _ => None,
+    });
+    networks.next_back().unwrap()
+}
+
+#[test]
+fn a_login_without_an_answer_lets_the_user_join_anyway() {
+    let mut world = unanswered();
+    assert_eq!(world.state(), &State::Online);
+    assert!(misses_login(&world));
+    assert!(!world.sent().iter().any(|line| line.starts_with("JOIN")));
+    assert_eq!(changes(&mut world), [UNANSWERED]);
+    click(&mut world, "", Click::JoinAnyway);
+    assert_eq!(world.sent(), ["JOIN #rust"]);
+    assert!(!misses_login(&world));
+    assert_eq!(changes(&mut world), ["removed "]);
+
+    let mut world = unanswered();
+    world.effects.clear();
+    world.request(Request::JoinAnyway { network: "Test".to_owned() });
+    assert_eq!(world.sent(), ["JOIN #rust"], "the window has the same button");
+}
+
+#[test]
+fn a_late_answer_to_the_login_joins_the_channels() {
+    let mut world = unanswered();
+    world.effects.clear();
+    world.receive(":NickServ MODE ada :+R");
+    assert_eq!(world.sent(), ["JOIN #rust"]);
+    assert!(!misses_login(&world));
+    assert_eq!(changes(&mut world), ["removed "]);
+
+    let mut world = unanswered();
+    world.effects.clear();
+    world.lose();
+    assert_eq!(changes(&mut world), ["removed "], "the button needs a connection");
+}
+
+#[test]
+fn a_password_never_goes_to_a_nick_that_anyone_can_have() {
+    for host in ["irc.test", "notoftc.net", "oftc.net.example.org"] {
+        let mut world = World::empty();
+        let settings =
+            NetworkSettings { account: Some("ada".to_owned()), host: host.to_owned(), ..network() };
+        world.request(Request::AddNetwork { settings, password: None });
+        let load = login(&world);
+        let password = Password("secret".to_owned());
+        world.act(|hub, _, now| hub.password(load, Ok(Some(password)), now));
+        world.connect();
+        world.receive(":irc.test CAP * LS :");
+        assert!(matches!(world.state(), State::Refused { .. }), "{host}");
+        assert!(!world.sent().iter().any(|line| line.contains("secret")), "{host}");
+    }
+}
+
 #[test]
 fn a_closed_chat_and_a_removed_network_take_their_notifications_with_them() {
     let mut world = World::online();

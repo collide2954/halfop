@@ -71,6 +71,7 @@ fn networks(state: State) -> Vec<Network> {
             account: Some("ada".to_owned()),
             state,
             offline_until: None,
+            misses_login: false,
             chats: vec![
                 chat("", "", 0, 0),
                 chat("#fedora", topic, 0, 0),
@@ -85,6 +86,7 @@ fn networks(state: State) -> Vec<Network> {
             account: Some("ada".to_owned()),
             state: State::Online,
             offline_until: None,
+            misses_login: false,
             chats: vec![chat("", "", 0, 0), chat("#debian", "", 3, 0)],
         },
     ]
@@ -777,6 +779,8 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
     let mut paused = networks(State::Offline);
     paused[0].offline_until = Some(START / 1000 + 60 * 60);
     let offline = Scene { members: Vec::new(), looks: BOTH, ..full.clone() };
+    let mut unconfirmed = networks(State::Online);
+    unconfirmed[0].misses_login = true;
     vec![
         Scene {
             name: "outdated",
@@ -832,6 +836,20 @@ fn problem_scenes(full: &Scene) -> Vec<Scene> {
             ..full.clone()
         },
         Scene { name: "refused", networks: networks(refused), looks: ONE, ..offline.clone() },
+        Scene {
+            name: "unconfirmed",
+            networks: unconfirmed.clone(),
+            steps: &[&["mousemove", "935", "71", "click", "1"], &AWAY],
+            asks: vec![Request::JoinAnyway { network: "Libera.Chat".to_owned() }],
+            ..offline.clone()
+        },
+        Scene {
+            name: "narrow-unconfirmed",
+            networks: unconfirmed,
+            looks: NARROW,
+            steps: &OPEN_CHAT,
+            ..offline.clone()
+        },
         // The button leads to the nick in the form of the network.
         Scene {
             name: "refused-nick",

@@ -73,10 +73,15 @@ pub enum Event {
     },
     /// The server refused the login. Another attempt needs other settings.
     LoginRefused {
-        /// Without a number, the server offers no login.
+        /// Without a number, the server offers no login, or a service answered.
         code: Option<u16>,
         text: String,
     },
+    /// A service confirmed the login after the client was online.
+    LoggedIn,
+    /// The service for logins does not answer. The client joins no channels until the answer comes or
+    /// the user decides, because others could see the address of the user there.
+    LoginUnanswered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

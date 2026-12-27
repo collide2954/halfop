@@ -186,6 +186,143 @@ fn a_refused_login_ends_the_connection() {
     assert!(world.is_closed, "a login must not be skipped in silence");
 }
 
+/// A client on a network without SASL, where `NickServ` takes the login.
+fn without_sasl(nick: &str) -> World {
+    let mut settings = Settings::new("ada");
+    settings.channels = vec!["#rust".to_owned()];
+    settings.login = Some(Login { account: "ada".to_owned(), password: "secret".to_owned() });
+    settings.uses_nickserv = true;
+    let mut world = World::new(settings);
+    world.receive(":irc.test CAP * LS :");
+    assert_eq!(world.sent.last().unwrap(), "CAP END");
+    world.sent.clear();
+    world.welcome(nick);
+    world
+}
+
+const LOGIN: &str = "PRIVMSG NickServ :IDENTIFY secret";
+
+fn unanswered(world: &World) -> usize {
+    world.events.iter().filter(|event| **event == Event::LoginUnanswered).count()
+}
+
+#[test]
+fn nickserv_confirms_the_login_before_the_client_joins() {
+    let mut world = without_sasl("ada");
+    assert_eq!(world.sent, [LOGIN]);
+    assert!(world.client.is_joining("#rust"));
+    world.sent.clear();
+    world.receive(":NickServ!services@services.test NOTICE ada :This nickname is registered");
+    assert_eq!(world.sent, [""; 0]);
+    world.receive(":NickServ MODE ada :+R");
+    assert_eq!(world.sent, ["JOIN #rust"]);
+    assert_eq!(world.events.last(), Some(&Event::LoggedIn));
+    world.wait(40);
+    assert_eq!(unanswered(&world), 0);
+}
+
+#[test]
+fn another_nick_names_its_account_in_the_login() {
+    let world = without_sasl("ada_");
+    assert_eq!(world.sent, [format!("{LOGIN} ada")]);
+}
+
+#[test]
+fn a_network_can_log_the_user_in_by_itself() {
+    let mut settings = Settings::new("ada");
+    settings.channels = vec!["#rust".to_owned()];
+    settings.login = Some(Login { account: "ada".to_owned(), password: "secret".to_owned() });
+    settings.uses_nickserv = true;
+    let mut world = World::new(settings);
+    world.receive(":irc.test CAP * LS :");
+    world.receive(":irc.test 001 ada :Welcome");
+    world.receive(":NickServ MODE ada :+R");
+    world.sent.clear();
+    world.receive(":irc.test 422 ada :No message");
+    assert_eq!(world.sent, ["JOIN #rust"]);
+}
+
+#[test]
+fn a_network_with_sasl_needs_no_nickserv() {
+    let mut settings = Settings::new("ada");
+    settings.channels = vec!["#rust".to_owned()];
+    settings.login = Some(Login { account: "ada".to_owned(), password: "secret".to_owned() });
+    settings.uses_nickserv = true;
+    let mut world = World::new(settings);
+    world.receive(":irc.test CAP * LS :sasl");
+    world.receive(":irc.test CAP * ACK :sasl");
+    world.receive("AUTHENTICATE +");
+    world.receive(":irc.test 903 ada :SASL authentication successful");
+    world.sent.clear();
+    world.welcome("ada");
+    assert_eq!(world.sent, ["JOIN #rust"]);
+}
+
+#[test]
+fn a_wrong_password_for_nickserv_ends_the_connection() {
+    for answer in [
+        "Identify failed as ada.  You may have entered an incorrect password.",
+        "Nickname ada is not registered.  The nickname you specify must be a",
+    ] {
+        let mut world = without_sasl("ada");
+        world.receive(&format!(":NickServ!services@services.test NOTICE ada :{answer}"));
+        let text = answer.replace("  ", " ");
+        assert!(world.events.contains(&Event::LoginRefused { code: None, text }));
+        assert!(world.is_closed);
+    }
+}
+
+#[test]
+fn a_silent_nickserv_leaves_the_decision_to_the_user() {
+    let mut world = without_sasl("ada");
+    world.sent.clear();
+    world.wait(29);
+    assert_eq!(unanswered(&world), 0);
+    world.wait(31);
+    assert_eq!(unanswered(&world), 1);
+    assert_eq!(world.sent, [""; 0], "an address must not be visible without a decision");
+    assert!(!world.is_closed);
+    world.act(Client::join_anyway);
+    assert_eq!(world.sent, ["JOIN #rust"]);
+
+    let mut world = without_sasl("ada");
+    world.wait(30);
+    world.sent.clear();
+    world.receive(":NickServ MODE ada :+R");
+    assert_eq!(world.sent, ["JOIN #rust"], "a late answer counts too");
+}
+
+#[test]
+fn absent_services_get_the_login_when_they_return() {
+    let mut world = without_sasl("ada");
+    world.receive(":irc.test 401 ada NickServ :No such nick/channel");
+    assert_eq!(unanswered(&world), 1);
+    for _ in 0..5 {
+        world.receive(":NickServ!services@services.test NOTICE ada :This nickname is registered");
+        world.wait(30);
+    }
+    let attempts = world.sent.iter().filter(|line| *line == LOGIN).count();
+    assert_eq!(attempts, 3, "services count wrong logins");
+}
+
+#[test]
+fn a_login_through_nickserv_never_becomes_a_line() {
+    let mut world = without_sasl("ada");
+    world.events.clear();
+    world.receive(&format!(":ada!~a@home.test {LOGIN}"));
+    assert_eq!(world.lines(), []);
+}
+
+#[test]
+fn a_channel_that_the_user_opened_before_the_login_is_not_joined_again() {
+    let mut world = without_sasl("ada");
+    world.act(|client, now| client.join("#gtk", now));
+    world.receive(":ada!~a@home.test JOIN #gtk");
+    world.sent.clear();
+    world.receive(":NickServ MODE ada :+R");
+    assert_eq!(world.sent, ["JOIN #rust"]);
+}
+
 #[test]
 fn a_password_stays_out_of_the_debug_text() {
     let login = Login { account: "ada".to_owned(), password: "secret".to_owned() };

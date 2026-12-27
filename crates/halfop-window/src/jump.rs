@@ -278,6 +278,7 @@ mod tests {
             name: name.to_owned(),
             state: State::Online,
             offline_until: None,
+            misses_login: false,
             nick: "ada".to_owned(),
             account: None,
             chats,

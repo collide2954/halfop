@@ -230,6 +230,7 @@ mod tests {
             account: None,
             state: State::Online,
             offline_until: None,
+            misses_login: false,
             chats: vec![chat("#rust"), chat("#a{b}"), chat("#A[b]")],
         };
         let mut drafts = Drafts::default();

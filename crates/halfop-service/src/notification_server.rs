@@ -7,7 +7,7 @@ use futures_util::StreamExt as _;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use zbus::{Message, Variant, connection, proxy};
 
-use crate::notifications::{Change, Click, Notification, Subject};
+use crate::notifications::{Buttons, Change, Click, Notification, Subject};
 use crate::run::Input;
 
 /// The name of the desktop file and of the icon.
@@ -19,6 +19,7 @@ const OPEN: &str = "default";
 const SOUND: &str = "message-new-instant";
 const MARK_AS_READ: &str = "mark-as-read";
 const MUTE: &str = "mute";
+const JOIN_ANYWAY: &str = "join-anyway";
 
 #[proxy(
     interface = "org.freedesktop.Notifications",
@@ -122,8 +123,12 @@ async fn show(
     notification: &Notification,
 ) -> zbus::Result<u32> {
     let mut actions = vec![OPEN, "Open"];
-    if notification.has_buttons {
-        actions.extend([MARK_AS_READ, "Mark as Read", MUTE, "Mute for an hour"]);
+    match notification.buttons {
+        Buttons::None => {}
+        Buttons::Chat => {
+            actions.extend([MARK_AS_READ, "Mark as Read", MUTE, "Mute for an hour"]);
+        }
+        Buttons::Login => actions.extend([JOIN_ANYWAY, "Join Anyway"]),
     }
     let mut hints = HashMap::from([("desktop-entry", Variant::from(APP))]);
     if notification.has_sound {
@@ -153,6 +158,7 @@ fn read(shown: &mut HashMap<u32, Shown>, signal: &Message) -> Option<(Subject, C
                 OPEN => Click::Open { token: shown.token.take() },
                 MARK_AS_READ => Click::MarkAsRead,
                 MUTE => Click::Mute,
+                JOIN_ANYWAY => Click::JoinAnyway,
                 _ => return None,
             };
             Some((shown.subject.clone(), click))

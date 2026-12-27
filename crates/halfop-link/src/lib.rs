@@ -62,6 +62,10 @@ pub enum Request {
     Connect {
         network: String,
     },
+    /// Joins the channels of a network that does not confirm the login.
+    JoinAnyway {
+        network: String,
+    },
     /// Connects with another account or password after the server refused the login.
     LogIn {
         network: String,
@@ -348,6 +352,9 @@ pub struct Network {
     /// A network that the user disconnected for a while comes back at this time, in seconds since 1970.
     #[serde(default)]
     pub offline_until: Option<i64>,
+    /// The network did not confirm the login, so the channels wait for [`Request::JoinAnyway`].
+    #[serde(default)]
+    pub misses_login: bool,
     pub chats: Vec<Chat>,
 }
 

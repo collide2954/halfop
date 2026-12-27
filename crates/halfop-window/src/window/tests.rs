@@ -74,6 +74,7 @@ impl Stage {
             account: None,
             state: State::Online,
             offline_until: None,
+            misses_login: false,
             chats: vec![chat(""), Chat { seen: SEEN, ..chat("#fedora") }, chat("#gtk")],
         };
         stage.tell(Notice::Networks { networks: vec![network] });

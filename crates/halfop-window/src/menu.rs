@@ -155,6 +155,7 @@ mod tests {
             account: None,
             state,
             offline_until: None,
+            misses_login: false,
             chats: Vec::new(),
         }
     }

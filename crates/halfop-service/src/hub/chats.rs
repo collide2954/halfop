@@ -277,6 +277,12 @@ impl Hub {
             self.effects.push_back(super::Effect::OpenWindow { subject, line, token });
             return;
         }
+        if click == Click::JoinAnyway {
+            if let Some(index) = self.find(&subject.network) {
+                self.join_anyway(index, now);
+            }
+            return;
+        }
         let Some((index, place)) = self.find_chat(&subject.network, &subject.chat) else { return };
         let chat = &mut self.networks[index].chats[place];
         if click == Click::MarkAsRead {
