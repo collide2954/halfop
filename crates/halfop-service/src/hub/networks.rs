@@ -222,7 +222,11 @@ impl Hub {
         if had_login {
             self.effects.push_back(Effect::DeletePassword { network: name.to_owned() });
         }
-        if deletes_history && let Err(error) = self.store.delete_network(name) {
+        // Without a message, only lines such as those about people who join are left, and nobody can see them again.
+        let is_empty = self.store.messages(name).is_ok_and(|count| count == 0);
+        if (deletes_history || is_empty)
+            && let Err(error) = self.store.delete_network(name)
+        {
             self.store_failed(&error);
         }
         if self.networks.is_empty() {

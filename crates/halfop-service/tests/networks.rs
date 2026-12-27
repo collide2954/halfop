@@ -225,6 +225,18 @@ fn the_history_goes_only_if_the_user_wants_it() {
 }
 
 #[test]
+fn a_network_without_messages_leaves_nothing_behind() {
+    let mut world = World::online();
+    world.receive(":ben!b@test JOIN #rust");
+    assert_eq!(world.history("#rust"), ["ada ", "ben "], "two people joined");
+    // The question to the user says that there are no messages, and does not offer to delete them.
+    world.request(Request::RemoveNetwork { network: name(), deletes_history: false });
+    world.request(Request::AddNetwork { settings: network(), password: None });
+    world.accept();
+    assert_eq!(world.history("#rust"), ["ada "], "the user joined again");
+}
+
+#[test]
 fn a_channel_that_refuses_the_user_stays_and_can_be_closed() {
     let mut world = World::online();
     world.restart();
