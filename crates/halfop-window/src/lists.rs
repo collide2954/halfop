@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib::BoxedAnyObject;
 use gtk::{gio, glib};
-use halfop_link::{Delivery, Kind, Line, Member};
+use halfop_link::{Delivery, Kind, Line, Member, Position};
 
 use crate::color::{self, Theme};
 use crate::rows::{self, Row};
@@ -25,6 +25,15 @@ pub struct List {
     /// Fills one of these rows with its value.
     fill: Option<Fill>,
     selection: Rc<Cell<Option<Selection>>>,
+}
+
+/// A direction in the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// To older messages.
+    Back,
+    /// To newer messages.
+    On,
 }
 
 type Fill = Rc<dyn Fn(&gtk::ListItem)>;
@@ -167,6 +176,27 @@ impl List {
             _ => None,
         };
         rows.filter_map(message).collect()
+    }
+
+    /// The message beside a place in the chat, which can have no message itself.
+    pub fn next_message(&self, place: Position, way: Way) -> Option<Line> {
+        let message = |row: u32| {
+            let object = self.store.item(row).and_downcast::<BoxedAnyObject>()?;
+            match &*object.borrow::<Row>() {
+                Row::Message { line, .. } => {
+                    let is_beside = match way {
+                        Way::Back => line.position() < place,
+                        Way::On => line.position() > place,
+                    };
+                    is_beside.then(|| line.clone())
+                }
+                _ => None,
+            }
+        };
+        match way {
+            Way::Back => (0..self.len()).rev().find_map(message),
+            Way::On => (0..self.len()).find_map(message),
+        }
     }
 
     /// The place of the first row that has a property.

@@ -166,7 +166,6 @@ impl Field {
     }
 
     /// Shows a text above the field for as long as it helps, such as the keys for a selected message.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the selected message needs it next"))]
     pub fn show_hint(&self, hint: Option<&str>) {
         self.above.set_text(hint.unwrap_or_default());
     }
@@ -203,6 +202,10 @@ impl Field {
     /// The rows of the visible list, the marked one with a star.
     pub fn suggestions(&self) -> Vec<String> {
         self.suggestions.rows()
+    }
+
+    pub fn text_above(&self) -> glib::GString {
+        self.above.text()
     }
 
     pub fn is_focused(&self) -> bool {

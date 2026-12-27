@@ -135,6 +135,8 @@ says that, and the user selects a chat. The search and the message field are not
 - A pointer that goes from one message to another one selects both, with all between them. Inside one message it selects
   letters.
 - Rows about people who came and left are not part of a selection.
+- The keyboard goes through the messages while the focus stays in the field, so the next letter is part of a new message.
+  The line above the field has the keys.
 
 ## Search
 

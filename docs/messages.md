@@ -12,6 +12,20 @@ long press on a touchscreen.
 
 The menu has only what is possible with this message.
 
+## With the keyboard
+
+`Ctrl+Up` in the message field selects the newest message that is visible.
+
+| Key | What it does |
+|:--|:--|
+| `Up` and `Down` | Go to the next message in this direction |
+| `Shift+Up` and `Shift+Down` | Select more messages |
+| `Ctrl+C` | Copies the selected messages |
+| `Shift+F10` or the menu key | Opens the menu |
+| `Escape` | Goes back to the field, and so does `Down` below the newest message |
+
+The next letter that you type goes to the field too. `Enter` only goes back, so it never sends a text that waits there.
+
 ## Copy several messages
 
 Press the button of the mouse on a message and move to another one. This selects both, with all messages between them. The

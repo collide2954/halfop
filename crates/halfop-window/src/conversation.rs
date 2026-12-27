@@ -15,6 +15,7 @@ use crate::message::Deed;
 use crate::rows::Row;
 
 mod selecting;
+mod stepping;
 
 use selecting::Selecting;
 
@@ -268,7 +269,7 @@ impl Conversation {
     /// Removes the messages of the last chat, before those of the next one come.
     pub fn clear(&self) {
         self.stop_jump();
-        self.messages.select(None);
+        self.unselect();
         self.has_end.set(true);
         self.follows.set(true);
         self.show(0, &[], false);
@@ -278,6 +279,7 @@ impl Conversation {
     /// Shows the rows after the first ones, which stay. An answer with an empty list is ready too.
     pub fn show(&self, stay: usize, rows: &[Row], is_ready: bool) {
         self.messages.show(stay, rows);
+        self.keep_step();
         self.empty.set_visible(is_ready && self.messages.len() == 0);
         if self.follows() {
             self.scroll_to_end();
@@ -600,6 +602,11 @@ mod tests {
 
         fn say(&mut self, nick: &str, text: &str) {
             self.add(nick, text);
+            self.conversation.show(0, &self.rows(), true);
+        }
+
+        pub(super) fn remove(&mut self, id: i64) {
+            self.items.retain(|item| !matches!(item, Item::Line(line) if line.id == id));
             self.conversation.show(0, &self.rows(), true);
         }
 

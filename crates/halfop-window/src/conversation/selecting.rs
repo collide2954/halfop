@@ -38,6 +38,8 @@ pub struct Selecting {
     pull: RefCell<Option<gtk::TickCallbackId>>,
     /// Only the open menu needs the selection.
     is_for_menu: Cell<bool>,
+    /// The arrows go from message to message.
+    pub is_stepping: Cell<bool>,
 }
 
 impl Selecting {
@@ -49,6 +51,7 @@ impl Selecting {
             pointer: Cell::default(),
             pull: RefCell::default(),
             is_for_menu: Cell::default(),
+            is_stepping: Cell::default(),
         }
     }
 }
@@ -81,7 +84,7 @@ impl Conversation {
         let is_first = button.is_some_and(|button| button.button() == gdk::BUTTON_PRIMARY);
         match event.event_type() {
             gdk::EventType::ButtonPress if is_first => {
-                self.messages.select(None);
+                self.unselect();
                 let line = self.height_of(event).and_then(|y| self.messages.message_at(y));
                 self.selecting.start.set(line.map(|(line, _)| line.position()));
                 false
@@ -185,7 +188,7 @@ impl Conversation {
             if let Some(conversation) = weak.upgrade()
                 && conversation.selecting.is_for_menu.take()
             {
-                conversation.messages.select(None);
+                conversation.unselect();
             }
         });
     }
@@ -204,7 +207,7 @@ impl Conversation {
     }
 
     /// Opens the menu of the selected messages, or of the one whose text has the focus.
-    fn open_menu_with_key(&self) -> bool {
+    pub(super) fn open_menu_with_key(&self) -> bool {
         let end = self.messages.selection().map(|selection| selection.end);
         let selected = end.and_then(|end| {
             let row = self.messages.row_of(end.id)?;
@@ -269,6 +272,10 @@ impl Conversation {
 
     /// Shows the message of a question until its answer.
     pub fn show_until_closed(self: &Rc<Self>, line: &Line, question: &impl IsA<adw::Dialog>) {
+        // The keyboard goes on from its message after the question.
+        if self.selecting.is_stepping.get() {
+            return;
+        }
         let selection = Some(Selection::one(line.position()));
         self.selecting.is_for_menu.set(false);
         self.messages.select(selection);
@@ -277,57 +284,9 @@ impl Conversation {
             if let Some(conversation) = weak.upgrade()
                 && conversation.messages.selection() == selection
             {
-                conversation.messages.select(None);
+                conversation.unselect();
             }
         });
-    }
-
-    fn follow_keys(self: &Rc<Self>) {
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, state| {
-            let shortcuts = gtk::accelerator_get_default_mod_mask();
-            weak.upgrade()
-                .is_some_and(|conversation| conversation.take_key(key, state & shortcuts))
-                .into()
-        });
-        self.column.add_controller(keys);
-    }
-
-    /// Does what a key means for the selected messages, if it means something.
-    fn take_key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
-        let (none, control) = (gdk::ModifierType::empty(), gdk::ModifierType::CONTROL_MASK);
-        match (key, state) {
-            (gdk::Key::c | gdk::Key::C, state) if state == control => self.copy(),
-            (gdk::Key::Escape, state) if state == none => {
-                let has_selection = self.messages.selection().is_some();
-                self.messages.select(None);
-                has_selection
-            }
-            (gdk::Key::Menu, state) if state == none => self.open_menu_with_key(),
-            (gdk::Key::F10, gdk::ModifierType::SHIFT_MASK) => self.open_menu_with_key(),
-            _ => false,
-        }
-    }
-
-    /// Copies what the user selected in the messages, unless the part with the focus has a selection of its own.
-    fn copy(&self) -> bool {
-        let focus = self.column.root().and_then(|root| root.focus());
-        let field = focus.and_downcast::<gtk::TextView>();
-        if field.is_some_and(|field| field.buffer().has_selection()) {
-            return false;
-        }
-        let lines = self.messages.selected();
-        if !lines.is_empty() {
-            (self.act)(Deed::Copy, lines);
-            return true;
-        }
-        let text = self.messages.selected_text();
-        if let Some((_, text)) = &text {
-            self.column.clipboard().set_text(text);
-        }
-        text.is_some()
     }
 }
 
@@ -361,7 +320,7 @@ mod tests {
         }
 
         /// The visible messages that look selected.
-        fn marked(&self) -> Vec<i64> {
+        pub(in crate::conversation) fn marked(&self) -> Vec<i64> {
             let list = &self.conversation.messages;
             let is_marked = |id: &i64| {
                 let shown = list.row_of(*id).and_then(|row| row.first_child());

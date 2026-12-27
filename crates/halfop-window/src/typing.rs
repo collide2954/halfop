@@ -25,7 +25,7 @@ pub fn connect(window: &adw::ApplicationWindow, enter: impl Fn() -> Option<gtk::
 }
 
 /// A space presses buttons, and no message starts with one.
-fn starts_text(key: Key, state: ModifierType) -> bool {
+pub fn starts_text(key: Key, state: ModifierType) -> bool {
     let shortcuts = ModifierType::CONTROL_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK;
     let is_letter =
         key.to_unicode().is_some_and(|letter| !letter.is_control() && !letter.is_whitespace());

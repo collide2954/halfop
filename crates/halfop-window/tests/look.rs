@@ -879,6 +879,32 @@ fn message_scenes(full: &Scene) -> Vec<Scene> {
             },
             ..full.clone()
         },
+        // One of the messages is for the user.
+        Scene {
+            name: "message-keys",
+            looks: BOTH,
+            steps: &[&["key", "ctrl+Up"], &["key", "Up"], &["key", "--repeat", "2", "shift+Up"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "message-keys-narrow",
+            looks: NARROW,
+            steps: const { &[OPEN_CHAT[0], &["key", "ctrl+Up"], &["key", "Up"]] },
+            ..full.clone()
+        },
+        Scene {
+            name: "message-keys-menu",
+            looks: ONE,
+            steps: &[&["key", "ctrl+Up"], &["key", "Up"], &["key", "shift+F10"]],
+            ..full.clone()
+        },
+        // The first Escape ends the selection, and the card stays open.
+        Scene {
+            name: "message-keys-peek",
+            looks: ONE,
+            steps: const { &[PEEK[0], &["key", "ctrl+Up"], &["key", "Escape"], &["type", "ok"]] },
+            ..full.clone()
+        },
         menu,
     ]
 }
