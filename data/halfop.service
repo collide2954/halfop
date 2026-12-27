@@ -1,0 +1,15 @@
+# The window enables this unit once there is a network, and the background part then starts with each login.
+[Unit]
+Description=Halfop keeps the IRC connections open
+Documentation=https://github.com/collide2954/halfop
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/halfop-service
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

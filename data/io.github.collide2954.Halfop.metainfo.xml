@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.collide2954.Halfop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Halfop</name>
+  <summary>Chat on IRC and stay connected</summary>
+  <description>
+    <p>
+      Halfop is an IRC app with a background part. The background part starts with your login, keeps the connections
+      open, and stores each message, while the window can close and open at any time.
+    </p>
+    <ul>
+      <li>Messages that arrive while the window is closed stand below a line when it opens again.</li>
+      <li>The connections return by themselves after suspend or a lost network.</li>
+      <li>Passwords are in the keyring of the desktop, and connections are encrypted.</li>
+    </ul>
+  </description>
+  <developer id="io.github.collide2954">
+    <name>collide2954</name>
+  </developer>
+  <launchable type="desktop-id">io.github.collide2954.Halfop.desktop</launchable>
+  <url type="homepage">https://github.com/collide2954/halfop</url>
+  <url type="vcs-browser">https://github.com/collide2954/halfop</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <branding>
+    <color type="primary" scheme_preference="light">#ebebed</color>
+    <color type="primary" scheme_preference="dark">#2e2e32</color>
+  </branding>
+  <releases>
+    <release version="2026.12.0" date="2026-12-27" type="development"/>
+  </releases>
+</component>
