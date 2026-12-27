@@ -10,6 +10,7 @@ use halfop_link::{Cause, NetworkSettings, Notice, Password, Preferences, State};
 
 use super::absence::Absence;
 use super::encryption::Way;
+use super::people::People;
 use super::{
     ConnectionId, Effect, FIRST_PAUSE, GOOD, Hub, LONGEST_PAUSE, NetworkState, UNTIL_CHANGED,
     WITH_ALL, WindowId, chats, client_settings,
@@ -35,6 +36,7 @@ impl Hub {
                 chat.absence = Some(absence);
             }
         }
+        let people = People::load(&self.store, &settings.name)?;
         Ok(NetworkState {
             chats,
             settings,
@@ -48,6 +50,7 @@ impl Hub {
             sent: VecDeque::new(),
             talk: None,
             question: None,
+            people,
             asker: None,
             attempts: 0,
             online: None,

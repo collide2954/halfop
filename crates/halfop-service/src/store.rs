@@ -17,7 +17,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -133,12 +133,27 @@ const MIGRATIONS: [&str; 8] = [
         PRIMARY KEY (chat, message)
     ) STRICT, WITHOUT ROWID;
 ",
+    "
+    -- What the user noted about other people.
+    CREATE TABLE person (
+        network INTEGER NOT NULL REFERENCES network ON DELETE CASCADE,
+        -- The name is an account, and otherwise the nick of someone without one. It has the form that is equal for all
+        -- its spellings.
+        is_account INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        is_starred INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (network, is_account, name)
+    ) STRICT, WITHOUT ROWID;
+",
 ];
 
 mod list;
+mod people;
 mod search;
 mod servers;
 
+pub use people::{Key, Noted};
 pub use search::Found;
 pub use servers::EncryptionRule;
 
@@ -434,7 +449,7 @@ impl Store {
                         .execute("UPDATE chat SET folded = ?2 WHERE id = ?1", params![id, new])?;
                 }
             }
-            Ok(())
+            people::fold_again(change, network, fold)
         })
     }
 
@@ -818,6 +833,7 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
     // The names are in the indexes too, so a broken page of a small table does not take all messages with it.
     copy_rows(&old, to, "network", "(SELECT id, name FROM network ORDER BY name)");
     copy_rows(&old, to, "server", "server");
+    copy_rows(&old, to, "person", "person");
     copy_rows(&old, to, "chat", "chat");
     copy_rows(
         &old,
@@ -1047,6 +1063,7 @@ mod tests {
             "ALTER TABLE chat DROP COLUMN mutes_mentions; ALTER TABLE chat DROP COLUMN pin;
              ALTER TABLE chat DROP COLUMN is_detached; ALTER TABLE chat DROP COLUMN position;",
             "DROP TABLE deleted;",
+            "DROP TABLE person;",
         ];
         for undo in UNDO[version - 1..].iter().rev() {
             store.database.execute_batch(undo).unwrap();

@@ -323,9 +323,10 @@ def test_window_crashes(beth, desktop):
     time.sleep(2)
     window.crash(desktop)
     beth.say("your window is gone")
-    wait(lambda: "your window is gone" in stored(), "the crash of the window ends the connection")
     desktop.click(CRASHED)
     window = Window(is_open=True)
+    # This greets the background part as a window does, and that removes the notification.
+    wait(lambda: "your window is gone" in stored(), "the crash of the window ends the connection")
     window.picture("8-window-crashed")
     window.type(" is here")
     window.keys("Return")

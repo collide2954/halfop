@@ -25,6 +25,7 @@ mod mistake;
 mod model;
 mod networks;
 mod peek;
+mod people;
 mod person;
 mod popup;
 mod results;

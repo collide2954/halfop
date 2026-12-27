@@ -14,6 +14,7 @@ mod list;
 mod messages;
 mod opening;
 mod peek;
+mod people;
 mod writing;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -108,6 +109,11 @@ impl Stage {
         self.window.refresh();
     }
 
+    /// Everything that the window asked for since the last call.
+    fn asked(&self) -> Vec<Request> {
+        self.requests.try_iter().collect()
+    }
+
     fn wait(&self, what: &str, is_done: impl Fn(&Window) -> bool) {
         let end = Instant::now() + LIMIT;
         while !is_done(&self.window) {
@@ -188,7 +194,7 @@ impl Stage {
 #[ignore = "needs a display"]
 fn the_members_of_a_wide_window_are_as_the_user_left_them() {
     let stage = Stage::new();
-    let member = |nick: &str| Member { nick: nick.to_owned(), sign: String::new(), is_away: false };
+    let member = |nick: &str| Member { nick: nick.to_owned(), ..Member::default() };
     let members = vec![member("ada"), member("ben")];
     stage.tell(Notice::Members { network: "Test".to_owned(), chat: "#fedora".to_owned(), members });
     let (side, people) = (&stage.window.side, &stage.window.header.people);

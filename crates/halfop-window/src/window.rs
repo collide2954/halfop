@@ -28,6 +28,7 @@ use crate::mistake::{self, Details};
 use crate::model::{Background, Change, Model, OpenChat, Pane, Place};
 use crate::networks::Networks;
 use crate::peek::Card;
+use crate::people::People;
 use crate::rows::{Clock, Rows};
 use crate::search_page::{self, SearchPage};
 use crate::sending::{self, Plan};
@@ -78,6 +79,7 @@ pub struct Window {
     /// Shows the conversation or the search.
     views: gtk::Stack,
     members: lists::Members,
+    people: People,
     /// The form for the first network.
     setup: Setup,
     networks: Networks,
@@ -235,15 +237,11 @@ impl Window {
             .content(&toasts)
             .build();
         add_breakpoints(&frame, &split, &side, &header.topic_place, &layout);
-        let change = weak.clone();
-        let networks = Networks::new(&frame, move |request| {
-            if let Some(window) = change.upgrade() {
-                window.change(request);
-            }
-        });
+        let networks = Self::networks(&frame, weak);
 
         Self {
             mistake: Details::new(&frame),
+            people: Self::people(&frame, weak),
             frame,
             link,
             model: RefCell::default(),
@@ -411,14 +409,29 @@ impl Window {
         SearchPage::new(layout, clock, handlers)
     }
 
+    fn networks(frame: &adw::ApplicationWindow, weak: &Weak<Self>) -> Networks {
+        let weak = weak.clone();
+        Networks::new(frame, move |request| {
+            if let Some(window) = weak.upgrade() {
+                window.change(request);
+            }
+        })
+    }
+
     fn members(weak: &Weak<Self>) -> lists::Members {
-        let clicked = weak.clone();
-        lists::members(move |role| {
-            if let Some(window) = clicked.upgrade() {
+        let (folded, clicked) = (weak.clone(), weak.clone());
+        let fold = move |role: &str| {
+            if let Some(window) = folded.upgrade() {
                 window.fold(|memory| &mut memory.folded_roles, role);
                 window.show_members();
             }
-        })
+        };
+        let open = move |nick: &str| {
+            if let Some(window) = clicked.upgrade() {
+                window.ask_person(nick);
+            }
+        };
+        lists::members(fold, open)
     }
 
     fn connect(self: &Rc<Self>) {
@@ -697,6 +710,7 @@ impl Window {
                     Some(Change::Report { title, text }) => {
                         self.show_report(title, text);
                     }
+                    Some(Change::Person { network, person }) => self.show_person(&network, &person),
                     Some(Change::Settings { settings, messages }) => {
                         self.answer_settings(settings, messages);
                     }
@@ -1594,5 +1608,6 @@ mod deeds;
 mod list;
 mod opening;
 mod peek;
+mod people;
 #[cfg(test)]
 mod tests;

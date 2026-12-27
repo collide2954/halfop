@@ -1,5 +1,7 @@
 use jiff::Timestamp;
 
+use crate::Person;
+
 /// A change that a program shows or stores.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -64,6 +66,13 @@ pub enum Event {
     },
     /// A text with a number from the server. It answers a command, or it is a part of the greeting.
     Answer {
+        text: String,
+    },
+    /// The answer to a question about a person.
+    Person(Person),
+    /// The name of the program that a person uses, from that program.
+    Program {
+        nick: String,
         text: String,
     },
     /// The server takes only encrypted connections, on this port. The connection without encryption ends.

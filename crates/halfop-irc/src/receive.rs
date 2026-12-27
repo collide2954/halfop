@@ -369,6 +369,10 @@ impl Client {
                         self.answer_version(from, now);
                         return;
                     }
+                    ("VERSION", text) if is_notice && !is_own => {
+                        self.hear_program(from, text);
+                        return;
+                    }
                     // In a channel, such a text only annoys, because old routers fail at it.
                     ("DCC", offer) if !is_notice && !is_own && !self.support.is_channel(target) => {
                         let Some(name) = offered_file(offer) else { return };
@@ -425,6 +429,9 @@ impl Client {
             return;
         }
         if matches!(number, 401 | 440) && self.misses_nickserv(chat) {
+            return;
+        }
+        if self.hear_about(number, message) {
             return;
         }
         let is_chat = message.params.len() > 2

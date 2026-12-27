@@ -72,12 +72,6 @@ mod tests {
         );
     }
 
-    fn labels(widget: &gtk::Widget) -> Vec<String> {
-        let own = widget.downcast_ref::<gtk::Label>().map(|label| label.text().into());
-        let children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
-        own.into_iter().chain(children.flat_map(|child| labels(&child))).collect()
-    }
-
     #[gtk::test]
     #[ignore = "needs a display"]
     fn the_dialog_says_what_halfop_is_and_what_crashed() {
@@ -95,7 +89,7 @@ mod tests {
         // The dialog has its texts only once it is there.
         let window = adw::Window::new();
         dialog.present(Some(&window));
-        let labels = labels(dialog.upcast_ref());
+        let labels = screen::texts(dialog.upcast_ref());
         assert!(labels.contains(&"MIT: one v1.0.0\nISC: <two> v2.0.0".to_owned()), "{labels:?}");
     }
 }

@@ -163,6 +163,17 @@ says that, and the user selects a chat. The search and the message field are not
 - The keyboard goes into the field of the card, and at the end back to where it was.
 - The list does not show that the user looked at a chat.
 
+## People
+
+- A click on a nick opens the card of this person. It is a dialog of the library, with the nick in its color, the state
+  and the account in the middle, and then rows.
+- The card appears with what the computer knows. The rest follows from the server, and nothing above it moves.
+- The address, the server and the program are behind "Details". Only a click on it asks the program for its name,
+  because the other person can notice that.
+- A note is saved when the user leaves it, so it has no button.
+- A star in the list of members stands at the right end, in gray.
+- The card of the user has nothing to write or to star.
+
 ## Writing
 
 - The line above the field always has its space, so nothing moves when a text appears in it. It has small gray text, and

@@ -22,8 +22,7 @@ impl Stage {
         });
         stage.answer(lines.to_vec(), false);
         let nicks = ["ada", "bella", "berta", "beth", "bob", "carl"];
-        let members =
-            nicks.map(|nick| Member { nick: nick.to_owned(), sign: String::new(), is_away: false });
+        let members = nicks.map(|nick| Member { nick: nick.to_owned(), ..Member::default() });
         let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
         stage.tell(Notice::Members { network, chat, members: members.to_vec() });
         stage.wait("the focus", |window| window.frame.is_active());

@@ -38,6 +38,13 @@ pub fn frames(window: &impl IsA<gtk::Widget>, count: u32) {
     clock.disconnect(handler);
 }
 
+/// The texts of all labels in a part of the window.
+pub fn texts(widget: &gtk::Widget) -> Vec<String> {
+    let own = widget.downcast_ref::<gtk::Label>().map(|label| label.text().into());
+    let children = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
+    own.into_iter().chain(children.flat_map(|child| texts(&child))).collect()
+}
+
 /// Presses keys as a user does, such as `Tab` or `ctrl+b`. The window handles them in one of its next frames.
 pub fn press(keys: &[&str]) {
     xdotool(&[&["key"], keys].concat());

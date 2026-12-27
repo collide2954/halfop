@@ -6,6 +6,7 @@
 
 #![expect(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
+mod people;
 mod systemd;
 
 use std::fmt::Write as _;
@@ -356,6 +357,7 @@ fn members() -> Vec<Member> {
         nick: nick.to_owned(),
         sign: sign.to_owned(),
         is_away,
+        is_starred: false,
     });
     members.collect()
 }
@@ -590,6 +592,7 @@ fn scenes() -> Vec<Scene> {
     scenes.extend(writing_scenes(&full));
     scenes.extend(message_scenes(&full));
     scenes.extend(peek_scenes(&full));
+    scenes.extend(people_scenes(&full));
     scenes.extend(about_scenes(&full));
     scenes.extend(list_scenes(&full));
     scenes.extend(crash_scenes(&full));
@@ -625,6 +628,44 @@ fn about_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[&["key", "F10"], &["key", "a"], &HELP_NARROW, &AWAY],
             ..full.clone()
         },
+    ]
+}
+
+/// The cards of people. A click on a nick in the list of members opens them.
+fn people_scenes(full: &Scene) -> Vec<Scene> {
+    const PEOPLE: &[&str] = &["mousemove", "882", "28", "click", "1"];
+    const ADAM: &[&str] = &["mousemove", "860", "113", "click", "1"];
+    const KEVIN: &[&str] = &["mousemove", "860", "493", "click", "1"];
+    const TO_LAST: &[&str] = &["mousemove", "500", "400", "click", "--repeat", "20", "5"];
+    const DETAILS: &[&str] = &["mousemove", "500", "604", "click", "1"];
+    let mut members = full.members.clone();
+    members[0].is_starred = true;
+    let full = &Scene { members, ..full.clone() };
+    vec![
+        Scene { name: "person", looks: BOTH, steps: &[PEOPLE, ADAM, &AWAY], ..full.clone() },
+        Scene {
+            name: "person-narrow",
+            looks: NARROW,
+            steps: &[
+                OPEN_CHAT[0],
+                &["mousemove", "240", "28", "click", "1"],
+                &["mousemove", "250", "113", "click", "1"],
+                &AWAY,
+            ],
+            ..full.clone()
+        },
+        Scene {
+            name: "person-details",
+            looks: BOTH,
+            steps: &[PEOPLE, ADAM, TO_LAST, DETAILS, TO_LAST, &AWAY],
+            asks: vec![Request::AskProgram {
+                network: "Libera.Chat".to_owned(),
+                nick: "adam".to_owned(),
+            }],
+            ..full.clone()
+        },
+        // Little is known about this person.
+        Scene { name: "person-new", looks: ONE, steps: &[PEOPLE, KEVIN, &AWAY], ..full.clone() },
     ]
 }
 
@@ -1594,6 +1635,7 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 | Request::Search { .. }
                 | Request::Around { .. }
                 | Request::Newer { .. }
+                | Request::Person { .. }
         );
         // A chat without unread messages counts as read all the time.
         let is_unread = |name: &str| scene.is_unread(name);
@@ -1660,6 +1702,10 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
                 vec![Notice::Found { number, hits: scene.hits.clone(), next: None }]
             }
             Request::RemoveNetwork { network, .. } => vec![Notice::NetworkRemoved { network }],
+            Request::Person { network, nick } => people::answers(&network, &nick, None),
+            Request::AskProgram { network, nick } => {
+                people::answers(&network, &nick, Some("Halfop 2026.12.0"))
+            }
             _ => Vec::new(),
         };
         for notice in notices {

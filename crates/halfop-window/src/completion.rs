@@ -311,8 +311,7 @@ mod tests {
         let lines = (1..).zip(lines).map(line).collect();
         let (one, two) = ((network.clone(), chat.clone()), (network, chat));
         model.apply(Notice::History { network: one.0, chat: one.1, lines, has_more: false }, NOW);
-        let member =
-            |nick: &&str| Member { nick: (*nick).to_owned(), sign: String::new(), is_away: false };
+        let member = |nick: &&str| Member { nick: (*nick).to_owned(), ..Member::default() };
         let members = members.iter().map(member).collect();
         model.apply(Notice::Members { network: two.0, chat: two.1, members }, NOW);
         model

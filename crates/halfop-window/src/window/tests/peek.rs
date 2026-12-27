@@ -43,11 +43,6 @@ impl Stage {
         self.fill(chat, LINES);
     }
 
-    /// Everything that the window asked for since the last call.
-    fn asked(&self) -> Vec<Request> {
-        self.requests.try_iter().collect()
-    }
-
     /// The reports about read lines since the last call.
     fn seen(&self) -> Vec<(String, i64)> {
         let seen = |request| match request {

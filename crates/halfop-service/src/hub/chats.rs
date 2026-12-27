@@ -579,6 +579,7 @@ impl Hub {
         let (name, support) = (network.settings.name.clone(), network.client.support().clone());
         let case_mapping = support.case_mapping;
         let stored = self.store.fold_again(&name, case_mapping, |name| support.fold(name));
+        let stored = stored.and_then(|()| network.people.load_again(&self.store, &name));
         match stored.and_then(|()| load(&self.store, &name, &network.client, now)) {
             Ok(chats) => self.replace_chats(index, chats),
             Err(error) => {
@@ -759,12 +760,17 @@ fn is_blank(text: &str) -> bool {
 
 fn members(network: &NetworkState, chat: &str) -> Vec<Member> {
     let Some(channel) = network.client.channel(chat) else { return Vec::new() };
-    let members = channel.members(network.client.support()).into_iter();
+    let support = network.client.support();
+    let members = channel.members(support).into_iter();
     members
         .map(|member| Member {
             nick: member.nick.clone(),
             sign: member.signs.chars().take(1).collect(),
             is_away: member.is_away,
+            is_starred: network
+                .people
+                .noted(support, &member.nick, member.account.as_deref())
+                .is_starred,
         })
         .collect()
 }

@@ -23,6 +23,7 @@ mod commands;
 mod encryption;
 mod list;
 mod networks;
+mod people;
 mod room;
 mod speech;
 mod windows;
@@ -32,6 +33,7 @@ pub use chats::{memory_report, repair_report};
 use chats::{ChatState, Late};
 use commands::Question;
 use encryption::Way;
+use people::People;
 use speech::Outgoing;
 
 /// The name of the program with its version.
@@ -155,6 +157,7 @@ struct NetworkState {
     sent: VecDeque<Outgoing>,
     talk: Option<Talk>,
     question: Option<Question>,
+    people: People,
     /// The window that asked for this attempt. It shows a refusal itself.
     asker: Option<WindowId>,
     /// The attempts since the last good connection.
@@ -376,6 +379,10 @@ impl Hub {
             | Request::Disconnect { ref network, .. }
             | Request::Join { ref network, .. }
             | Request::Close { ref network, .. }
+            | Request::Person { ref network, .. }
+            | Request::AskProgram { ref network, .. }
+            | Request::ChangePerson { ref network, .. }
+            | Request::OpenPerson { ref network, .. }
             | Request::Say { ref network, .. }
             | Request::StopSending { ref network, .. }
             | Request::SendAgain { ref network, .. }
@@ -414,6 +421,20 @@ impl Hub {
                 self.say(window, index, &chat, &text, is_plain, now);
                 Ok(())
             }
+            Request::Person { nick, .. } => {
+                self.show_person(window, index, &nick, now);
+                Ok(())
+            }
+            Request::AskProgram { nick, .. } => {
+                self.networks[index].client.ask_program(&nick, now);
+                self.take(index, now);
+                Ok(())
+            }
+            Request::ChangePerson { nick, account, change, .. } => {
+                self.change_person(index, &nick, account.as_deref(), change, now);
+                Ok(())
+            }
+            Request::OpenPerson { nick, .. } => self.open_person(window, index, &nick),
             Request::StopSending { chat, .. } => {
                 self.stop_sending(index, &chat);
                 Ok(())
@@ -650,6 +671,8 @@ impl Hub {
                 self.line(index, "", server_line(text, now), Kind::Server, now);
             }
             Event::Answer { text } => self.answered(index, text, now),
+            Event::Person(person) => self.person_found(index, person),
+            Event::Program { nick, text } => self.program_found(index, &nick, &text),
             Event::MustEncrypt { port } => self.must_encrypt(index, port, now),
             Event::OnlyEncrypted { seconds } => self.only_encrypted(index, seconds, now),
             Event::Refused { code, chat, text } => self.refused(index, code, &chat, text),

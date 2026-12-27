@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use halfop_link::{
-    Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Position,
+    Chat, Delivery, Hit, Line, Member, Mistake, Network, NetworkSettings, Notice, Person, Position,
     Preferences, Request,
 };
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,11 @@ pub enum Change {
     Settings {
         settings: NetworkSettings,
         messages: u64,
+    },
+    /// What is known about a person, for the card.
+    Person {
+        network: String,
+        person: Box<Person>,
     },
     /// The settings file has a mistake, or is right again.
     SettingsFile,
@@ -375,6 +380,7 @@ impl Model {
                 self.is_known.then_some(Change::SettingsFile)
             }
             Notice::Report { title, text } => Some(Change::Report { title, text }),
+            Notice::Person { network, person } => Some(Change::Person { network, person }),
             Notice::History { .. }
             | Notice::Around { .. }
             | Notice::Newer { .. }

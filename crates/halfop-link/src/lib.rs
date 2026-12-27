@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -157,6 +157,28 @@ pub enum Request {
     Members {
         network: String,
         chat: String,
+    },
+    /// Requests what Halfop knows about a person. The answer comes again when the server has said more.
+    Person {
+        network: String,
+        nick: String,
+    },
+    /// Asks the program of a person for its name. The person can notice this.
+    AskProgram {
+        network: String,
+        nick: String,
+    },
+    /// Notes something about a person. The account is the one of the last [`Notice::Person`].
+    ChangePerson {
+        network: String,
+        nick: String,
+        account: Option<String>,
+        change: PersonChange,
+    },
+    /// Opens the private chat with a person, who does not hear of it.
+    OpenPerson {
+        network: String,
+        nick: String,
     },
     /// Looks for lines in the history. A new search of a window ends its search before.
     Search {
@@ -318,6 +340,11 @@ pub enum Notice {
         network: String,
         chat: String,
         members: Vec<Member>,
+    },
+    /// The answer to [`Request::Person`]. It comes to all windows after each change.
+    Person {
+        network: String,
+        person: Box<Person>,
     },
     /// The window opens this chat, because its user asked for it.
     Open {
@@ -670,13 +697,70 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Member {
     pub nick: String,
     /// The sign of the highest role, such as `@`, or an empty text.
     pub sign: String,
     pub is_away: bool,
+    #[serde(default)]
+    pub is_starred: bool,
+}
+
+/// A person on a network, for the card with all that is known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Person {
+    pub nick: String,
+    /// The account at the moment, or the one of the last message.
+    pub account: Option<String>,
+    pub presence: Presence,
+    /// This is the user.
+    pub is_own: bool,
+    pub is_starred: bool,
+    /// The text that the user wrote about the person.
+    pub note: String,
+    /// The channels in which both are.
+    pub channels: Vec<String>,
+    /// The last messages, with the newest first.
+    pub last: Vec<Hit>,
+    pub details: Details,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Presence {
+    /// The server has not said anything about the person.
+    #[default]
+    Unknown,
+    Online,
+    /// The text can be empty.
+    Away {
+        text: String,
+    },
+    Offline,
+}
+
+/// What the server and the program of a person say. Each part can be missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Details {
+    pub real_name: Option<String>,
+    /// The user and the host, such as `~ada@example.org`.
+    pub address: Option<String>,
+    pub server: Option<String>,
+    /// The answer to [`Request::AskProgram`].
+    pub program: Option<String>,
+    /// The person connects with TLS.
+    pub is_encrypted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PersonChange {
+    Note(String),
+    Star(bool),
 }
 
 #[cfg(test)]

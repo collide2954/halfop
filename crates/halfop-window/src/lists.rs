@@ -734,8 +734,8 @@ impl Members {
     }
 }
 
-/// `fold` gets the role whose heading the user clicks.
-pub fn members(fold: impl Fn(&str) + 'static) -> Members {
+/// `fold` gets the role whose heading the user clicks, and `open` gets the nick of a person.
+pub fn members(fold: impl Fn(&str) + 'static, open: impl Fn(&str) + 'static) -> Members {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
@@ -761,22 +761,22 @@ pub fn members(fold: impl Fn(&str) + 'static) -> Members {
             return;
         };
         let value = object.borrow::<MemberRow>();
-        // Only a heading does something after a click.
-        let is_role = matches!(&*value, MemberRow::Role { .. });
-        item.set_activatable(is_role);
-        image.set_visible(is_role);
         match &*value {
             MemberRow::Role { role, count, is_folded } => {
                 let heading = role.heading(*count);
                 name.set_text(&heading);
                 name.set_css_classes(&["role", "quiet"]);
                 image.set_icon_name(Some(arrow(*is_folded)));
+                image.set_visible(true);
                 item.set_accessible_label(&heading);
                 let state = if *is_folded { gettext("Folded") } else { gettext("Unfolded") };
                 item.set_accessible_description(&state);
             }
             MemberRow::Person { member, is_own } => {
-                item.set_accessible_description("");
+                image.set_icon_name(Some("starred-symbolic"));
+                image.set_visible(member.is_starred);
+                let star = if member.is_starred { gettext("Starred") } else { String::new() };
+                item.set_accessible_description(&star);
                 name.set_text(&member.nick);
                 // A person who is away is gray, so the color also says who can answer.
                 let style = if member.is_away {
@@ -801,11 +801,11 @@ pub fn members(fold: impl Fn(&str) + 'static) -> Members {
         let object = view.model().and_then(|model| model.item(place));
         let Some(object) = object.and_downcast::<BoxedAnyObject>() else { return };
         // The list changes in the call, so the value cannot stay borrowed.
-        let role = match &*object.borrow::<MemberRow>() {
-            MemberRow::Role { role, .. } => role.key(),
-            MemberRow::Person { .. } => return,
-        };
-        fold(role);
+        let row = object.borrow::<MemberRow>().clone();
+        match row {
+            MemberRow::Role { role, .. } => fold(role.key()),
+            MemberRow::Person { member, .. } => open(&member.nick),
+        }
     });
     Members { view: list.view.clone(), list }
 }
@@ -834,7 +834,7 @@ mod tests {
         let member = |sign: &str, nick: &str| Member {
             nick: nick.into(),
             sign: sign.into(),
-            is_away: false,
+            ..Member::default()
         };
         let members = [member("@", "adam"), member("@", "dana"), member("", "erin")];
         let rows = member_rows(&members, "dana", &BTreeSet::new());

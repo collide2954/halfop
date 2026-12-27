@@ -41,6 +41,7 @@ impl Hub {
     pub(super) fn goes_offline(&mut self, index: usize, since: i64) {
         let network = &mut self.networks[index];
         network.noted = None;
+        network.people.disconnected();
         if network.online.is_none() {
             return;
         }

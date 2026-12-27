@@ -127,6 +127,11 @@ pub fn links(text: &str, letter: Option<usize>) -> Vec<String> {
     links
 }
 
+/// The visible letters of a message without their styles.
+pub fn letters(text: &str) -> String {
+    pieces(text).into_iter().map(|piece| piece.text).collect()
+}
+
 /// Splits a message where its style changes, and around its links.
 fn pieces(text: &str) -> Vec<Piece> {
     let mut result = Vec::new();

@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::delivery::{Deliveries, Form};
 use crate::nickserv::ServiceLogin;
 use crate::outbox::Outbox;
+use crate::person::Questions;
 use crate::registration::Registration;
 use crate::{CaseMapping, Channel, Event, Lines, Message, Settings, Support};
 
@@ -63,6 +64,7 @@ pub struct Client {
     /// The channels whose end the server has not confirmed.
     pub(crate) leaving: Vec<String>,
     pub(crate) deliveries: Deliveries,
+    pub(crate) questions: Questions,
     /// The kinds of the open batches by their reference.
     pub(crate) batches: HashMap<String, String>,
     pub(crate) output: VecDeque<Output>,
@@ -88,6 +90,7 @@ impl Client {
             refused: Vec::new(),
             leaving: Vec::new(),
             deliveries: Deliveries::default(),
+            questions: Questions::default(),
             settings,
             registration: Registration::default(),
             service_login: ServiceLogin::default(),
@@ -158,6 +161,7 @@ impl Client {
         self.refused.clear();
         self.leaving.clear();
         self.batches.clear();
+        self.questions = Questions::default();
         self.clock_error = SignedDuration::ZERO;
         self.is_over = false;
         self.lines.clear();
