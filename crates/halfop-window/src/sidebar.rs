@@ -298,6 +298,10 @@ impl Sidebar {
                     row.place.network == network.name && row.place.chat == chat.name
                 })
         };
+        // The new rows do not have the focus of the old ones.
+        let has_focus = !is_same && lists::has_focus(&self.list);
+        let focused = self.list.focus_child().and_downcast::<gtk::ListBoxRow>();
+        let focused = focused.filter(|_| has_focus).and_then(|row| self.place_of(&row));
         if !is_same {
             self.list.remove_all();
             let rows = places.iter().map(|(network, chat)| {
@@ -318,6 +322,13 @@ impl Sidebar {
         }
         if open.is_none() {
             self.list.select_row(gtk::ListBoxRow::NONE);
+        }
+        if has_focus {
+            let rows = self.rows.borrow();
+            let row = rows.iter().find(|row| Some(&row.place) == focused.as_ref());
+            if !row.is_some_and(|row| row.row.grab_focus()) {
+                self.focus();
+            }
         }
         self.is_updating.set(false);
     }

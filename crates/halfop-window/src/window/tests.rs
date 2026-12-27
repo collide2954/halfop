@@ -230,6 +230,25 @@ fn the_word_new_stands_only_above_messages_that_came_while_nobody_read() {
 
 #[gtk::test]
 #[ignore = "needs a display"]
+fn the_focus_stays_in_the_list_when_a_chat_comes_or_goes() {
+    let stage = Stage::new();
+    let focused = |window: &Window| {
+        let focus = window.card.view.root().and_then(|root| root.focus())?;
+        focus.downcast::<gtk::ListBoxRow>().ok()
+    };
+    stage.window.sidebar.focus();
+    let row = focused(&stage.window).unwrap();
+    let network = || "Test".to_owned();
+    stage.tell(Notice::Chat { network: network(), chat: chat("beth") });
+    let same = focused(&stage.window).unwrap();
+    assert!(same != row && same.is_selected(), "a new row for the same chat");
+    // The open chat can close too, and then the next one has the focus.
+    stage.tell(Notice::ChatClosed { network: network(), chat: "#fedora".to_owned() });
+    assert!(focused(&stage.window).is_some_and(|row| row.is_selected()));
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
 fn folded_people_do_not_hide_what_came_before() {
     let stage = Stage::new();
     // The history has 60 messages, and then 3,000 people who come.
