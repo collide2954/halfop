@@ -828,6 +828,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "halfop-crash"
+version = "2026.12.0"
+dependencies = [
+ "jiff",
+ "tempfile",
+]
+
+[[package]]
 name = "halfop-irc"
 version = "2026.12.0"
 dependencies = [
@@ -849,6 +857,7 @@ name = "halfop-service"
 version = "2026.12.0"
 dependencies = [
  "futures-util",
+ "halfop-crash",
  "halfop-irc",
  "halfop-link",
  "jiff",
@@ -875,6 +884,7 @@ dependencies = [
  "async-channel",
  "gettext-rs",
  "gtk4",
+ "halfop-crash",
  "halfop-link",
  "libadwaita",
  "serde",

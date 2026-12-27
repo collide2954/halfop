@@ -1,5 +1,6 @@
 //! The window of Halfop. It shows what the background part has, and can close at any time.
 
+mod about;
 mod address;
 mod arguments;
 mod color;
@@ -41,6 +42,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use halfop_crash::Part;
 use halfop_link::Request;
 
 use crate::arguments::Wish;
@@ -51,6 +53,7 @@ const ID: &str = "io.github.collide2954.Halfop";
 const TRANSLATIONS: &str = "/usr/share/locale";
 
 fn main() -> glib::ExitCode {
+    halfop_crash::watch(Part::Window, String::new());
     // Without translations, all texts stay in English.
     gettextrs::setlocale(gettextrs::LocaleCategory::LcAll, "");
     let _ = gettextrs::bindtextdomain("halfop", TRANSLATIONS);
@@ -62,6 +65,8 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
     app.connect_startup(|app| {
+        // The libraries tell their versions only after their start.
+        halfop_crash::watch(Part::Window, about::libraries());
         load_style();
         // A topic or a message that gets the focus stays as it is.
         if let Some(settings) = gtk::Settings::default() {
@@ -111,6 +116,8 @@ fn main() -> glib::ExitCode {
         })
         .build();
     app.add_action_entries([quit]);
+    #[cfg(debug_assertions)]
+    glib::timeout_add_local_once(std::time::Duration::from_secs(1), halfop_crash::panic_for_test);
     app.run()
 }
 

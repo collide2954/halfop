@@ -61,6 +61,8 @@ install -Dpm 0644 data/io.github.collide2954.Halfop-symbolic.svg -t %{buildroot}
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.collide2954.Halfop.desktop
 nm --demangle %{buildroot}%{_bindir}/halfop | grep -q ' halfop::main$'
 nm --demangle %{buildroot}%{_libexecdir}/halfop-service | grep -q ' halfop_service::main$'
+# Only the tests of the code can cause a panic.
+(! grep --quiet HALFOP_PANIC %{buildroot}%{_bindir}/halfop %{buildroot}%{_libexecdir}/halfop-service)
 appstreamcli validate --no-net %{buildroot}%{_metainfodir}/io.github.collide2954.Halfop.metainfo.xml
 
 # There are no scriptlets. The window enables the unit for its user, and an update leaves the connections open until the

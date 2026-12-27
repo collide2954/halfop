@@ -17,6 +17,7 @@ base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 gettext-rs = { version = "0.7.2", features = ["gettext-system"] }
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_20"] }
+halfop-crash = { path = "crates/halfop-crash" }
 halfop-irc = { path = "crates/halfop-irc" }
 halfop-link = { path = "crates/halfop-link" }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }

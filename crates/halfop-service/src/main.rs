@@ -1,6 +1,7 @@
 use std::io::{self, IsTerminal as _};
 use std::process::ExitCode;
 
+use halfop_crash::Part;
 use halfop_service::run::{Paths, run};
 use halfop_service::secrets::Secrets;
 use halfop_service::{crash, desktop};
@@ -8,6 +9,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 fn main() -> ExitCode {
+    halfop_crash::watch(Part::Background, String::new());
     start_log();
     // `halfop-crashed.service` starts the program with this argument.
     let is_report = std::env::args_os().nth(1).is_some_and(|argument| argument == "--crashed");
@@ -27,6 +29,8 @@ fn main() -> ExitCode {
 }
 
 async fn keep_connected() -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    tokio::spawn(async { halfop_crash::panic_for_test() });
     tokio::spawn(async {
         if let Err(error) = desktop::start_counting_crashes().await {
             tracing::warn!(%error, "systemd counts this start as a crash");

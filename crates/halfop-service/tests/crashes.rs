@@ -10,10 +10,12 @@
 use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use halfop_crash::Reports;
 use tempfile::TempDir;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{sleep, timeout};
@@ -25,6 +27,7 @@ const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/halfop_2eservice";
 const DESKTOP_PATH: &str = "/org/freedesktop/Notifications";
 const NUMBER: u32 = 7;
+const SIGABRT: i32 = 6;
 
 /// What a program asked of the desktop or of systemd.
 #[derive(Debug, PartialEq, Eq)]
@@ -168,8 +171,12 @@ impl Stage {
         Self { folder, address, session, calls, _bus: Running(bus) }
     }
 
-    /// Starts the program as systemd does.
     fn start(&self, arguments: &str) -> Running {
+        Running(self.command(arguments).spawn().unwrap())
+    }
+
+    /// Runs the program as systemd does.
+    fn command(&self, arguments: &str) -> Command {
         let folder = self.folder.path();
         let part = |name: &str| folder.join(name);
         fs::create_dir_all(part("run")).unwrap();
@@ -187,7 +194,8 @@ impl Stage {
         ] {
             command.env(name, part(value));
         }
-        Running(command.stdin(Stdio::null()).spawn().unwrap())
+        command.stdin(Stdio::null());
+        command
     }
 
     async fn call(&mut self) -> Call {
@@ -264,6 +272,23 @@ async fn a_removed_notification_changes_nothing() {
     Stage::end_of(&mut program).await;
     assert!(stage.calls.is_empty(), "it stays off");
     assert_eq!(stage.opened(), None);
+}
+
+#[tokio::test]
+async fn a_panic_leaves_a_report_without_private_data() {
+    let stage = Stage::new(0).await;
+    let private = "hunter2 from Ada to #fedora";
+    let output = stage.command("").env("HALFOP_PANIC", private).stderr(Stdio::piped()).output();
+    let output = output.unwrap();
+    assert_eq!(output.status.signal(), Some(SIGABRT), "{output:?}");
+    let reports = Reports::in_folder(stage.folder.path().join("state/halfop/crashes")).read();
+    let [report] = &reports[..] else { panic!("{reports:?}") };
+    let journal = String::from_utf8_lossy(&output.stderr);
+    assert!(report.starts_with("The background part crashed on "), "{report}");
+    assert!(report.contains("panic_for_test\n") && journal.contains(report), "{report}");
+    for word in ["hunter2", "Ada", "#fedora"] {
+        assert!(!report.contains(word) && !journal.contains(word), "{word}: {journal}");
+    }
 }
 
 #[tokio::test]

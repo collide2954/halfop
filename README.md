@@ -72,6 +72,7 @@ A container cannot test a real login screen, a computer that goes to sleep, or a
 | Crate | Contents |
 |:--|:--|
 | `halfop-irc` | The protocol, without a network or a clock of its own |
+| `halfop-crash` | The report after a crash, without private data |
 | `halfop-link` | The messages between the two programs |
 | `halfop-service` | The part without a window, with the connections and the history |
 | `halfop-window` | The window |
