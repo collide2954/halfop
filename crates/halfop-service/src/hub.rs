@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use halfop_irc::{Client, Event, Login, Moment, Output, Settings};
 use halfop_link::{
-    Cause, Ignored, Kind, Network, NetworkSettings, Notice, Password, Position, Query, Request,
-    State, VERSION,
+    Cause, Extent, Format, Ignored, Kind, Network, NetworkSettings, Notice, Password, Position,
+    Query, Request, State, VERSION,
 };
 
 use crate::channel_lists::ChannelLists;
@@ -24,6 +24,7 @@ mod arrival;
 mod chats;
 mod commands;
 mod encryption;
+mod history;
 mod ignoring;
 mod keys;
 mod list;
@@ -45,6 +46,7 @@ use arrival::Arrival;
 use chats::{ChatState, Late};
 use commands::Question;
 use encryption::Way;
+use history::Deletion;
 use listing::Listing;
 use people::People;
 use presence::Presence;
@@ -143,6 +145,18 @@ pub enum Effect {
     Notification(Change),
     /// Measures the free space beside the history for [`Hub::room`].
     MeasureRoom,
+    /// Counts the messages in a part of the history, for [`Notice::Counted`].
+    Count {
+        window: WindowId,
+        extent: Extent,
+    },
+    /// Writes a part of the history into a new file, for [`Notice::Exported`].
+    Export {
+        window: WindowId,
+        extent: Extent,
+        format: Format,
+        path: String,
+    },
     /// Searches the history for [`Notice::Found`], and ends the search before.
     Search {
         window: WindowId,
@@ -272,6 +286,8 @@ pub struct Hub {
     now: Moment,
     /// An update replaced the program on the disk.
     pub is_replaced: bool,
+    /// The parts of the history that go away step by step.
+    deletions: VecDeque<Deletion>,
     /// Whether the connection of the computer is metered, once the system has said it.
     is_metered: Option<bool>,
     /// Whether the networks are offline to save data.
@@ -305,6 +321,7 @@ impl Hub {
             lists: None,
             now,
             is_replaced: false,
+            deletions: VecDeque::new(),
             is_metered: None,
             is_saving: None,
         };
@@ -337,7 +354,7 @@ impl Hub {
             let network = self.new_network(settings)?;
             self.networks.push(network);
         }
-        Ok(())
+        self.load_deletions()
     }
 
     pub fn next_effect(&mut self) -> Option<Effect> {
@@ -445,6 +462,10 @@ impl Hub {
             Request::Search { number, query, before, limit } => {
                 self.effects.push_back(Effect::Search { window, number, query, before, limit });
             }
+            Request::Stored
+            | Request::Count { .. }
+            | Request::Export { .. }
+            | Request::Erase { .. } => self.request_history(window, request),
             Request::Seen { network, chat, line } => self.seen(&network, &chat, line),
             Request::Save { network, chat, line, note } => {
                 self.save(network, chat, line, Some(note.trim()));
@@ -699,6 +720,7 @@ impl Hub {
         self.end_mutes(now);
         self.save_late(now);
         self.measure_again(now);
+        self.delete_more();
         if self.next_members.is_some_and(|next| next <= now.at) {
             self.next_members = None;
             self.send_members();
@@ -719,6 +741,7 @@ impl Hub {
             self.next_unmute(),
             self.next_late,
             self.next_measurement(),
+            self.deletions.front().map(|_| self.now.at),
             self.notifications.next_tick(),
         ];
         networks.chain(others).flatten().min()

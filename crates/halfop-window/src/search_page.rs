@@ -339,6 +339,7 @@ impl SearchPage {
         let mut search = self.search.borrow_mut();
         let is_changed = match notice {
             Notice::LineRemoved { line, .. } => search.remove(*line),
+            Notice::Erased { extent, .. } => search.erase(extent),
             Notice::LineChanged { line, .. } if matches!(line.kind, Kind::Deleted { .. }) => {
                 line.note.is_none() && search.remove(line.id) || search.change(line)
             }

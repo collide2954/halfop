@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use halfop_link::{
-    Chat, Delivery, Hit, Ignored, Line, Member, Mistake, Network, NetworkSettings, Notice, Person,
+    Chat, Delivery, Extent, Hit, Ignored, Line, Member, Mistake, Network, NetworkSettings, Notice,
+    Person,
     Position, Preferences, Request,
 };
 use serde::{Deserialize, Serialize};
@@ -121,9 +122,11 @@ pub enum Change {
         settings: NetworkSettings,
         messages: u64,
     },
-    /// What is known about a person, for the card.
     /// Something about the list of all channels, which the model does not keep.
     Channels(Notice),
+    /// The answer to a request about the history as a whole.
+    History(Notice),
+    /// What is known about a person, for the card.
     Person {
         network: String,
         person: Box<Person>,
@@ -439,25 +442,21 @@ impl Model {
             | Notice::Newer { .. }
             | Notice::Members { .. }
             | Notice::LinesChanged { .. } => self.take_content(notice),
+            Notice::Erased { ref extent, .. } => {
+                self.erase(extent);
+                Some(Change::History(notice))
+            }
+            Notice::Stored { .. } | Notice::Counted { .. } | Notice::Exported { .. } => {
+                Some(Change::History(notice))
+            }
             Notice::Found { number, hits, next } => Some(Change::Found { number, hits, next }),
             Notice::Open { network, chat } => {
                 let place = Place { network, chat };
                 self.chat(&place).is_some().then_some(Change::Open(place))
             }
             Notice::Problem { network, chat, text } => {
-                if let (Some(network), Some(chat)) = (network, chat) {
-                    let add = |open: &mut OpenChat| {
-                        open.change(open.items.len());
-                        open.items.push(Item::Problem { time: now, text: text.clone() });
-                        true
-                    };
-                    let change = self.change_panes(&Place { network, chat }, add);
-                    if change.is_some() {
-                        return change;
-                    }
-                }
-                self.renamed = None;
-                Some(Change::Problem(text))
+                let place = network.zip(chat).map(|(network, chat)| Place { network, chat });
+                Some(self.add_problem(place, text, now))
             }
         }
     }
@@ -483,6 +482,20 @@ impl Model {
             }
             _ => None,
         }
+    }
+
+    /// Shows a problem in its chat if the user sees that chat.
+    fn add_problem(&mut self, place: Option<Place>, text: String, time: i64) -> Change {
+        let add = |open: &mut OpenChat| {
+            open.change(open.items.len());
+            open.items.push(Item::Problem { time, text: text.clone() });
+            true
+        };
+        if let Some(change) = place.and_then(|place| self.change_panes(&place, add)) {
+            return change;
+        }
+        self.renamed = None;
+        Change::Problem(text)
     }
 
     /// Takes what the line above the message field needs.
@@ -525,6 +538,15 @@ impl Model {
             self.requests.extend(request);
         }
         change
+    }
+
+    /// Removes a deleted part of the history from the open chats.
+    fn erase(&mut self, extent: &Extent) {
+        for pane in Pane::ALL {
+            if let Some(open) = self.pane_mut(pane) {
+                open.erase(extent);
+            }
+        }
     }
 
     /// Changes each pane with a chat. `change` says whether something is different now.
@@ -795,6 +817,22 @@ impl OpenChat {
             self.change(place);
         }
         place.is_some()
+    }
+
+    /// Removes the lines of a deleted part of the history, and says whether there were any. A saved message stays.
+    fn erase(&mut self, extent: &Extent) -> bool {
+        let place = self.place.clone();
+        let is_gone = |item: &Item| {
+            matches!(item, Item::Line(line) if line.note.is_none()
+                && line.delivery != Delivery::Waiting
+                && extent.has(&place.network, &place.chat, line.time))
+        };
+        let first = self.items.iter().position(is_gone);
+        if let Some(first) = first {
+            self.items.retain(|item| !is_gone(item));
+            self.change(first);
+        }
+        first.is_some()
     }
 
     /// Adds a line at its time. A server can send old lines late.

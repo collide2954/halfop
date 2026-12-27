@@ -13,6 +13,7 @@ use crate::screen::{self, frames};
 mod arrival;
 mod browsing;
 mod deletion;
+mod history;
 mod list;
 mod messages;
 mod opening;

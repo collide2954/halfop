@@ -610,6 +610,9 @@ impl Hub {
             || network.online.is_some_and(|online| {
                 online.time.as_second() - line.time.as_second() > CLOCK_ERROR
             });
+        if is_old && self.is_deleted(index, chat, line)? {
+            return Ok(());
+        }
         let account = self.writer(index, line);
         let new = NewLine {
             time: line.time.as_millisecond(),

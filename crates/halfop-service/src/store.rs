@@ -17,7 +17,7 @@ use rusqlite::{
 };
 
 /// Each entry changes the database from the version before it. An entry never changes after a release.
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     "
     CREATE TABLE network (
         id INTEGER PRIMARY KEY,
@@ -186,13 +186,31 @@ const MIGRATIONS: [&str; 12] = [
     ALTER TABLE person ADD COLUMN is_ignored INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX person_ignored ON person (network, name) WHERE is_ignored;
 ",
+    "
+    -- The user deleted all messages before this time, in milliseconds since 1970. The server can send them again from
+    -- its own history.
+    ALTER TABLE chat ADD COLUMN deleted_until INTEGER NOT NULL DEFAULT 0;
+    -- A deletion would clean the index of the search in the same moment, for seconds. It happens in small steps instead.
+    INSERT INTO search (search, rank) VALUES ('deletemerge', 0);
+    -- The parts of the history that the user deletes, until nothing of them is left.
+    CREATE TABLE deletion (
+        id INTEGER PRIMARY KEY,
+        -- The part, as in the messages between the programs.
+        extent TEXT NOT NULL,
+        -- The search does not have the lines below this one, because its index starts anew. It has all lines without
+        -- a number here.
+        indexed INTEGER
+    ) STRICT;
+",
 ];
 
+mod extent;
 mod list;
 mod people;
 mod search;
 mod servers;
 
+pub use extent::{Count, export};
 use people::SHOWN;
 pub use people::{Key, Noted};
 pub use search::Found;
@@ -375,7 +393,7 @@ impl Store {
         database.busy_timeout(FIRST_PATIENCE)?;
         prepare(&mut database, Some(path))?;
         database.busy_timeout(PATIENCE)?;
-        delete_old_backups(path);
+        delete_backups(path, BACKUP_TIME);
         Ok(Self { database, path: Some(path.to_owned()), held: Cell::new(None) })
     }
 
@@ -852,6 +870,9 @@ fn prepare(database: &mut Connection, path: Option<&Path>) -> Result<()> {
     database.pragma_update(None, "journal_mode", "WAL")?;
     database.pragma_update(None, "synchronous", "NORMAL")?;
     database.pragma_update(None, "foreign_keys", true)?;
+    // A deleted text does not stay in the file.
+    database.pragma_update(None, "secure_delete", true)?;
+    extent::allow_shrinking(database)?;
     search::add_functions(database)?;
     let version: usize = database.pragma_query_value(None, "user_version", |row| {
         row.get::<_, i64>(0).map(|version| usize::try_from(version).unwrap_or(usize::MAX))
@@ -875,7 +896,7 @@ fn prepare(database: &mut Connection, path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn failure(error: io::Error) -> rusqlite::Error {
+fn failure(error: impl std::error::Error + Send + Sync + 'static) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(error))
 }
 
@@ -908,12 +929,12 @@ fn free_name(path: &Path, word: &str) -> PathBuf {
     (1..1000).map(name).find(|path| !path.exists()).unwrap_or_else(|| name(1000))
 }
 
-fn delete_old_backups(path: &Path) {
+fn delete_backups(path: &Path, most: Duration) {
     let (Some(folder), Some(name)) = (path.parent(), path.file_stem()) else { return };
     let start = format!("{}.backup-", name.to_string_lossy());
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
         let age = file.metadata().and_then(|data| data.modified()).ok();
-        let is_old = age.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > BACKUP_TIME);
+        let is_old = age.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > most);
         if is_old && file.file_name().to_string_lossy().starts_with(&start) {
             // Another start tries again.
             let _ = fs::remove_file(file.path());
@@ -976,6 +997,8 @@ fn copy(from: &Path, to: &Connection) -> Result<(u64, Option<u64>)> {
         None => newest.is_ok().then_some(missing),
     };
     copy_rows(&old, to, "saved", "saved");
+    // The index of the search is new and has all lines.
+    copy_rows(&old, to, "deletion", "(SELECT id, extent FROM deletion)");
     Ok((copied, lost))
 }
 
@@ -1185,6 +1208,8 @@ mod tests {
              ALTER TABLE person DROP COLUMN is_accepted; DROP TABLE accepted;",
             "DROP TABLE saved;",
             "DROP INDEX person_ignored; ALTER TABLE person DROP COLUMN is_ignored;",
+            "ALTER TABLE chat DROP COLUMN deleted_until; DROP TABLE deletion;
+             INSERT INTO search (search, rank) VALUES ('deletemerge', 10);",
         ];
         for undo in UNDO[version - 1..].iter().rev() {
             store.database.execute_batch(undo).unwrap();

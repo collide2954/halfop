@@ -23,10 +23,15 @@ impl Stage {
         let requests = Rc::new(RefCell::default());
         let sent: Rc<RefCell<Vec<Request>>> = Rc::clone(&requests);
         let settings = Settings::new(Handlers {
-            send: Box::new(move |request| sent.borrow_mut().push(request)),
+            send: Box::new(move |request| {
+                if request != Request::Stored {
+                    sent.borrow_mut().push(request);
+                }
+            }),
             add_network: Box::new(|| {}),
             pause_shortcuts: Box::new(|_| {}),
             delete_all: Box::new(|| {}),
+            history: Box::new(|_, _| {}),
             edit: Box::new(|_| {}),
         });
         let frame = adw::Window::builder().default_width(width).default_height(700).build();

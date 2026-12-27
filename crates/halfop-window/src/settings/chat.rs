@@ -42,16 +42,21 @@ pub(super) fn page(rows: &Rc<Rows>, place: &Place, is_channel: bool) -> adw::Pre
         values.push((Reading::All, gettext("All")));
     }
     values.push((Reading::Nothing, gettext("None")));
-    let place = place.clone();
+    let own_place = place.clone();
     let read = rows.choice(
         // Translators: A screen reader says new messages, for people who do not see them.
         &gettext("_Read new messages aloud"),
         values,
-        move |preferences: &mut Preferences| &mut own(preferences, &place).read_aloud,
+        move |preferences: &mut Preferences| &mut own(preferences, &own_place).read_aloud,
     );
     read.set_subtitle(&gettext("With a screen reader"));
     let group = adw::PreferencesGroup::new();
     group.add(&read);
+    page.add(&group);
+    let group = adw::PreferencesGroup::new();
+    for row in super::history(rows, Some(place)) {
+        group.add(&row);
+    }
     page.add(&group);
     page
 }

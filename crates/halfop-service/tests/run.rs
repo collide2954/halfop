@@ -6,7 +6,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
-use halfop_link::{NetworkSettings, Notice, Password, Query, Request, State, Term, VERSION};
+use halfop_link::{
+    Extent, Format, NetworkSettings, Notice, Password, Query, Request, State, Term, VERSION,
+};
 use halfop_service::run::{Paths, run};
 use halfop_service::secrets::{Owner, Secrets};
 use tempfile::TempDir;
@@ -346,4 +348,55 @@ async fn a_line_that_is_too_long_does_not_close_the_window() {
     let settings = settings(1);
     window.send(&Request::AddNetwork { settings, password: None }).await;
     window.wait(|notice| matches!(notice, Notice::Network { .. }).then_some(())).await;
+}
+
+#[tokio::test]
+async fn the_user_exports_the_history_and_then_deletes_it() {
+    let folder = TempDir::new().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let running = start(&folder, Secrets::in_memory());
+    let mut window = Window::open(&folder).await;
+    let settings = settings(listener.local_addr().unwrap().port());
+    window.send(&Request::AddNetwork { settings, password: None }).await;
+    let mut server = Server::accept(&listener).await;
+    server.welcome().await;
+    server.send(":ben!b@t PRIVMSG #rust :one\n:ben!b@t PRIVMSG #rust :two\n").await;
+    window.wait(|notice| text(notice).filter(|text| text == "two")).await;
+
+    let extent = Extent { chat: Some("#rust".to_owned()), ..Extent::default() };
+    window.send(&Request::Count { extent: extent.clone() }).await;
+    let count = |notice| match notice {
+        Notice::Counted { messages, .. } => Some(messages),
+        _ => None,
+    };
+    assert_eq!(window.wait(count).await, 2);
+    let done = |notice| match notice {
+        Notice::Exported { messages, problem, .. } => Some((messages, problem)),
+        _ => None,
+    };
+    let path = folder.path().join("export.txt");
+    for (path, is_right) in [(path.clone(), true), (folder.path().join("nowhere/x"), false)] {
+        let path = path.to_str().unwrap().to_owned();
+        let (extent, format) = (extent.clone(), Format::Text);
+        window.send(&Request::Export { extent, format, path }).await;
+        let (messages, problem) = window.wait(done).await;
+        assert_eq!((messages, problem.is_none()), if is_right { (2, true) } else { (0, false) });
+    }
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with("#rust on Test\n") && written.ends_with("<ben> two\n"),
+        "{written}"
+    );
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let names = std::fs::read_dir(folder.path()).unwrap().flatten().map(|file| file.file_name());
+    assert!(!names.into_iter().any(|name| name.to_string_lossy().contains("part")));
+
+    window.send(&Request::Erase { extent }).await;
+    let erased = window.wait(|notice| match notice {
+        Notice::Erased { messages, .. } => Some(messages),
+        _ => None,
+    });
+    assert_eq!(erased.await, Some(2));
+    window.send(&Request::Quit).await;
+    timeout(LIMIT, running).await.unwrap().unwrap().unwrap();
 }

@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// It rises with each change that an older program cannot read.
-pub const VERSION: u32 = 24;
+pub const VERSION: u32 = 25;
 
 /// Halfop counts stored messages up to this number.
 pub const MOST_COUNTED: u64 = 100_000;
@@ -231,6 +231,22 @@ pub enum Request {
         before: Option<i64>,
         limit: u32,
     },
+    /// Asks what the history has, for [`Notice::Stored`].
+    Stored,
+    /// Counts the messages in a part of the history, for [`Notice::Counted`].
+    Count {
+        extent: Extent,
+    },
+    /// Writes a part of the history into a new file, for [`Notice::Exported`].
+    Export {
+        extent: Extent,
+        format: Format,
+        path: String,
+    },
+    /// Deletes a part of the history for good, except for saved messages. All windows get [`Notice::Erased`].
+    Erase {
+        extent: Extent,
+    },
     /// The user has seen all lines up to this one.
     Seen {
         network: String,
@@ -395,6 +411,28 @@ pub enum Notice {
         hits: Vec<Hit>,
         /// Older lines can fit too, and the search continues before this ID.
         next: Option<i64>,
+    },
+    /// The network and the name of each chat with messages, also of closed ones, and the bytes that they need.
+    Stored {
+        chats: Vec<(String, String)>,
+        bytes: u64,
+    },
+    Counted {
+        extent: Extent,
+        messages: u64,
+        /// The saved ones of them.
+        saved: u64,
+    },
+    Exported {
+        path: String,
+        messages: u64,
+        /// Why there is no file.
+        problem: Option<String>,
+    },
+    /// A part of the history is gone. The window that asked gets the number of messages.
+    Erased {
+        extent: Extent,
+        messages: Option<u64>,
     },
     /// The answer to [`Request::Members`]. It comes again after each change while the window shows them.
     Members {
@@ -1036,6 +1074,38 @@ impl Line {
     pub const fn position(&self) -> Position {
         Position { time: self.time, id: self.id }
     }
+}
+
+/// The part of the history that the user exports or deletes. Without any limit, this is all of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Extent {
+    pub network: Option<String>,
+    /// Only this chat of the network.
+    pub chat: Option<String>,
+    /// The first moment, and the first one after the end, in milliseconds since 1970.
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+}
+
+impl Extent {
+    /// Whether a line of this chat and time belongs to it.
+    pub fn has(&self, network: &str, chat: &str, time: i64) -> bool {
+        self.network.as_ref().is_none_or(|own| own == network)
+            && self.chat.as_ref().is_none_or(|own| own == chat)
+            && self.start.is_none_or(|start| time >= start)
+            && self.end.is_none_or(|end| time < end)
+    }
+}
+
+/// The form of an exported history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    /// What people wrote, for reading.
+    Text,
+    /// Everything that is known about each line, for programs.
+    Json,
 }
 
 /// What a search looks for.

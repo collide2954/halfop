@@ -863,7 +863,6 @@ fn shortcut_scenes(full: &Scene) -> Vec<Scene> {
     ]
 }
 
-/// The pages of the settings, and what the settings change in a chat.
 /// The settings that one chat has for itself.
 fn chat_settings_scene(full: &Scene) -> Scene {
     let mut preferences = Preferences::default();
@@ -878,6 +877,44 @@ fn chat_settings_scene(full: &Scene) -> Scene {
     }
 }
 
+/// The forms that export and delete a part of the history. `settings` has the settings window.
+fn history_scenes(settings: &Scene) -> Vec<Scene> {
+    let delete: &[_] = &[OPEN_SETTINGS, &["key", "alt+p"], &["key", "alt+h"], &AWAY];
+    vec![
+        Scene {
+            name: "history-export",
+            looks: &WIDER,
+            steps: &[OPEN_SETTINGS, &["key", "alt+p"], &["key", "alt+x"], &AWAY],
+            ..settings.clone()
+        },
+        Scene { name: "history-delete", looks: BOTH, steps: delete, ..settings.clone() },
+        Scene {
+            name: "history-question",
+            looks: BOTH,
+            steps: const {
+                &[OPEN_SETTINGS, &["key", "alt+p"], &["key", "alt+h"], &["key", "alt+d"], &AWAY]
+            },
+            ..settings.clone()
+        },
+        Scene {
+            name: "history-deleted",
+            looks: ONE,
+            steps: const {
+                &[
+                    OPEN_SETTINGS,
+                    &["key", "alt+p"],
+                    &["key", "alt+h"],
+                    &["key", "alt+d"],
+                    &["key", "alt+d"],
+                    &AWAY,
+                ]
+            },
+            ..settings.clone()
+        },
+    ]
+}
+
+/// The pages of the settings, and what the settings change in a chat.
 fn settings_scenes(full: &Scene) -> Vec<Scene> {
     let mut preferences = Preferences::default();
     let keyword = |text: &str| Keyword { text: text.to_owned(), ..Keyword::default() };
@@ -892,7 +929,8 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
     let mut other = Preferences::default();
     other.messages.monospace = true;
     other.messages.few_colors = true;
-    vec![
+    let mut scenes = history_scenes(&settings);
+    scenes.extend([
         Scene {
             name: "settings",
             looks: &WIDER,
@@ -978,7 +1016,8 @@ fn settings_scenes(full: &Scene) -> Vec<Scene> {
             ..settings.clone()
         },
         Scene { name: "code-font", looks: &LOOKS, preferences: other, ..full.clone() },
-    ]
+    ]);
+    scenes
 }
 
 /// What the user can open, hide and choose while all is well.
@@ -2231,7 +2270,20 @@ const fn is_usual(request: &Request) -> bool {
             | Request::Around { .. }
             | Request::Newer { .. }
             | Request::Person { .. }
+            | Request::Stored
+            | Request::Count { .. }
+            // Its time depends on the day.
+            | Request::Erase { .. }
     )
+}
+
+/// The chats with messages, and the size of the history.
+fn stored(scene: &Scene) -> Notice {
+    let names = scene.networks.iter().flat_map(|network| {
+        let chats = network.chats.iter().filter(|chat| !chat.name.is_empty());
+        chats.map(|chat| (network.name.clone(), chat.name.clone()))
+    });
+    Notice::Stored { chats: names.collect(), bytes: 482_300_000 }
 }
 
 /// Answers the window as the background part would.
@@ -2311,6 +2363,13 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
             }
             Request::Settings { .. } => {
                 vec![Notice::Settings { settings: settings(), messages: 12_345 }]
+            }
+            Request::Stored => vec![stored(scene)],
+            Request::Count { extent } => {
+                vec![Notice::Counted { extent, messages: 1_204_567, saved: 12 }]
+            }
+            Request::Erase { extent } => {
+                vec![Notice::Erased { extent, messages: Some(1_204_555) }]
             }
             Request::Search { number, query, .. } => {
                 vec![Notice::Found { number, hits: pages::found(scene, &query), next: None }]

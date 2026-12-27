@@ -1,16 +1,17 @@
 //! Connects the hub with the servers, the windows and the system.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, DirBuilder, Permissions};
-use std::io::{self, ErrorKind};
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::{self, BufWriter, ErrorKind};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halfop_crash::{Part, Reports};
 use halfop_irc::Moment;
-use halfop_link::{Notice, Password, Query, Request};
-use rusqlite::InterruptHandle;
+use halfop_link::{Extent, Format, Notice, Password, Query, Request};
+use jiff::tz::TimeZone;
+use rusqlite::{ErrorCode, InterruptHandle};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
@@ -30,7 +31,7 @@ use crate::notifications::{Change, Click, Subject};
 use crate::program::{self, Program};
 use crate::secrets::{Owner, Secrets};
 use crate::settings::SettingsFile;
-use crate::store::{Found, Store};
+use crate::store::{self, Found, Store};
 use crate::window_process::WindowProcess;
 
 /// A message of a window is never this long.
@@ -46,6 +47,14 @@ const LAST_WORDS: Duration = Duration::from_millis(200);
 /// The same before a sleep. The system itself waits for five seconds.
 const SLEEP_LIMIT: Duration = Duration::from_secs(4);
 
+/// What a thread does with the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Task {
+    Search,
+    Count,
+    Export,
+}
+
 /// Something that happened outside the hub.
 #[derive(Debug)]
 pub enum Input {
@@ -53,7 +62,7 @@ pub enum Input {
     WindowClosed(WindowId),
     /// The program of a window ended after this time, by its own mistake or not.
     WindowEnded(Duration, bool),
-    /// The result of a search.
+    /// What another thread read in the history.
     Found(WindowId, Notice),
     Connected(ConnectionId),
     Received(ConnectionId, Vec<u8>),
@@ -156,7 +165,7 @@ pub async fn run(paths: &Paths, secrets: Secrets, uses_desktop: bool) -> io::Res
         connections: HashMap::new(),
         open: HashSet::new(),
         sleep: None,
-        searches: HashMap::new(),
+        tasks: Vec::new(),
         deletes: false,
         exits: false,
     };
@@ -317,7 +326,7 @@ struct Runtime {
     /// The system waits with its sleep for this lock, at most until this time.
     sleep: Option<(SleepLock, Instant)>,
     /// The last search of each window.
-    searches: HashMap<WindowId, InterruptHandle>,
+    tasks: Vec<(WindowId, Task, InterruptHandle)>,
     /// The user wants that nothing stays on the disk.
     deletes: bool,
     exits: bool,
@@ -357,6 +366,7 @@ impl Runtime {
                 self.sleep = None;
             }
         }
+        self.stop_tasks(|_, _| true);
         self.say_goodbye(inputs).await;
         Ok(())
     }
@@ -382,9 +392,8 @@ impl Runtime {
                 {
                     self.follow_to_end(process);
                 }
-                if let Some(search) = self.searches.remove(&window) {
-                    search.interrupt();
-                }
+                // The user still wants the file of an export.
+                self.stop_tasks(|owner, task| owner == window && task != Task::Export);
                 self.hub.window_closed(window);
             }
             Input::WindowEnded(age, has_crashed) => self.hub.window_ended(age, has_crashed, now),
@@ -474,6 +483,10 @@ impl Runtime {
                     // Without a desktop, nobody shows it.
                     let _ = self.notifications.send(change);
                 }
+                Effect::Count { window, extent } => self.count(window, extent),
+                Effect::Export { window, extent, format, path } => {
+                    self.export(window, extent, format, path);
+                }
                 Effect::Search { window, number, query, before, limit } => {
                     self.search(window, number, query, before, limit);
                 }
@@ -495,7 +508,43 @@ impl Runtime {
         }
     }
 
-    /// Searches on another thread, so the connections never wait for it.
+    /// Reads much of the history on another thread, so the connections never wait for it.
+    fn read(
+        &mut self,
+        window: WindowId,
+        task: Task,
+        work: impl FnOnce(rusqlite::Result<&Store>) -> Option<Input> + Send + 'static,
+    ) {
+        // Nobody waits for an older answer of the same kind.
+        if task != Task::Export {
+            self.stop_tasks(|owner, other| owner == window && other == task);
+        }
+        let sender = self.sender.clone();
+        let send = move |input: Option<Input>| {
+            if let Some(input) = input {
+                let _ = sender.send(input);
+            }
+        };
+        match self.hub.store().reader() {
+            Ok(Some(reader)) => {
+                self.tasks.push((window, task, reader.interrupt_handle()));
+                spawn_blocking(move || send(work(Ok(&reader))));
+            }
+            Ok(None) => send(work(Ok(self.hub.store()))),
+            Err(error) => send(work(Err(error))),
+        }
+    }
+
+    fn stop_tasks(&mut self, is_unwanted: impl Fn(WindowId, Task) -> bool) {
+        self.tasks.retain(|(window, task, handle)| {
+            let is_over = is_unwanted(*window, *task);
+            if is_over {
+                handle.interrupt();
+            }
+            !is_over
+        });
+    }
+
     fn search(
         &mut self,
         window: WindowId,
@@ -504,32 +553,43 @@ impl Runtime {
         before: Option<i64>,
         limit: u32,
     ) {
-        if let Some(search) = self.searches.remove(&window) {
-            search.interrupt();
-        }
-        let answer = move |found: rusqlite::Result<Found>| {
+        self.read(window, Task::Search, move |store| {
+            let found = store.and_then(|store| store.search(&query, before, limit));
             let found = found.unwrap_or_else(|error| {
                 // A newer search ended this one, or the file has a problem that the next message reports.
                 tracing::warn!(%error, "a search ended without a result");
                 Found::default()
             });
-            Input::Found(window, Notice::Found { number, hits: found.hits, next: found.next })
-        };
-        let sender = self.sender.clone();
-        match self.hub.store().reader() {
-            Ok(Some(reader)) => {
-                self.searches.insert(window, reader.interrupt_handle());
-                spawn_blocking(move || {
-                    let _ = sender.send(answer(reader.search(&query, before, limit)));
-                });
+            let (hits, next) = (found.hits, found.next);
+            Some(Input::Found(window, Notice::Found { number, hits, next }))
+        });
+    }
+
+    fn count(&mut self, window: WindowId, extent: Extent) {
+        self.read(window, Task::Count, move |store| {
+            match store.and_then(|store| store.count(&extent)) {
+                Ok(count) => {
+                    let (messages, saved) = (count.messages, count.saved);
+                    Some(Input::Found(window, Notice::Counted { extent, messages, saved }))
+                }
+                Err(error) if is_interrupted(&error) => None,
+                Err(error) => Some(Input::Problem(format!("The history cannot be read: {error}"))),
             }
-            Ok(None) => {
-                let _ = sender.send(answer(self.hub.store().search(&query, before, limit)));
+        });
+    }
+
+    fn export(&mut self, window: WindowId, extent: Extent, format: Format, path: String) {
+        self.read(window, Task::Export, move |store| {
+            let store = store.map_err(io::Error::other);
+            let result =
+                store.and_then(|store| write_history(store, &extent, format, Path::new(&path)));
+            if let Err(error) = &result {
+                tracing::warn!(%error, "the history was not exported");
             }
-            Err(error) => {
-                let _ = sender.send(answer(Err(error)));
-            }
-        }
+            let problem = result.as_ref().err().map(ToString::to_string);
+            let messages = result.unwrap_or_default();
+            Some(Input::Found(window, Notice::Exported { path, messages, problem }))
+        });
     }
 
     fn tell(&mut self, to: Option<WindowId>, notice: &Notice) {
@@ -657,6 +717,30 @@ impl Runtime {
             tokio::time::sleep(LAST_WORDS).await;
         }
     }
+}
+
+/// Writes a part of the history into a file that only the user can read. Another program never sees half of it.
+fn write_history(store: &Store, extent: &Extent, format: Format, path: &Path) -> io::Result<u64> {
+    let name = path.file_name().ok_or(ErrorKind::InvalidFilename)?;
+    let part = path.with_file_name(format!(".{}.halfop-part", name.to_string_lossy()));
+    let write = || {
+        // One of an earlier attempt can be there.
+        let _ = fs::remove_file(&part);
+        let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
+        let mut file = BufWriter::new(file);
+        let messages = store::export(store, extent, format, &TimeZone::system(), &mut file)?;
+        file.into_inner().map_err(io::IntoInnerError::into_error)?.sync_all()?;
+        fs::rename(&part, path)?;
+        Ok(messages)
+    };
+    write().inspect_err(|_| {
+        // Without the file, there is nothing to remove.
+        let _ = fs::remove_file(&part);
+    })
+}
+
+fn is_interrupted(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)
 }
 
 /// The free space of a disk in bytes, as far as the user can use it.

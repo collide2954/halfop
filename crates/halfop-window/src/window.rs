@@ -99,6 +99,7 @@ pub struct Window {
     setup: Setup,
     networks: Networks,
     settings: Settings,
+    history: RefCell<history::OpenForm>,
     /// The size of the messages, which the user can change.
     text_size: gtk::CssProvider,
     mistake: Details,
@@ -245,13 +246,7 @@ impl Window {
         let pages = page_stack(&blank.page, &setup.form, &card.view);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&pages));
-        let frame = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("Halfop")
-            .width_request(360)
-            .height_request(240)
-            .content(&toasts)
-            .build();
+        let frame = frame(app, &toasts);
         add_breakpoints(&frame, &split, &side, &header.topic_place, &layout);
         let networks = Self::networks(&frame, weak);
 
@@ -305,6 +300,7 @@ impl Window {
             channels: RefCell::default(),
             first: RefCell::default(),
             leftovers: RefCell::default(),
+            history: RefCell::default(),
             found: RefCell::default(),
             wanted_line: Cell::default(),
             wanted_person: RefCell::default(),
@@ -777,6 +773,7 @@ impl Window {
                     }
                     Some(Change::Person { network, person }) => self.show_person(&network, &person),
                     Some(Change::Channels(notice)) => self.hear_channels(notice),
+                    Some(Change::History(notice)) => self.hear_history(notice),
                     Some(Change::Settings { settings, messages }) => {
                         self.answer_settings(settings, messages);
                     }
@@ -1082,6 +1079,9 @@ impl Window {
             self.setup.release(None);
         }
         self.networks.release();
+        if let Some((form, _)) = &*self.history.borrow() {
+            form.release();
+        }
     }
 
     /// Moves from the list to the open chat or page, which has the whole window if that is narrow.
@@ -1698,6 +1698,16 @@ fn view_stack(
     views
 }
 
+fn frame(app: &adw::Application, content: &adw::ToastOverlay) -> adw::ApplicationWindow {
+    adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Halfop")
+        .width_request(360)
+        .height_request(240)
+        .content(content)
+        .build()
+}
+
 /// The pages of the window, which are one text, the form for the first network, and the chats.
 fn page_stack(blank: &adw::StatusPage, setup: &Form, chats: &gtk::Overlay) -> gtk::Stack {
     let pages = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
@@ -1787,6 +1797,7 @@ mod browsing;
 mod closing;
 mod deeds;
 mod deletion;
+mod history;
 mod links;
 mod list;
 mod opening;

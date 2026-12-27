@@ -7,8 +7,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use halfop_link::{Delivery, Kind, Query, Term};
-use halfop_service::store::{ChatId, NewLine, Store};
+use halfop_link::{Delivery, Extent, Format, Kind, Query, Term};
+use halfop_service::store::{ChatId, NewLine, Store, export};
+use jiff::tz::TimeZone;
 
 const CHATS: usize = 40;
 const LINES: usize = 10_000_000;
@@ -150,4 +151,63 @@ fn a_long_history_stays_fast() {
         }
     }
     println!("slow: {slow:?}");
+}
+
+/// The connections wait during each step of a deletion.
+#[test]
+#[ignore = "it takes a minute"]
+fn a_deletion_has_short_steps() {
+    let count = std::env::var("HALFOP_SPEED_LINES").map_or(300_000, |count| count.parse().unwrap());
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("history.db");
+    let store = Store::open(&path).unwrap();
+    fill(&store, count);
+    let size = || path.metadata().unwrap().len() / 1_000_000;
+    println!("{count} lines, {} MB", size());
+    let all = Extent::default();
+    let start = Instant::now();
+    println!("{:?} in {:?}", store.count(&all).unwrap(), start.elapsed());
+    for format in [Format::Text, Format::Json] {
+        let start = Instant::now();
+        let mut out = std::io::sink();
+        export(&store, &all, format, &TimeZone::UTC, &mut out).unwrap();
+        println!("exported as {format:?} in {:?}", start.elapsed());
+    }
+    // A small part keeps the index of the search, and a large one builds it again.
+    let time = |part: usize| Some(START + i64::try_from(count * part / 100).unwrap() * STEP);
+    for (name, extent) in [
+        ("a fifth", Extent { end: time(20), ..Extent::default() }),
+        ("nearly the rest", Extent { end: time(95), ..Extent::default() }),
+        ("all", all),
+    ] {
+        println!("{name}:");
+        delete(&store, &extent);
+        println!("{} MB", size());
+    }
+}
+
+/// Deletes a part as the background part does it.
+fn delete(store: &Store, extent: &Extent) {
+    fn repeat(name: &str, mut step: impl FnMut(bool) -> bool) {
+        let (all, mut steps, mut has_more) = (Instant::now(), Vec::new(), true);
+        while has_more {
+            let start = Instant::now();
+            has_more = step(steps.is_empty());
+            steps.push(start.elapsed());
+        }
+        println!("  {name:<8} in {:>8.1?}, {}", all.elapsed(), summary(&mut steps));
+    }
+    let id = store.start_deletion(extent, i64::MAX).unwrap();
+    repeat("prepared", |_| store.prepare_deletion(id, extent).map(|()| false).unwrap());
+    repeat("deleted", |_| store.delete_some(extent).unwrap().lines > 0);
+    repeat("indexed", |_| store.index_some(id).unwrap());
+    repeat("cleaned", |is_first| store.clean_some(is_first).unwrap());
+    store.end_deletion(id).unwrap();
+}
+
+fn summary(steps: &mut [Duration]) -> String {
+    steps.sort();
+    let place = steps.len() * 99 / 100;
+    let longest = steps[steps.len() - 1];
+    format!("{} steps, 99% within {:.1?}, longest {longest:.1?}", steps.len(), steps[place])
 }

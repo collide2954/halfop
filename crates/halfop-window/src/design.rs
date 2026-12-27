@@ -462,6 +462,7 @@ fn each_icon_is_known_and_each_icon_button_has_a_name() {
         "view-refresh-symbolic",
         "view-more-symbolic",
         "user-trash-symbolic",
+        "x-office-calendar-symbolic",
     ]);
     for (file, code) in sources() {
         let icons: Vec<_> = code.split('"').filter(|text| text.ends_with("-symbolic")).collect();

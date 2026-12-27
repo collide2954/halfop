@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use halfop_link::{Hit, Kind, Line, Query, Request};
+use halfop_link::{Extent, Hit, Kind, Line, Query, Request};
 
 use crate::model::Place;
 use crate::rows::Clock;
@@ -198,12 +198,24 @@ impl Search {
 
     /// Removes a line, and says whether the search had it.
     pub fn remove(&mut self, line: i64) -> bool {
+        self.remove_all(|_, other| other.id == line)
+    }
+
+    /// Removes a deleted part of the history. A saved message stays.
+    pub fn erase(&mut self, extent: &Extent) -> bool {
+        self.remove_all(|place, line| {
+            line.note.is_none() && extent.has(&place.network, &place.chat, line.time)
+        })
+    }
+
+    fn remove_all(&mut self, is_gone: impl Fn(&Place, &Line) -> bool) -> bool {
         let count = self.hits.len();
-        self.hits.retain(|hit| hit.line.id != line);
+        self.hits.retain(|hit| !is_gone(&place_of(hit), &hit.line));
         let mut is_changed = self.hits.len() < count;
         for hit in &mut self.hits {
+            let place = place_of(hit);
             for beside in [&mut hit.before, &mut hit.after] {
-                is_changed |= beside.take_if(|other| other.id == line).is_some();
+                is_changed |= beside.take_if(|other| is_gone(&place, other)).is_some();
             }
         }
         is_changed

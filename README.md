@@ -11,7 +11,7 @@ Halfop is at an early stage and has no release yet. This works today:
 - Login with a password, which stays in the keyring of GNOME
 - Channels and private messages, with the members, their roles and the topic
 - Notifications for mentions and private messages, with a button that mutes a chat for an hour
-- A local history of every message, with a [search](docs/search.md)
+- A local [history](docs/history.md) of every message, with a [search](docs/search.md) and an export
 - A [list of chats](docs/list.md) in your own order, with pinned, muted and detached ones
 - A [peek](docs/peek.md) at a chat, which stays unread
 - [Settings](docs/settings.md) for keywords, colors, shortcuts and the size of the text

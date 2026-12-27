@@ -28,6 +28,8 @@ Others see you as away while the screen is locked, and while nobody uses the com
 
 Halfop does not tell others that you are typing until you allow it. "Message when I leave a network" is the text that others see when you disconnect. It is empty at first.
 
+"History" shows the space that the messages need, and [exports or deletes](history.md) them.
+
 "Delete All Data" deletes the messages, networks, settings, drafts and passwords of Halfop from this computer, after you type a word. Then Halfop closes. If a password stays because the keyring does not open, Halfop tells you. Your own files in its folders stay.
 
 ## Networks
@@ -38,7 +40,7 @@ On a metered connection, such as the hotspot of a phone, Halfop stays connected,
 
 ## Settings of one chat
 
-"Chat Settings…" in the menu of a chat opens what this chat does otherwise than the others. "Default" follows the general setting, also when you change it later. A channel can notify you of each message, and then counts all of them. With a screen reader, Halfop says the mentions in the open channel and all messages of an open private chat. You can change that for each chat, too.
+"Chat Settings…" in the menu of a chat opens what this chat does otherwise than the others. "Default" follows the general setting, also when you change it later. A channel can notify you of each message, and then counts all of them. With a screen reader, Halfop says the mentions in the open channel and all messages of an open private chat. You can change that for each chat, too. The last two rows [export and delete](history.md) its messages.
 
 ## Shortcuts
 

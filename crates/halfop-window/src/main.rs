@@ -16,6 +16,7 @@ mod emoji;
 mod field;
 mod form;
 mod header;
+mod history;
 mod hits;
 mod irc_address;
 mod jump;

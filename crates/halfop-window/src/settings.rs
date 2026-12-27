@@ -5,11 +5,13 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::glib;
 use halfop_link::{
     CopyFormat, Ignored, Network, Preferences, Request, TEXT_SIZES, WhenClosed, WhenMetered,
 };
 
 use crate::form;
+use crate::history::Deed;
 use crate::model::Place;
 
 mod chat;
@@ -25,6 +27,8 @@ trait Way<T>: Fn(&mut Preferences) -> &mut T + 'static {}
 impl<T, F: Fn(&mut Preferences) -> &mut T + 'static> Way<T> for F {}
 /// Shows the value of a row.
 type Show = Box<dyn Fn(&mut Preferences)>;
+/// Opens the form that exports or deletes messages.
+type OpenHistory = Box<dyn Fn(Deed, Option<&Place>)>;
 
 /// What the settings window needs from the other parts of the window.
 pub struct Handlers {
@@ -35,6 +39,8 @@ pub struct Handlers {
     pub pause_shortcuts: Box<dyn Fn(bool)>,
     /// Asks whether to delete all data.
     pub delete_all: Box<dyn Fn()>,
+    /// The form is about one chat, or about all of them.
+    pub history: OpenHistory,
     /// Opens the form of a network.
     pub edit: Box<dyn Fn(&str)>,
 }
@@ -56,6 +62,8 @@ struct Open {
     networks: NetworkRows,
     keywords: Rc<Keywords>,
     ignored: Rc<IgnoredPeople>,
+    /// The bytes that the history needs.
+    size: gtk::Label,
 }
 
 pub struct Settings {
@@ -101,7 +109,8 @@ impl Settings {
         ignored_people.show(ignored);
         dialog.add(&messages(&rows));
         dialog.add(&notifications(&rows, &keywords.group));
-        dialog.add(&privacy(&rows, &ignored_people.group));
+        let size = gtk::Label::builder().css_classes(["quiet", "numeric"]).build();
+        dialog.add(&privacy(&rows, &size, &ignored_people.group));
         dialog.add(&connections(&rows, &network_rows.group));
         dialog.add(&shortcuts::page(&rows));
         for group in rows.advanced.take() {
@@ -116,9 +125,11 @@ impl Settings {
             networks: network_rows,
             keywords,
             ignored: ignored_people,
+            size,
         }));
         self.show(preferences);
         self.show_networks(networks);
+        (self.handlers.send)(Request::Stored);
     }
 
     /// Opens the settings that one chat has for itself.
@@ -167,6 +178,12 @@ impl Settings {
         }
     }
 
+    pub fn show_size(&self, bytes: u64) {
+        if let Some(open) = &*self.open.borrow() {
+            open.size.set_text(&glib::format_size(bytes));
+        }
+    }
+
     pub fn close(&self) {
         // The dialog takes itself out of its place while it closes.
         let dialog = self.open.borrow().as_ref().map(|open| open.dialog.clone());
@@ -178,12 +195,16 @@ impl Settings {
 
     /// Shows a problem with a change. Without an open settings window, the result is false.
     pub fn show_problem(&self, text: &str) -> bool {
+        self.add_toast(adw::Toast::builder().title(text).use_markup(false).build()).is_none()
+    }
+
+    /// Shows a notice, or gives it back without an open settings window.
+    pub fn add_toast(&self, toast: adw::Toast) -> Option<adw::Toast> {
         let dialog = self.chat.borrow().as_ref().map(|chat| chat.dialog.clone());
         let dialog = dialog.or_else(|| Some(self.open.borrow().as_ref()?.dialog.clone()));
-        if let Some(dialog) = &dialog {
-            dialog.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
-        }
-        dialog.is_some()
+        let Some(dialog) = dialog else { return Some(toast) };
+        dialog.add_toast(toast);
+        None
     }
 }
 
@@ -390,7 +411,23 @@ fn notifications(rows: &Rc<Rows>, keywords: &adw::PreferencesGroup) -> adw::Pref
     page
 }
 
-fn privacy(rows: &Rc<Rows>, ignored: &adw::PreferencesGroup) -> adw::PreferencesPage {
+/// The rows that open the forms for the messages of a chat, or for all of them.
+fn history(rows: &Rc<Rows>, place: Option<&Place>) -> [adw::ButtonRow; 2] {
+    [(Deed::Export, gettext("E_xport History…")), (Deed::Delete, gettext("Delete _History…"))].map(
+        |(deed, title)| {
+            let row = adw::ButtonRow::builder().title(title).use_underline(true).build();
+            let (handlers, place) = (Rc::clone(&rows.handlers), place.cloned());
+            row.connect_activated(move |_| (handlers.history)(deed, place.as_ref()));
+            row
+        },
+    )
+}
+
+fn privacy(
+    rows: &Rc<Rows>,
+    size: &gtk::Label,
+    ignored: &adw::PreferencesGroup,
+) -> adw::PreferencesPage {
     let page = page(&gettext("_Privacy"), "preferences-system-privacy-symbolic");
     let typing = rows.switch(
         &gettext("Show others when I _type"),
@@ -411,6 +448,11 @@ fn privacy(rows: &Rc<Rows>, ignored: &adw::PreferencesGroup) -> adw::Preferences
         &mut preferences.privacy.away_text
     });
     add_advanced(rows, &page, &[away.upcast_ref(), quit.upcast_ref()]);
+    let stored = adw::ActionRow::builder().title(gettext("Space on the disk")).build();
+    stored.add_suffix(size);
+    let [export, delete] = history(rows, None);
+    let all = [stored.upcast_ref(), export.upcast_ref(), delete.upcast_ref()];
+    page.add(&group(&gettext("History"), &all));
     let delete =
         adw::ButtonRow::builder().title(gettext("_Delete All Data…")).use_underline(true).build();
     delete.add_css_class("destructive-action");

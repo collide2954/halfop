@@ -18,7 +18,7 @@ impl Window {
     pub(super) fn settings(window: &Weak<Self>) -> Settings {
         let (sender, adder, editor) = (window.clone(), window.clone(), window.clone());
         let pauser = window.clone();
-        let deleter = window.clone();
+        let (deleter, historian) = (window.clone(), window.clone());
         Settings::new(Handlers {
             send: Box::new(move |request| {
                 if let Some(window) = sender.upgrade() {
@@ -33,6 +33,11 @@ impl Window {
             delete_all: Box::new(move || {
                 if let Some(window) = deleter.upgrade() {
                     window.ask_about_deletion();
+                }
+            }),
+            history: Box::new(move |deed, place| {
+                if let Some(window) = historian.upgrade() {
+                    window.open_history(deed, place.cloned());
                 }
             }),
             pause_shortcuts: Box::new(move |is_paused| {

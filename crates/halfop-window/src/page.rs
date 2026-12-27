@@ -237,6 +237,11 @@ impl MessagePage {
                     self.show();
                 }
             }
+            Notice::Erased { extent, .. } => {
+                if self.search.borrow_mut().erase(extent) {
+                    self.show();
+                }
+            }
             Notice::Networks { .. }
             | Notice::NetworkRemoved { .. }
             | Notice::LinesChanged { .. } => self.start(),
