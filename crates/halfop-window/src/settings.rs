@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use gtk::glib;
+use gtk::{gdk, glib};
 use halfop_link::{
     CopyFormat, Ignored, Network, Preferences, Request, TEXT_SIZES, WhenClosed, WhenMetered,
 };
@@ -102,6 +102,7 @@ impl Settings {
             .content_width(860)
             .content_height(560)
             .build();
+        keep_space_key(&dialog);
         let keywords = Keywords::new(&dialog, &rows);
         let network_rows = NetworkRows::new(&rows.handlers);
         let ignored_people = IgnoredPeople::new(&dialog, &rows.handlers);
@@ -314,6 +315,25 @@ impl Rows {
         });
         row
     }
+}
+
+/// Lets the space key press the button or the row with the focus. The search of the library takes this key for itself.
+fn keep_space_key(dialog: &adw::PreferencesDialog) {
+    let keys = gtk::EventControllerKey::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    keys.connect_key_pressed(|keys, key, _, state| {
+        let focus = keys.widget().and_then(|dialog| dialog.root()).and_then(|root| root.focus());
+        let is_plain =
+            key == gdk::Key::space && (state & gtk::accelerator_get_default_mod_mask()).is_empty();
+        match focus {
+            Some(focus) if is_plain && !focus.is::<gtk::Text>() && focus.activate() => {
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    dialog.add_controller(keys);
 }
 
 fn page(title: &str, icon: &str) -> adw::PreferencesPage {

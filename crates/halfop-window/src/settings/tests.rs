@@ -288,3 +288,22 @@ fn an_ignored_person_comes_back_and_can_go_again() {
     button(dialog.upcast_ref(), "_Undo").emit_clicked();
     assert_eq!(stage.requests.take(), [ignore(true)]);
 }
+
+/// The search of the library takes the space key for itself.
+#[gtk::test]
+#[ignore = "needs a display"]
+fn the_space_key_works_beside_the_search() {
+    let stage = Stage::new();
+    let row = stage.row::<adw::SwitchRow>("Monospace font");
+    row.grab_focus();
+    for is_on in [true, false] {
+        screen::press(&["space"]);
+        frames(&stage.frame, 10);
+        assert_eq!(row.is_active(), is_on);
+    }
+    // In a search, it separates two words.
+    screen::type_text("nick c");
+    frames(&stage.frame, 30);
+    let focus = GtkWindowExt::focus(&stage.frame).and_downcast::<gtk::Text>().unwrap();
+    assert_eq!((focus.text().as_str(), row.is_active()), ("nick c", false));
+}
