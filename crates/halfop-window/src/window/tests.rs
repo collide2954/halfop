@@ -151,6 +151,7 @@ impl Stage {
         self.requests.try_iter().collect()
     }
 
+    #[track_caller]
     fn wait(&self, what: &str, is_done: impl Fn(&Window) -> bool) {
         let end = Instant::now() + LIMIT;
         while !is_done(&self.window) {
@@ -266,6 +267,8 @@ fn the_members_of_a_wide_window_are_as_the_user_left_them() {
 #[ignore = "needs a display"]
 fn the_word_new_stands_only_above_messages_that_came_while_nobody_read() {
     let stage = Stage::new();
+    // The result must not depend on the keys of an earlier test.
+    screen::press(&["shift"]);
     stage.answer((SEEN - 99..=SEEN).map(|id| line(id, Kind::Message)).collect(), false);
     stage.wait("the focus", |window| window.frame.is_active());
     frames(&stage.window.frame, 5);
@@ -280,7 +283,8 @@ fn the_word_new_stands_only_above_messages_that_came_while_nobody_read() {
     assert_eq!(stage.first_new(), Some(SEEN + 2));
 
     other.destroy();
-    stage.window.frame.present();
+    frames(&stage.window.frame, 5);
+    screen::focus_window();
     stage.wait("the focus", |window| window.frame.is_active());
     stage.say(SEEN + 4);
     assert_eq!(stage.first_new(), Some(SEEN + 2), "the place stays until the user leaves the chat");

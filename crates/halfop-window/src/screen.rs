@@ -50,6 +50,14 @@ pub fn press(keys: &[&str]) {
     xdotool(&[&["key"], keys].concat());
 }
 
+/// Gives the focus to the visible window.
+///
+/// `present` cannot do this after a key press. It sends the time of that key with its request, and a display without a
+/// window manager ignores a request that is older than the last change of the focus.
+pub fn focus_window() {
+    xdotool(&["search", "--onlyvisible", "--name", ".", "windowfocus"]);
+}
+
 /// Types a text into the part of the window that has the focus.
 pub fn type_text(text: &str) {
     xdotool(&["type", text]);
