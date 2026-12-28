@@ -14,12 +14,15 @@ use crate::irc_address::Address;
 use crate::menu::Choice;
 use crate::model::Place;
 use crate::setup::Setup;
+use crate::steps;
 
 pub struct Networks {
     frame: adw::ApplicationWindow,
     send: Rc<dyn Fn(Request)>,
+    /// The settings window, while it is open.
+    settings: Box<dyn Fn() -> Option<adw::PreferencesDialog>>,
     /// The form, while it is open.
-    form: Rc<RefCell<Option<(adw::Dialog, Setup)>>>,
+    form: Rc<RefCell<Option<Setup>>>,
     /// What the user wants to do once the settings of the network come.
     wish: Cell<Option<Wish>>,
 }
@@ -35,10 +38,15 @@ enum Wish {
 
 impl Networks {
     /// `send` passes a request to the background part.
-    pub fn new(frame: &adw::ApplicationWindow, send: impl Fn(Request) + 'static) -> Self {
+    pub fn new(
+        frame: &adw::ApplicationWindow,
+        send: impl Fn(Request) + 'static,
+        settings: impl Fn() -> Option<adw::PreferencesDialog> + 'static,
+    ) -> Self {
         Self {
             frame: frame.clone(),
             send: Rc::new(send),
+            settings: Box::new(settings),
             form: Rc::default(),
             wish: Cell::default(),
         }
@@ -66,7 +74,7 @@ impl Networks {
     /// Asks for a new network with the server of a link.
     pub fn add_of(&self, networks: &[Network], address: &Address) {
         self.add(networks);
-        if let Some((_, setup)) = &*self.form.borrow() {
+        if let Some(setup) = &*self.form.borrow() {
             setup.suggest(address);
         }
     }
@@ -117,26 +125,26 @@ impl Networks {
         if self.form.borrow().is_some() {
             return;
         }
-        let dialog = setup.form.dialog(title);
-        dialog.set_focus(focus);
         let form = Rc::clone(&self.form);
-        dialog.connect_closed(move |_| drop(form.take()));
-        dialog.present(Some(&self.frame));
-        self.form.replace(Some((dialog, setup)));
+        setup.form.open(title, (self.settings)().as_ref(), &self.frame, move || drop(form.take()));
+        if let Some(focus) = focus {
+            focus.grab_focus();
+        }
+        self.form.replace(Some(setup));
     }
 
     /// Closes the form that has sent this network. The result says whether the network needs a new connection for the
     /// change.
     pub fn finish(&self, network: &str) -> bool {
-        let form = self.form.borrow_mut().take_if(|(_, setup)| setup.waits_for(network));
-        let Some((dialog, setup)) = form else { return false };
-        dialog.close();
+        let form = self.form.borrow_mut().take_if(|setup| setup.waits_for(network));
+        let Some(setup) = form else { return false };
+        steps::leave(&setup.form.view);
         setup.needs_connection()
     }
 
     /// Lets the user send a form again whose answer is lost, because the background part is a new one.
     pub fn release(&self) {
-        if let Some((_, setup)) = &*self.form.borrow()
+        if let Some(setup) = &*self.form.borrow()
             && setup.is_waiting()
         {
             setup.release(None);
@@ -146,7 +154,7 @@ impl Networks {
     /// Shows a problem in the form that has caused it. Without such a form, the result is false.
     pub fn show_problem(&self, text: &str) -> bool {
         let form = self.form.borrow();
-        let setup = form.as_ref().map(|(_, setup)| setup).filter(|setup| setup.is_waiting());
+        let setup = form.as_ref().filter(|setup| setup.is_waiting());
         if let Some(setup) = setup {
             setup.release(Some(text));
         }

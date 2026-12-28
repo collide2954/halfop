@@ -16,11 +16,10 @@ use crate::model::Place;
 use crate::results::{self, Search};
 use crate::rows::Clock;
 use crate::search::{self, Mistake};
+use crate::skeleton::{self, PATIENCE, Skeleton};
 
 /// A search starts after this pause. A fast writer needs no search for each letter.
 const PAUSE: Duration = Duration::from_millis(60);
-/// A search that takes longer than this shows that it works.
-const PATIENCE: Duration = Duration::from_millis(400);
 /// The number of names that complete a filter.
 const MOST_NAMES: usize = 6;
 
@@ -45,6 +44,7 @@ pub struct SearchPage {
     names: adw::WrapBox,
     pages: gtk::Stack,
     nothing: adw::StatusPage,
+    skeleton: Skeleton,
     everywhere: gtk::Button,
     hits: Rc<Hits>,
     /// The chat that was open. The page of a network has no chat to search.
@@ -102,6 +102,8 @@ impl SearchPage {
         let pages = gtk::Stack::builder().vexpand(true).build();
         pages.add_named(&hits.view, Some("hits"));
         pages.add_named(&nothing, Some("nothing"));
+        let skeleton = Skeleton::new(skeleton::Kind::Hits, layout);
+        pages.add_named(&skeleton.page(), Some("loading"));
 
         let view = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -121,6 +123,7 @@ impl SearchPage {
             names,
             pages,
             nothing,
+            skeleton,
             everywhere: button,
             hits,
             place: RefCell::default(),
@@ -286,7 +289,7 @@ impl SearchPage {
         }
     }
 
-    /// Shows that a search works, if it takes long.
+    /// Shows that a search works, if it takes long. The hits of the last one stay until then.
     fn wait(self: &Rc<Self>) {
         let turn = self.turn.get();
         let weak = Rc::downgrade(self);
@@ -294,7 +297,8 @@ impl SearchPage {
             let Some(page) = weak.upgrade().filter(|page| page.turn.get() == turn) else { return };
             let search = page.search.borrow();
             if search.is_running() && search.hits.is_empty() {
-                page.say(&gettext("Searching…"), "", false);
+                page.skeleton.show();
+                page.pages.set_visible_child_name("loading");
             }
         });
     }
@@ -397,7 +401,7 @@ impl SearchPage {
 
     /// The filters with their examples, which stand here until the user types something.
     fn help(self: &Rc<Self>) -> adw::PreferencesPage {
-        let group = adw::PreferencesGroup::builder().title(gettext("Filters")).build();
+        let group = adw::PreferencesGroup::new();
         for (example, meaning) in search::filters() {
             let row = adw::ActionRow::builder().title(meaning).activatable(true).build();
             let label = gtk::Label::builder().label(example).css_classes(["quiet"]).build();

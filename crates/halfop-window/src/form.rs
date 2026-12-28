@@ -1,6 +1,11 @@
 //! The parts of each form, which are rows, what is wrong with them, and one button.
 
+use std::cell::Cell;
+
 use adw::prelude::*;
+use gtk::glib;
+
+use crate::{dialogs, steps};
 
 /// The width of each form, in pixels.
 pub const WIDTH: i32 = 420;
@@ -74,23 +79,8 @@ impl Form {
     pub fn new(fields: &[Fields], action: &str) -> Self {
         let problem = problem_label();
         problem.set_justify(gtk::Justification::Center);
-        let button = gtk::Button::builder()
-            .label(action)
-            .use_underline(true)
-            .halign(gtk::Align::Center)
-            .css_classes(["pill", "suggested-action"])
-            .build();
         // A long form scrolls, and its button stays visible with what did not work.
-        let end = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(12)
-            .margin_bottom(24)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        end.append(&problem);
-        end.append(&button);
+        let (end, button) = end(Some(&problem), action);
         let page = adw::PreferencesPage::new();
         for fields in fields {
             page.add(&fields.group);
@@ -102,16 +92,47 @@ impl Form {
         Self { view, bar, button, page, fields: fields.to_vec(), problem }
     }
 
+    /// The form as a page of a dialog.
+    pub fn page(&self, title: &str) -> adw::NavigationPage {
+        adw::NavigationPage::new(&self.view, title)
+    }
+
+    /// Shows the form as a further page of the open settings, or else in a dialog of its own. `left` runs once the user
+    /// has left it.
+    pub fn open(
+        &self,
+        title: &str,
+        settings: Option<&adw::PreferencesDialog>,
+        window: &adw::ApplicationWindow,
+        left: impl FnOnce() + 'static,
+    ) {
+        if let Some(part) = settings.and_then(AdwDialogExt::child).and_then(|child| inside(&child))
+        {
+            steps::go_on(&part, &self.page(title), left);
+            return;
+        }
+        let dialog = self.dialog(title);
+        let left = Cell::new(Some(left));
+        dialog.connect_closed(move |_| {
+            if let Some(left) = left.take() {
+                left();
+            }
+        });
+        dialogs::open(&dialog, window);
+    }
+
     /// A dialog with this form, which grows with it.
     pub fn dialog(&self, title: &str) -> adw::Dialog {
         let dialog = adw::Dialog::builder().title(title).content_width(WIDTH).build();
-        self.fill(&dialog);
+        self.fill(&dialog, title);
         dialog
     }
 
     /// Replaces the content of a dialog.
-    pub fn fill(&self, dialog: &adw::Dialog) {
-        dialog.set_child(Some(&self.view));
+    pub fn fill(&self, dialog: &adw::Dialog, title: &str) {
+        let pages = adw::NavigationView::new();
+        pages.add(&self.page(title));
+        dialog.set_child(Some(&pages));
         dialog.set_content_height(self.height());
         let (form, weak) = (self.clone(), dialog.downgrade());
         self.connect_resized(&move || {
@@ -123,8 +144,16 @@ impl Form {
 
     /// Explains the form above its first row.
     pub fn describe(&self, text: &str) {
-        if let Some(fields) = self.fields.first() {
-            fields.group.set_description(Some(text));
+        self.describer()(text);
+    }
+
+    /// Changes the explanation later, without holding the form.
+    pub fn describer(&self) -> impl Fn(&str) + use<> {
+        let group = self.fields.first().map(|fields| fields.group.downgrade());
+        move |text| {
+            if let Some(group) = group.as_ref().and_then(glib::WeakRef::upgrade) {
+                group.set_description(Some(text));
+            }
         }
     }
 
@@ -161,6 +190,44 @@ impl Form {
             scroll.and_then(|scroll| scroll.child()).map_or(page, |content| height(&content));
         height(self.view.upcast_ref()) - page + content
     }
+}
+
+/// A part inside the pages of a dialog.
+fn inside(content: &gtk::Widget) -> Option<gtk::Widget> {
+    if let Some(pages) = content.downcast_ref::<adw::NavigationView>() {
+        return pages.visible_page().map(Cast::upcast);
+    }
+    let mut children = std::iter::successors(content.first_child(), WidgetExt::next_sibling);
+    children.find_map(|child| inside(&child))
+}
+
+/// The end of a page with its only button, below what did not work.
+pub fn end(problem: Option<&gtk::Label>, action: &str) -> (gtk::Box, gtk::Button) {
+    let button = gtk::Button::builder()
+        .label(action)
+        .use_underline(true)
+        .halign(gtk::Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let end = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    if let Some(problem) = problem {
+        end.append(problem);
+    }
+    end.append(&button);
+    (end, button)
+}
+
+/// Gives a button the color of an action that destroys something.
+pub fn warn(button: &gtk::Button) {
+    button.remove_css_class("suggested-action");
+    button.add_css_class("destructive-action");
 }
 
 fn problem_label() -> gtk::Label {

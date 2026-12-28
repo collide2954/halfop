@@ -8,6 +8,7 @@ use halfop_link::{NetworkSettings, Notice, Request, State};
 
 use super::Window;
 use crate::channels::{Channels, Handlers};
+use crate::dialogs;
 use crate::model::Place;
 use crate::setup::Setup;
 
@@ -80,7 +81,7 @@ impl Window {
                 window.channels.take();
             }
         });
-        channels.dialog.present(Some(&self.frame));
+        dialogs::open(&channels.dialog, &self.frame);
         self.channels.replace(Some(channels));
         self.link.send(Request::Channels { network: network.to_owned(), is_new: false });
     }

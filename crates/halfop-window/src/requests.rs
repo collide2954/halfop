@@ -51,9 +51,7 @@ pub struct Page {
 impl Page {
     pub fn new(open: impl Fn(Place) + 'static) -> Self {
         let group = adw::PreferencesGroup::builder()
-            .description(gettext(
-                "These people write to you for the first time. They do not see that you read their messages.",
-            ))
+            .description(gettext("They do not see that you read their messages."))
             .build();
         let view = adw::PreferencesPage::new();
         view.add(&group);

@@ -13,6 +13,7 @@ use crate::field::Field;
 use crate::lists::{self, Layout, List, Settle, after_layout};
 use crate::message::Deed;
 use crate::rows::Row;
+use crate::skeleton::{self, Skeleton};
 
 mod selecting;
 mod stepping;
@@ -79,6 +80,7 @@ pub struct Conversation {
     selecting: Selecting,
     /// Stands in place of the messages while there are none.
     empty: gtk::Label,
+    pub skeleton: Skeleton,
     /// Goes to the first message below the visible ones that the user has not seen.
     news: gtk::Button,
     news_text: adw::ButtonContent,
@@ -86,6 +88,8 @@ pub struct Conversation {
     first_new: Cell<i64>,
     /// The list follows new messages.
     follows: Cell<bool>,
+    /// The height of the window above the messages. A line about a problem changes it.
+    top: Cell<f32>,
     /// The last row is the newest message of the chat.
     has_end: Cell<bool>,
     /// The aim of the current jump. A jump needs several frames, and a hidden chat waits with it.
@@ -140,6 +144,8 @@ impl Conversation {
                 }
             });
             let middle = gtk::Overlay::builder().vexpand(true).child(&scroll).build();
+            let skeleton = Skeleton::new(skeleton::Kind::Messages, layout);
+            middle.add_overlay(&skeleton.area);
             middle.add_overlay(&empty);
             middle.add_overlay(&news);
             let field = Field::new(send, stop);
@@ -161,10 +167,12 @@ impl Conversation {
                 selecting: Selecting::new(&middle),
                 area: middle,
                 empty,
+                skeleton,
                 news,
                 news_text,
                 first_new: Cell::default(),
                 follows: Cell::new(true),
+                top: Cell::default(),
                 has_end: Cell::new(true),
                 aim: Cell::default(),
                 target: Cell::default(),
@@ -194,11 +202,16 @@ impl Conversation {
         // heights only here, and it takes another position before it draws them.
         let weak = Rc::downgrade(self);
         self.scroll.vadjustment().connect_changed(move |adjustment| {
-            if let Some(conversation) = weak.upgrade()
-                && conversation.follows()
-                && conversation.to_end() > 0.0
-            {
-                adjustment.set_value(adjustment.upper());
+            let Some(conversation) = weak.upgrade() else { return };
+            let by = conversation.follow_top();
+            if conversation.follows() {
+                if conversation.to_end() > 0.0 {
+                    adjustment.set_value(adjustment.upper());
+                    conversation.tell_list();
+                }
+            } else if by != 0.0 && conversation.aim.get().is_none() {
+                // A line that appears above the messages does not move the ones that the user reads.
+                adjustment.set_value(adjustment.value() + by);
                 conversation.tell_list();
             }
         });
@@ -287,7 +300,7 @@ impl Conversation {
         }
     }
 
-    /// Removes the messages of the last chat, before those of the next one come.
+    /// Removes the messages of the last chat. Those of the next one are on their way.
     pub fn clear(&self) {
         self.stop_jump();
         self.unselect();
@@ -297,11 +310,20 @@ impl Conversation {
         self.show_news(News::default());
     }
 
+    /// Finds out how far the top edge of the messages has moved down.
+    fn follow_top(&self) -> f64 {
+        let window = self.scroll.root();
+        let bounds = window.and_then(|window| self.scroll.compute_bounds(&window));
+        let Some(top) = bounds.map(|bounds| bounds.y()) else { return 0.0 };
+        f64::from(top - self.top.replace(top))
+    }
+
     /// Shows the rows after the first ones, which stay. An answer with an empty list is ready too.
     pub fn show(&self, stay: usize, rows: &[Row], is_ready: bool) {
         self.messages.show(stay, rows);
         self.keep_step();
         self.empty.set_visible(is_ready && self.messages.len() == 0);
+        self.skeleton.follow(!is_ready);
         if self.follows() {
             self.scroll_to_end();
         }
@@ -863,6 +885,62 @@ mod tests {
             }
         }
         assert!(!talk.conversation.follows());
+    }
+
+    /// The window shows a problem in a line above the messages.
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_line_above_the_messages_does_not_move_them() {
+        let talk = Talk::new(300);
+        let above = gtk::Box::builder().height_request(40).visible(false).build();
+        talk.conversation.column.prepend(&above);
+        for part in [0.5, 1.0] {
+            let adjustment = talk.conversation.scroll.vadjustment();
+            adjustment.set_value(adjustment.upper() * part);
+            frames(&talk.window, 3);
+            let window = talk.window.upcast_ref::<gtk::Widget>();
+            let top_of = |row| talk.conversation.messages.top_of(row, window);
+            // A row near the end, which the line does not cover.
+            let row = (0..302).rev().find(|row| top_of(*row).is_some()).unwrap() - 4;
+            let top = top_of(row).unwrap();
+            for is_visible in [true, false, true, false] {
+                above.set_visible(is_visible);
+                for frame in 1..4 {
+                    frames(&talk.window, 1);
+                    let moved = top_of(row).unwrap_or(f64::MAX) - top;
+                    assert!(moved.abs() < 1.5, "it moved by {moved} in frame {frame} at {part}");
+                }
+            }
+        }
+    }
+
+    /// The shapes stand where the messages come.
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn the_skeleton_has_the_columns_of_the_messages() {
+        let mut talk = Talk::new(0);
+        talk.window.set_default_size(1000, 680);
+        talk.wait_for_width(1000);
+        talk.add("ben", "text");
+        talk.conversation.show(0, &talk.rows(), true);
+        frames(&talk.window, 5);
+        let area = &talk.conversation.skeleton.area;
+        assert!(!area.is_visible());
+        let left = |class: &str| {
+            let mut parts = vec![talk.conversation.messages.view.clone().upcast::<gtk::Widget>()];
+            while let Some(part) = parts.pop() {
+                if part.has_css_class(class) && part.is_mapped() {
+                    return part.compute_bounds(&talk.conversation.column).unwrap().x();
+                }
+                parts.extend(std::iter::successors(part.first_child(), WidgetExt::next_sibling));
+            }
+            panic!("no {class}")
+        };
+        let real = ["time", "nick", "content"].map(|class| f64::from(left(class)));
+        let shapes = skeleton::columns_of(area);
+        for (real, shape) in real.iter().zip(shapes) {
+            assert!((real - shape).abs() < 2.0, "{real} {shape}");
+        }
     }
 
     /// The server confirms the waiting messages, and these are the last ones.

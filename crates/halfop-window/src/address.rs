@@ -55,7 +55,9 @@ fn ask(label: &gtk::Label, link: &str, site: &str) {
         let launcher = gtk::UriLauncher::new(&link);
         launcher.launch(window.as_ref(), gio::Cancellable::NONE, |_| ());
     });
-    dialogs::ask(&dialog, label);
+    if let Some(window) = label.root().and_downcast::<adw::ApplicationWindow>() {
+        dialogs::ask(&dialog, &window);
+    }
 }
 
 /// The true site of a link that looks as if it leads to another one.

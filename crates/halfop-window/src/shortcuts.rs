@@ -7,6 +7,8 @@ use gettextrs::gettext;
 use gtk::gdk;
 use halfop_link::shortcuts::{self, ACTIONS, Keys, Modifier, Refusal};
 
+use crate::dialogs;
+
 /// The keys that the user chose for some actions.
 pub type Changes = BTreeMap<String, String>;
 
@@ -133,7 +135,7 @@ pub fn pause(app: &impl IsA<gtk::Application>) {
 }
 
 /// Lists all keys. The dialog reads those of the actions from the application.
-pub fn show(parent: &impl IsA<gtk::Widget>) {
+pub fn show(window: &adw::ApplicationWindow) {
     let action = |name: &str| adw::ShortcutsItem::from_action(&title(name), &format!("win.{name}"));
     let fixed = |title: String, keys: &str| adw::ShortcutsItem::new(&title, keys);
     let dialog = adw::ShortcutsDialog::new();
@@ -201,7 +203,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
         }
         dialog.add(section);
     }
-    dialog.present(Some(parent));
+    dialogs::open(&dialog, window);
 }
 
 #[cfg(test)]

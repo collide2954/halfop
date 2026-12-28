@@ -1,4 +1,4 @@
-//! Opens questions, and closes all dialogs of a window before its layout changes.
+//! Opens all dialogs, one at a time, and closes them before the layout of the window changes.
 //!
 //! A closed dialog fades out for a moment. When the window gets a size with another layout in that time, `libadwaita` uses
 //! the dialog after it is freed.
@@ -11,25 +11,57 @@ use gtk::glib;
 
 use crate::lists::after_layout;
 
+/// Shows a dialog that the user asked for. One that is still open closes first.
+pub fn open(dialog: &impl IsA<adw::Dialog>, window: &adw::ApplicationWindow) {
+    let (dialog, weak) = (dialog.clone().upcast::<adw::Dialog>(), window.downgrade());
+    let present = move || {
+        if let Some(window) = weak.upgrade() {
+            dialog.present(Some(&window));
+        }
+    };
+    match window.content() {
+        Some(content) => close_all(&content, present),
+        None => present(),
+    }
+}
+
+/// Shows a question that comes without an action of the user. It waits until no other dialog is open.
+pub fn ask_later(question: &adw::AlertDialog, window: &adw::ApplicationWindow) {
+    prepare(question, None);
+    let (question, weak) = (question.clone(), window.downgrade());
+    if let Some(content) = window.content() {
+        wait(
+            &content,
+            Box::new(move || {
+                if let Some(window) = weak.upgrade() {
+                    question.present(Some(&window));
+                }
+            }),
+        );
+    }
+}
+
 /// Shows a question. Enter gives its default answer, and without one it closes the question. The focus is on the button of
 /// this answer, unless the question has a field for it.
 ///
 /// In a narrow window, `libadwaita` puts the buttons below each other after it has set the focus. The focus then goes to
 /// the second button, which can be the one that destroys something.
-pub fn ask(question: &adw::AlertDialog, parent: &impl IsA<gtk::Widget>) {
-    show(question, None, parent);
+pub fn ask(question: &adw::AlertDialog, window: &adw::ApplicationWindow) {
+    prepare(question, None);
+    open(question, window);
 }
 
 /// Shows a question that the user answers in a field, which gets the focus.
 pub fn ask_for(
     question: &adw::AlertDialog,
     field: &impl IsA<gtk::Widget>,
-    parent: &impl IsA<gtk::Widget>,
+    window: &adw::ApplicationWindow,
 ) {
-    show(question, Some(field.upcast_ref()), parent);
+    prepare(question, Some(field.upcast_ref()));
+    open(question, window);
 }
 
-fn show(question: &adw::AlertDialog, field: Option<&gtk::Widget>, parent: &impl IsA<gtk::Widget>) {
+fn prepare(question: &adw::AlertDialog, field: Option<&gtk::Widget>) {
     if question.default_response().is_none() {
         question.set_default_response(Some(&question.close_response()));
     }
@@ -44,7 +76,6 @@ fn show(question: &adw::AlertDialog, field: Option<&gtk::Widget>, parent: &impl 
             }
         });
     });
-    question.present(Some(parent));
 }
 
 /// Closes all dialogs above the content of a window, and runs something once the last one is gone.
@@ -130,6 +161,41 @@ mod tests {
             assert!(is_done.get(), "the layout can change now");
             window.destroy();
         }
+    }
+
+    #[gtk::test]
+    #[ignore = "needs a display"]
+    fn a_new_dialog_closes_the_one_before_it_and_a_report_waits() {
+        screen::start();
+        let window = adw::ApplicationWindow::builder().content(&gtk::Label::new(None)).build();
+        window.set_default_size(600, 500);
+        window.present();
+        frames(&window, 5);
+        let dialogs = [(); 2].map(|()| adw::Dialog::builder().title("Test").build());
+        let report = adw::AlertDialog::new(Some("Report"), None);
+        report.add_response("close", "Close");
+        let is_open = || (dialogs[0].is_mapped(), dialogs[1].is_mapped(), report.is_mapped());
+        let count = || visible(&window.content().unwrap()).len();
+        let wait = |wanted: (bool, bool, bool)| {
+            for _ in 0..200 {
+                assert!(count() <= 1, "{} dialogs", count());
+                if is_open() == wanted {
+                    return;
+                }
+                frames(&window, 1);
+            }
+            panic!("{:?} instead of {wanted:?}", is_open());
+        };
+        open(&dialogs[0], &window);
+        wait((true, false, false));
+        open(&dialogs[1], &window);
+        wait((false, true, false));
+        ask_later(&report, &window);
+        frames(&window, 30);
+        wait((false, true, false));
+        dialogs[1].close();
+        wait((false, false, true));
+        window.destroy();
     }
 
     #[gtk::test]

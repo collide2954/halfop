@@ -138,6 +138,38 @@ pub fn contrast(one: Parts, two: Parts) -> f64 {
     (one.max(two) + 0.05) / (one.min(two) + 0.05)
 }
 
+/// A form or a question of an open dialog is a page of it, and any other dialog closes the one before it.
+#[test]
+fn one_door_opens_every_dialog() {
+    for (name, code) in sources() {
+        if name != "dialogs.rs" {
+            assert!(!code.contains(".present(Some("), "{name} opens a dialog past dialogs.rs");
+            assert!(!code.contains("FileDialog"), "{name} opens a window above the dialog");
+        }
+    }
+}
+
+/// The first of the ten rules: no colored line at the side of a row.
+#[test]
+fn no_row_has_a_line_at_its_side() {
+    for (name, value) in properties() {
+        let is_side = ["border-left", "border-right", "border-inline", "border-color"]
+            .iter()
+            .any(|side| name.starts_with(side));
+        assert!(!is_side, "{name}: {value}");
+    }
+}
+
+/// Everything that loads has the same gray shapes, so nothing else says that it waits.
+#[test]
+fn one_skeleton_stands_for_everything_that_loads() {
+    for (name, code) in sources() {
+        assert!(!code.contains("SpinnerPaintable"), "{name} has a loading page of its own");
+        let draws = code.contains("DrawingArea") && code.contains("\"skeleton\"");
+        assert!(name == "skeleton.rs" || !draws, "{name} draws shapes of its own");
+    }
+}
+
 #[test]
 fn each_space_is_on_the_scale() {
     for (name, value) in properties() {

@@ -9,6 +9,7 @@ use halfop_link::{Keyword, Network};
 
 use super::Rows;
 use crate::form::{Fields, Form, entry, switch, text};
+use crate::steps;
 
 /// Where a keyword counts, with the name that the user reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,7 +72,7 @@ impl Keywords {
             .build();
         let group = adw::PreferencesGroup::builder()
             .title(gettext("Keywords"))
-            .description(gettext("A message with one of these words counts as a mention"))
+            .description(gettext("Messages with these words count as mentions"))
             .build();
         group.add(&add);
         Rc::new_cyclic(|this: &Weak<Self>| {
@@ -188,7 +189,7 @@ impl Keywords {
     fn edit(&self, old: Option<&Keyword>) {
         let word = entry(&gettext("_Word or words"));
         let is_pattern = switch(&gettext("_Regular expression"));
-        is_pattern.set_subtitle(&gettext("Such as bug [0-9]+ for all numbers"));
+        is_pattern.set_subtitle(&gettext("Such as bug [0-9]+"));
         let scopes = Scope::all(&self.networks.borrow(), old.map(Scope::of).as_ref());
         let names: Vec<_> = scopes.iter().map(Scope::name).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
@@ -235,18 +236,18 @@ impl Keywords {
         let changed = check.clone();
         word.connect_changed(move |_| changed());
         is_pattern.connect_active_notify(move |_| check());
-        let dialog = form.dialog(&title);
         let button = form.button.clone();
         word.connect_entry_activated(move |_| {
             button.activate();
         });
-        let (weak, old, open) = (self.this.clone(), old.cloned(), dialog.downgrade());
-        form.button.connect_clicked(move |_| {
-            if let (Some(keywords), Some(dialog)) = (weak.upgrade(), open.upgrade()) {
+        let (weak, old) = (self.this.clone(), old.cloned());
+        form.button.connect_clicked(move |button| {
+            if let Some(keywords) = weak.upgrade() {
                 keywords.change(old.as_ref(), Some(read()));
-                dialog.close();
+                steps::leave(button);
             }
         });
-        dialog.present(Some(&self.dialog));
+        steps::go_on(&self.group, &form.page(&title), || {});
+        word.grab_focus();
     }
 }

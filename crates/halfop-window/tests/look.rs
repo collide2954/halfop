@@ -422,6 +422,8 @@ struct Scene {
     hits: Vec<Hit>,
     /// How the server answers the question for its channels.
     listing: Listing,
+    /// What never comes, so that the window shows its gray shapes.
+    missing: Option<Missing>,
     /// The people who write in the open chat.
     writers: &'static [&'static str],
     ignored: Vec<Ignored>,
@@ -429,7 +431,24 @@ struct Scene {
     rest: Duration,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    /// The background part has not answered since the last time.
+    Everything,
+    Messages,
+    Hits,
+}
+
 impl Scene {
+    fn leaves_out(&self, request: &Request) -> bool {
+        match self.missing {
+            None => false,
+            Some(Missing::Everything) => true,
+            Some(Missing::Messages) => matches!(request, Request::History { .. }),
+            Some(Missing::Hits) => matches!(request, Request::Search { .. }),
+        }
+    }
+
     fn is_unread(&self, name: &str) -> bool {
         let mut chats = self.networks.iter().flat_map(|network| &network.chats);
         chats.any(|chat| chat.name == name && chat.unread > 0)
@@ -653,6 +672,7 @@ fn scenes() -> Vec<Scene> {
         problem: None,
         hits: Vec::new(),
         listing: Listing::Complete,
+        missing: None,
         writers: &[],
         ignored: Vec::new(),
         rest: Duration::from_millis(500),
@@ -769,7 +789,7 @@ fn offline_beth() -> Vec<Network> {
 /// The first messages of people whom the user does not know.
 fn request_scenes(full: &Scene) -> Vec<Scene> {
     const REQUESTS: &[&str] = &["mousemove", "110", "75", "click", "1"];
-    const CLEO: &[&str] = &["mousemove", "600", "190", "click", "1"];
+    const CLEO: &[&str] = &["mousemove", "600", "150", "click", "1"];
     let mut networks = full.networks.clone();
     for (network, nick) in networks.iter_mut().zip(["cleo", "win_a_phone"]) {
         let request = people::requests(nick).pop();
@@ -788,7 +808,7 @@ fn request_scenes(full: &Scene) -> Vec<Scene> {
         Scene {
             name: "requests-read-narrow",
             looks: NARROW,
-            steps: &[REQUESTS, &["mousemove", "180", "190", "click", "1"], &AWAY],
+            steps: &[REQUESTS, &["mousemove", "180", "140", "click", "1"], &AWAY],
             ..full.clone()
         },
         Scene {
@@ -1432,6 +1452,33 @@ fn search_scenes(full: &Scene) -> Vec<Scene> {
             steps: &[OPEN_SEARCH, &["type", "mesa"], &["key", "Down"]],
             ..found
         },
+        // What stands in the place of a content that is on its way.
+        Scene {
+            name: "loading",
+            looks: &LOOKS,
+            missing: Some(Missing::Everything),
+            ..full.clone()
+        },
+        Scene {
+            name: "loading-messages",
+            looks: BOTH,
+            missing: Some(Missing::Messages),
+            ..full.clone()
+        },
+        Scene {
+            name: "loading-search",
+            looks: BOTH,
+            missing: Some(Missing::Hits),
+            steps: &[OPEN_SEARCH, &["type", "mesa"]],
+            ..full.clone()
+        },
+        Scene {
+            name: "loading-mentions",
+            looks: ONE,
+            missing: Some(Missing::Hits),
+            steps: &[&["mousemove", "110", "75", "click", "1"], &AWAY],
+            ..full.clone()
+        },
         Scene {
             name: "search-nothing",
             looks: BOTH,
@@ -1962,6 +2009,8 @@ enum Listing {
     Kept,
     /// The list waits for the user, because the connection is metered.
     Metered,
+    /// The server has sent a part of its first list.
+    Loading,
 }
 
 fn list(network: &str, listing: Listing) -> Vec<Notice> {
@@ -2014,6 +2063,7 @@ fn list(network: &str, listing: Listing) -> Vec<Notice> {
         Listing::Refused => vec![state(None, false, Some(text))],
         Listing::Kept => vec![part, state(earlier, false, Some(text))],
         Listing::Metered => vec![state(None, false, None)],
+        Listing::Loading => vec![state(None, true, None)],
     }
 }
 
@@ -2053,6 +2103,7 @@ fn channel_scenes(full: &Scene) -> Vec<Scene> {
         Scene { name: "channels-refused", looks: BOTH, listing: Listing::Refused, ..list.clone() },
         Scene { name: "channels-kept", looks: BOTH, listing: Listing::Kept, ..list.clone() },
         Scene { name: "channels-metered", looks: BOTH, listing: Listing::Metered, ..list.clone() },
+        Scene { name: "loading-channels", looks: BOTH, listing: Listing::Loading, ..list.clone() },
         Scene {
             name: "channels-narrow",
             looks: NARROW,
@@ -2300,6 +2351,7 @@ fn play(listener: &UnixListener, scene: &Scene, talk: &Talk) {
             talk.asks.lock().unwrap().push(request.clone());
         }
         let notices = match request {
+            _ if scene.leaves_out(&request) => Vec::new(),
             Request::Hello { .. } => greet(scene),
             Request::History { network, chat, before, limit } => {
                 let mut lines = scene.lines_of(&chat);
@@ -2514,6 +2566,12 @@ fn draw(display: &str, scene: &Scene, look: Look, picture: &Path) -> String {
     let icon = "io.github.collide2954.Halfop.svg";
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     fs::copy(data.join(icon), icons.join(icon)).unwrap();
+    if scene.missing == Some(Missing::Everything) {
+        fs::create_dir_all(path("state/halfop")).unwrap();
+        let memory =
+            r##"{"shows-members":true,"open":{"network":"Libera.Chat","chat":"#fedora"}}"##;
+        fs::write(path("state/halfop/window.json"), memory).unwrap();
+    }
     let (_bus, bus) = start_bus(folder.path());
     let systemd = scene.steps.contains(&&CRASH[..]).then(|| Systemd::start(&bus));
     let talk = Arc::new(Talk::default());

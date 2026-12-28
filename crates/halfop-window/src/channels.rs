@@ -11,6 +11,8 @@ use gtk::glib::BoxedAnyObject;
 use gtk::{gdk, gio, glib};
 use halfop_link::ListedChannel;
 
+use crate::lists::Layout;
+use crate::skeleton::{self, Skeleton};
 use crate::{announce, jump, lists};
 
 const WIDTH: i32 = 560;
@@ -130,15 +132,12 @@ pub struct Channels {
     title: adw::WindowTitle,
     entry: gtk::SearchEntry,
     reload: gtk::Button,
-    /// Moves in the place of the button while a list is on its way.
-    spinner: adw::Spinner,
     is_loading: Cell<bool>,
     /// The list waits for the word of the user.
     is_metered: Cell<bool>,
     banner: adw::Banner,
     pages: gtk::Stack,
-    progress: adw::StatusPage,
-    nothing: adw::StatusPage,
+    skeleton: Skeleton,
     join: gtk::Button,
     problem: adw::StatusPage,
     list: gtk::ListView,
@@ -166,10 +165,8 @@ impl Channels {
             .tooltip_text(gettext("Load a New List"))
             .build();
         reload.update_property(&[gtk::accessible::Property::Label(&gettext("Load a New List"))]);
-        let spinner = adw::Spinner::builder().margin_start(6).margin_end(6).build();
         let bar = adw::HeaderBar::builder().title_widget(&title).build();
         bar.pack_start(&reload);
-        bar.pack_start(&spinner);
         let entry = gtk::SearchEntry::builder()
             .placeholder_text(gettext("Name or topic, or >100 for members"))
             .search_delay(0)
@@ -193,8 +190,7 @@ impl Channels {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&list)
             .build();
-        let progress = adw::StatusPage::builder().title(gettext("Loading the List")).build();
-        progress.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&progress))));
+        let skeleton = Skeleton::new(skeleton::Kind::Channels, &Layout::default());
         let join = pill("");
         join.set_use_underline(false);
         let nothing =
@@ -203,19 +199,18 @@ impl Channels {
         let again = pill(&gettext("_Try Again"));
         let problem = adw::StatusPage::builder().title(gettext("No List")).child(&again).build();
         problem.set_icon_name(Some("network-offline-symbolic"));
-        let load = pill(&gettext("_Load the List"));
+        let load = pill(&gettext("_Load"));
         let metered = adw::StatusPage::builder()
             .title(gettext("Load the List?"))
             .description(gettext(
-                "This connection is metered, and the list of a large network can have a few megabytes.",
+                "This connection is metered, and the list can have a few megabytes.",
             ))
             .child(&load)
             .build();
         metered.set_icon_name(Some("network-server-symbolic"));
         let pages = gtk::Stack::builder().vexpand(true).build();
-        for (page, name) in
-            [(&progress, LOADING), (&nothing, NOTHING), (&problem, PROBLEM), (&metered, METERED)]
-        {
+        pages.add_named(&skeleton.page(), Some(LOADING));
+        for (page, name) in [(&nothing, NOTHING), (&problem, PROBLEM), (&metered, METERED)] {
             pages.add_named(page, Some(name));
         }
         pages.add_named(&found, Some(FOUND));
@@ -224,7 +219,8 @@ impl Channels {
         let view = adw::ToolbarView::builder().content(&pages).build();
         view.add_top_bar(&bar);
         view.add_top_bar(&entry);
-        view.add_top_bar(&banner);
+        // Above the list, it would move the channels below the pointer.
+        view.add_bottom_bar(&banner);
         let dialog = adw::Dialog::builder()
             .title(gettext("Channels"))
             .content_width(WIDTH)
@@ -238,13 +234,11 @@ impl Channels {
             title,
             entry,
             reload,
-            spinner,
             is_loading: Cell::new(true),
             is_metered: Cell::default(),
             banner,
             pages,
-            progress,
-            nothing,
+            skeleton,
             join,
             problem,
             list,
@@ -355,7 +349,9 @@ impl Channels {
             parts.clear();
         }
         parts.extend(channels);
-        self.progress.set_description(Some(&count(parts.len())));
+        if !self.has_list() {
+            self.title.set_subtitle(&count(parts.len()));
+        }
     }
 
     /// Shows how the list stands, at this time in seconds since 1970. `is_joined` knows the channels of the user.
@@ -398,10 +394,11 @@ impl Channels {
         self.problem.set_description(Some(&glib::markup_escape_text(text)));
         self.banner.set_title(&glib::markup_escape_text(text));
         self.banner.set_revealed(has_list && problem.is_some());
-        if !is_loading && has_list {
+        if !is_loading {
             let channels = count(self.entries.borrow().len());
             let age = time.map_or_else(|| gettext("incomplete"), |time| age(now - time));
-            self.title.set_subtitle(&format!("{channels}, {age}"));
+            let text = if has_list { format!("{channels}, {age}") } else { String::new() };
+            self.title.set_subtitle(&text);
         }
         self.show_page();
         if let Some(problem) = problem {
@@ -415,13 +412,9 @@ impl Channels {
 
     fn show_loading(&self, is_loading: bool) {
         self.is_loading.set(is_loading);
-        self.reload.set_visible(!is_loading);
-        // The page below says the same while there is no list.
-        let has_list = self.has_list();
-        self.spinner.set_visible(is_loading && has_list);
+        self.reload.set_sensitive(!is_loading);
         if is_loading {
-            let text = if has_list { gettext("Loading a new list…") } else { String::new() };
-            self.title.set_subtitle(&text);
+            self.title.set_subtitle(&gettext("Loading…"));
         }
     }
 
@@ -437,6 +430,7 @@ impl Channels {
         } else {
             FOUND
         };
+        self.skeleton.follow(page == LOADING);
         self.pages.set_visible_child_name(page);
     }
 
@@ -455,9 +449,6 @@ impl Channels {
         self.join.set_visible(channel.is_some());
         if let Some(channel) = channel {
             self.join.set_label(&gettext("Join {channel}").replace("{channel}", &channel));
-            self.nothing.set_description(Some(&gettext("Some channels are not in the list.")));
-        } else {
-            self.nothing.set_description(None);
         }
         self.show_page();
     }

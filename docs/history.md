@@ -13,7 +13,9 @@ The form asks for the network, the chat and the time. Its button counts the mess
 | Text to Read | What people wrote, each message with its time in your time zone. Topics and removed people are there, and people who joined or left are not |
 | JSON for Programs | A list with every detail of each line |
 
-Only your user can read the new file. An entry of the JSON list looks like this:
+The file goes to your folder for downloads, and only your user can read it. A second file with the same name gets a number. The messages of people you ignore are in it too, and the number of messages counts them.
+
+An entry of the JSON list looks like this:
 
 ```json
 {

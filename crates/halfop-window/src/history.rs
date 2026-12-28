@@ -1,19 +1,17 @@
 //! The forms that export and delete a part of the history. The button always says how many messages this is about.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
-use gtk::{gio, glib};
+use gtk::glib;
 use halfop_link::{Extent, Format, Request};
 
-use crate::dialogs;
-use crate::form::{Fields, Form};
+use crate::form::{self, Fields, Form};
 use crate::model::Place;
-
-const DELETE: &str = "delete";
+use crate::steps;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deed {
@@ -37,8 +35,8 @@ const SPANS_TO_DELETE: [Span; 4] =
     [Span::OlderThan(365), Span::OlderThan(30), Span::All, Span::Dates];
 
 pub struct HistoryForm {
-    pub dialog: adw::Dialog,
-    form: Form,
+    pub form: Form,
+    title: String,
     deed: Deed,
     network: adw::ComboRow,
     chat: adw::ComboRow,
@@ -82,7 +80,6 @@ impl HistoryForm {
         ];
         let format =
             choice(&gettext("For_mat"), &[gettext("Text to Read"), gettext("JSON for Programs")]);
-        format.set_subtitle(&gettext("Only JSON has every detail"));
         let rows = [
             network.upcast_ref(),
             chat.upcast_ref(),
@@ -98,14 +95,13 @@ impl HistoryForm {
         let title = match deed {
             Deed::Export => gettext("Export History"),
             Deed::Delete => {
-                form.button.remove_css_class("suggested-action");
-                form.button.add_css_class("destructive-action");
+                form::warn(&form.button);
                 gettext("Delete History")
             }
         };
         let form = Rc::new(Self {
-            dialog: form.dialog(&title),
             form,
+            title,
             deed,
             network,
             chat,
@@ -123,6 +119,20 @@ impl HistoryForm {
         form.connect();
         form.show_button();
         form
+    }
+
+    /// Shows the form in the open settings, or else in a dialog of its own. `left` runs once the user has left it.
+    pub fn open(
+        &self,
+        settings: Option<&adw::PreferencesDialog>,
+        window: &adw::ApplicationWindow,
+        left: impl FnOnce() + 'static,
+    ) {
+        self.form.open(&self.title, settings, window, left);
+    }
+
+    pub fn leave(&self) {
+        steps::leave(&self.form.view);
     }
 
     fn connect(self: &Rc<Self>) {
@@ -150,7 +160,7 @@ impl HistoryForm {
         self.form.button.connect_clicked(move |_| {
             if let Some(form) = weak.upgrade() {
                 match form.deed {
-                    Deed::Export => form.ask_for_file(),
+                    Deed::Export => form.export_to_downloads(),
                     Deed::Delete => form.ask(),
                 }
             }
@@ -257,7 +267,7 @@ impl HistoryForm {
             (Deed::Delete, true, _) => gettext("Deleting…"),
             (_, false, Some(0)) => gettext("No Messages"),
             (Deed::Export, false, Some(count)) => {
-                counted("E_xport %d Message…", "E_xport %d Messages…", count)
+                counted("E_xport %d Message", "E_xport %d Messages", count)
             }
             (Deed::Delete, false, Some(count)) => {
                 counted("_Delete %d Message…", "_Delete %d Messages…", count)
@@ -266,7 +276,7 @@ impl HistoryForm {
             (_, false, None) if self.form.button.label().is_some_and(|label| !label.is_empty()) => {
                 return;
             }
-            (Deed::Export, false, None) => gettext("E_xport…"),
+            (Deed::Export, false, None) => gettext("E_xport"),
             (Deed::Delete, false, None) => gettext("_Delete…"),
         };
         self.form.button.set_label(&label);
@@ -311,21 +321,11 @@ impl HistoryForm {
         format!("{name} {day}.{ending}")
     }
 
-    fn ask_for_file(self: &Rc<Self>) {
-        let chooser = gtk::FileDialog::builder()
-            .title(gettext("Export History"))
-            .accept_label(gettext("_Export"))
-            .initial_name(self.file_name())
-            .build();
-        let window = self.dialog.root().and_downcast::<gtk::Window>();
-        let weak = Rc::downgrade(self);
-        chooser.save(window.as_ref(), None::<&gio::Cancellable>, move |file| {
-            let (Some(form), Ok(file)) = (weak.upgrade(), file) else { return };
-            match file.path() {
-                Some(path) => form.export(&path),
-                None => form.show_problem(&gettext("Halfop can only write to this computer")),
-            }
-        });
+    /// Writes into the folder for downloads, as a browser does.
+    fn export_to_downloads(&self) {
+        let folder = glib::user_special_dir(glib::UserDirectory::Downloads);
+        let folder = folder.filter(|folder| folder.is_dir()).unwrap_or_else(glib::home_dir);
+        self.export(&free_path(&folder, &self.file_name()));
     }
 
     pub fn export(&self, path: &Path) {
@@ -367,7 +367,7 @@ impl HistoryForm {
             }
             _ => gettext("They are from all networks."),
         };
-        let end = gettext("Nobody can bring them back. What you wrote to others stays with them.");
+        let end = gettext("Only your copies go, and nobody can bring them back.");
         let mut body = format!("{place} {} {end}", self.time());
         if saved > 0 {
             body.push(' ');
@@ -377,22 +377,26 @@ impl HistoryForm {
                 saved,
             ));
         }
-        let question = adw::AlertDialog::builder()
-            .heading(counted("Delete %d Message?", "Delete %d Messages?", count))
-            .body(body)
-            .close_response("cancel")
-            .build();
-        question.add_responses(&[("cancel", &gettext("_Cancel")), (DELETE, &gettext("_Delete"))]);
-        question.set_response_appearance(DELETE, adw::ResponseAppearance::Destructive);
+        let title = counted("Delete %d Message?", "Delete %d Messages?", count);
+        let question = steps::question(&title, &body, None, &gettext("_Delete"));
         let weak = Rc::downgrade(self);
-        question.connect_response(Some(DELETE), move |_, _| {
+        question.button.connect_clicked(move |button| {
             if let Some(form) = weak.upgrade() {
                 form.set_busy(true);
                 (form.send)(Request::Erase { extent: extent.clone() });
+                steps::leave(button);
             }
         });
-        dialogs::ask(&question, &self.dialog);
+        steps::go_on(&self.form.view, &question.page, || {});
     }
+}
+
+/// The first name in a folder that no other file has.
+fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
+    let others = (2..).map(|number| folder.join(format!("{stem} ({number}).{ending}")));
+    let mut paths = std::iter::once(folder.join(name)).chain(others);
+    paths.find(|path| !path.exists()).unwrap_or_else(|| folder.join(name))
 }
 
 const fn spans(deed: Deed) -> &'static [Span] {
@@ -506,6 +510,18 @@ impl DateRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_replaces_no_other_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name| free_path(folder.path(), name).file_name().unwrap().to_owned();
+        assert_eq!(path("#gtk 2026-12-28.txt"), "#gtk 2026-12-28.txt");
+        for name in ["#gtk 2026-12-28.txt", "#gtk 2026-12-28 (2).txt"] {
+            std::fs::write(folder.path().join(name), "").unwrap();
+        }
+        assert_eq!(path("#gtk 2026-12-28.txt"), "#gtk 2026-12-28 (3).txt");
+        assert_eq!(path("#gtk 2026-12-28.json"), "#gtk 2026-12-28.json");
+    }
 
     #[test]
     fn a_long_number_has_groups() {

@@ -2,10 +2,11 @@
 
 use std::fs;
 
-use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 use halfop_crash::Reports;
+
+use crate::dialogs;
 
 /// The package puts the licenses of all libraries here, one library on each line.
 const LICENSES: &str = "/usr/share/licenses/halfop/LICENSE.dependencies";
@@ -18,9 +19,9 @@ pub fn libraries() -> String {
     format!("GTK {gtk}, libadwaita {adw}")
 }
 
-pub fn show(parent: &impl IsA<gtk::Widget>) {
+pub fn show(window: &adw::ApplicationWindow) {
     let licenses = fs::read_to_string(LICENSES).unwrap_or_default();
-    dialog(Reports::of_user().as_ref(), &licenses).present(Some(parent));
+    dialogs::open(&dialog(Reports::of_user().as_ref(), &licenses), window);
 }
 
 /// Its page "Troubleshooting" has the reports of the last crashes, with a button that copies them.
@@ -55,6 +56,8 @@ fn details(versions: &str, libraries: &str, crashes: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use adw::prelude::*;
+
     use super::*;
     use crate::screen;
 

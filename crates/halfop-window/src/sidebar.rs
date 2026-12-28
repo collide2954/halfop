@@ -17,8 +17,9 @@ pub use self::moves::{Landing, Side, landing, requests, step};
 pub use self::order::{Content, Item, Page, pins};
 pub use self::rows::{ChatRow, News};
 use self::rows::{Fold, Row};
-use crate::lists::{self, pixel};
+use crate::lists::{self, Layout, pixel};
 use crate::model::Place;
+use crate::skeleton::{self, Skeleton};
 
 /// Returns the menu of a chat, if it has one.
 type Menu = dyn Fn(&Place) -> Option<gio::Menu>;
@@ -53,6 +54,8 @@ pub struct Handlers {
 #[derive(Clone)]
 pub struct Sidebar {
     pub view: adw::Bin,
+    /// Stands above the list until the networks come.
+    pub skeleton: Skeleton,
     list: gtk::ListBox,
     rows: Rc<RefCell<Vec<Row>>>,
     fold: Fold,
@@ -84,6 +87,8 @@ impl Sidebar {
             .build();
         // The list removes all its children at each change, so the menu needs another parent.
         let overlay = gtk::Overlay::builder().child(&scroll).build();
+        let skeleton = Skeleton::new(skeleton::Kind::Chats, &Layout::default());
+        overlay.add_overlay(&skeleton.area);
         let view = adw::Bin::builder().child(&overlay).css_classes(["sidebar-view"]).build();
         let popover =
             gtk::PopoverMenu::builder().has_arrow(false).halign(gtk::Align::Start).build();
@@ -99,6 +104,7 @@ impl Sidebar {
         view.connect_destroy(move |_| menu_of_view.unparent());
         let sidebar = Self {
             view,
+            skeleton,
             list,
             rows: Rc::default(),
             fold: Rc::from(fold),

@@ -10,9 +10,9 @@ use halfop_link::{
     CopyFormat, Ignored, Network, Preferences, Request, TEXT_SIZES, WhenClosed, WhenMetered,
 };
 
-use crate::form;
 use crate::history::Deed;
 use crate::model::Place;
+use crate::{dialogs, form};
 
 mod chat;
 mod ignored;
@@ -86,7 +86,7 @@ impl Settings {
     /// Opens the settings above a window.
     pub fn open(
         &self,
-        parent: &impl IsA<gtk::Widget>,
+        window: &adw::ApplicationWindow,
         preferences: &Preferences,
         networks: &[Network],
         ignored: &[Ignored],
@@ -119,7 +119,7 @@ impl Settings {
         }
         let open = Rc::clone(&self.open);
         dialog.connect_closed(move |_| drop(open.take()));
-        dialog.present(Some(parent));
+        dialogs::open(&dialog, window);
         self.open.replace(Some(Open {
             dialog,
             rows,
@@ -136,7 +136,7 @@ impl Settings {
     /// Opens the settings that one chat has for itself.
     pub fn open_chat(
         &self,
-        parent: &impl IsA<gtk::Widget>,
+        window: &adw::ApplicationWindow,
         preferences: &Preferences,
         place: &Place,
         is_channel: bool,
@@ -151,7 +151,7 @@ impl Settings {
         rows.show(preferences);
         let open = Rc::clone(&self.chat);
         dialog.connect_closed(move |_| drop(open.take()));
-        dialog.present(Some(parent));
+        dialogs::open(&dialog, window);
         self.chat.replace(Some(OpenChat { dialog, rows }));
     }
 
@@ -194,6 +194,12 @@ impl Settings {
         }
     }
 
+    /// The open window. A form that opens now is a page of it.
+    pub fn dialog(&self) -> Option<adw::PreferencesDialog> {
+        let dialog = self.chat.borrow().as_ref().map(|chat| chat.dialog.clone());
+        dialog.or_else(|| Some(self.open.borrow().as_ref()?.dialog.clone()))
+    }
+
     /// Shows a problem with a change. Without an open settings window, the result is false.
     pub fn show_problem(&self, text: &str) -> bool {
         self.add_toast(adw::Toast::builder().title(text).use_markup(false).build()).is_none()
@@ -201,9 +207,7 @@ impl Settings {
 
     /// Shows a notice, or gives it back without an open settings window.
     pub fn add_toast(&self, toast: adw::Toast) -> Option<adw::Toast> {
-        let dialog = self.chat.borrow().as_ref().map(|chat| chat.dialog.clone());
-        let dialog = dialog.or_else(|| Some(self.open.borrow().as_ref()?.dialog.clone()));
-        let Some(dialog) = dialog else { return Some(toast) };
+        let Some(dialog) = self.dialog() else { return Some(toast) };
         dialog.add_toast(toast);
         None
     }
@@ -383,14 +387,11 @@ fn add_advanced(settings: &Rows, page: &adw::PreferencesPage, rows: &[&gtk::Widg
 
 fn messages(rows: &Rc<Rows>) -> adw::PreferencesPage {
     let page = page(&gettext("_Messages"), "chat-message-new-symbolic");
-    let monospace = rows.switch(
-        &gettext("Mo_nospace font"),
-        &gettext("Code and pictures made of letters keep their columns"),
-        |preferences| &mut preferences.messages.monospace,
-    );
+    let monospace = rows
+        .switch(&gettext("Mo_nospace font"), "", |preferences| &mut preferences.messages.monospace);
     let few_colors = rows.switch(
         &gettext("_Fewer nick colors"),
-        &gettext("12 colors that stay different for people who see red or green poorly"),
+        &gettext("For people who see red or green poorly"),
         |preferences| &mut preferences.messages.few_colors,
     );
     let size = rows.choice(
@@ -408,22 +409,18 @@ fn messages(rows: &Rc<Rows>) -> adw::PreferencesPage {
         ],
         |preferences| &mut preferences.messages.copy,
     );
-    let emoji = rows.switch(
-        &gettext("_Emoji for typed signs"),
-        &gettext("Shows signs such as :) as a picture"),
-        |preferences| &mut preferences.messages.emoji,
-    );
+    let emoji = rows.switch(&gettext("_Emoji for signs such as :)"), "", |preferences| {
+        &mut preferences.messages.emoji
+    });
     add_advanced(rows, &page, &[copy.upcast_ref(), emoji.upcast_ref()]);
     page
 }
 
 fn notifications(rows: &Rc<Rows>, keywords: &adw::PreferencesGroup) -> adw::PreferencesPage {
     let page = page(&gettext("N_otifications"), "preferences-system-notifications-symbolic");
-    let text = rows.switch(
-        &gettext("Show the message _text"),
-        &gettext("Without it, a notification has only the person and the channel"),
-        |preferences| &mut preferences.notifications.show_text,
-    );
+    let text = rows.switch(&gettext("Show the message _text"), "", |preferences| {
+        &mut preferences.notifications.show_text
+    });
     let sound =
         rows.switch(&gettext("_Sound"), "", |preferences| &mut preferences.notifications.sound);
     page.add(&group("", &[text.upcast_ref(), sound.upcast_ref()]));
@@ -456,7 +453,7 @@ fn privacy(
     );
     let away = rows.switch(
         &gettext("A_way when the screen locks"),
-        &gettext("Also when nobody uses the computer for a while"),
+        &gettext("Also after a while without a key or a click"),
         |preferences| &mut preferences.privacy.away_when_locked,
     );
     page.add(&group("", &[away.upcast_ref(), typing.upcast_ref()]));
@@ -508,7 +505,7 @@ fn connections(rows: &Rc<Rows>, networks: &adw::PreferencesGroup) -> adw::Prefer
         ],
         |preferences| &mut preferences.connections.when_metered,
     );
-    metered.set_subtitle(&gettext("Such as the hotspot of a phone"));
+    metered.set_subtitle(&gettext("Such as a phone hotspot"));
     let background = [closed.upcast_ref(), login.upcast_ref(), metered.upcast_ref()];
     page.add(&group(&gettext("Background"), &background));
     page

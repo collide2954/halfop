@@ -165,7 +165,7 @@ const fn is_read(reading: Reading, line: &Line, is_channel: bool) -> bool {
 fn text_style(size: u16) -> String {
     let small = f64::from(size) * 0.82;
     format!(
-        ".messages, .results, .field {{ font-size: {size}%; }} .above {{ font-size: {small:.0}%; }}"
+        ".messages, .results, .field, .talk {{ font-size: {size}%; }} .above {{ font-size: {small:.0}%; }}"
     )
 }
 

@@ -41,6 +41,8 @@
 .more { margin-top: 6px; color: var(--accent-color); }
 .date { min-width: 7em; font-size: 0.82em; font-feature-settings: "tnum"; }
 
+/* The shapes in the place of a content that loads. The code draws them with a tenth of this color. */
+.skeleton { color: var(--text); }
 .empty { margin: 24px; }
 .news { margin: 6px; }
 .full-topic { margin: 6px; }

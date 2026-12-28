@@ -10,7 +10,7 @@ use halfop_link::{Details, Hit, Kind, Person, PersonChange, Presence, Request};
 
 use crate::model::Place;
 use crate::rows::Clock;
-use crate::{person, text};
+use crate::{dialogs, person, text};
 
 const WIDTH: i32 = 360;
 
@@ -58,7 +58,7 @@ impl People {
             if !person.is_own {
                 card.dialog.set_focus(Some(&card.chat));
             }
-            card.dialog.present(Some(&parent));
+            dialogs::open(&card.dialog, &parent);
             self.card.replace(Some(card));
             return;
         }
@@ -185,7 +185,7 @@ impl Card {
         own.add(&channels);
         let ignore = adw::SwitchRow::builder()
             .title(gettext("Ignore"))
-            .subtitle(gettext("Halfop stores the messages, but does not show them"))
+            .subtitle(gettext("Hides the messages, but keeps them"))
             .build();
         own.add(&ignore);
         let last = adw::PreferencesGroup::builder().title(gettext("Last Messages")).build();
@@ -388,6 +388,10 @@ impl Card {
 fn login(person: &Person) -> String {
     let is_here = matches!(person.presence, Presence::Online | Presence::Away { .. });
     match &person.account {
+        // The name is above this line already.
+        Some(account) if is_here && account.to_lowercase() == person.nick.to_lowercase() => {
+            gettext("Logged in")
+        }
         Some(account) if is_here => gettext("Logged in as {account}").replace("{account}", account),
         Some(account) => gettext("Account {account}").replace("{account}", account),
         // Only the answer of the server is sure about this.

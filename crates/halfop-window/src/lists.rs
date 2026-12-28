@@ -13,6 +13,7 @@ use halfop_link::{Delivery, Kind, Line, Member, Position};
 use crate::color::{self, Theme};
 use crate::rows::{self, Row};
 use crate::selection::Selection;
+use crate::skeleton::{self, Skeleton};
 use crate::{address, message, person, text};
 
 /// A list whose rows are values. Only the changed rows are drawn again.
@@ -323,6 +324,10 @@ impl Layout {
             let body = body.upgrade();
             body.inspect(|body| self.arrange(body)).is_some()
         });
+    }
+
+    pub fn is_narrow(&self) -> bool {
+        self.is_narrow.get()
     }
 
     pub fn add(&self, body: &gtk::Box) {
@@ -736,11 +741,14 @@ pub const fn arrow(is_folded: bool) -> &'static str {
 #[derive(Clone)]
 pub struct Members {
     pub view: gtk::ListView,
+    /// Stands above the list until the window knows its first people.
+    pub skeleton: Skeleton,
     list: List,
 }
 
 impl Members {
     pub fn show(&self, members: &[Member], own_nick: &str, folded: &BTreeSet<String>) {
+        self.skeleton.follow(false);
         self.list.show(0, &member_rows(members, own_nick, folded));
     }
 }
@@ -818,7 +826,8 @@ pub fn members(fold: impl Fn(&str) + 'static, open: impl Fn(&str) + 'static) -> 
             MemberRow::Person { member, .. } => open(&member.nick),
         }
     });
-    Members { view: list.view.clone(), list }
+    let skeleton = Skeleton::new(skeleton::Kind::Members, &Layout::default());
+    Members { view: list.view.clone(), skeleton, list }
 }
 
 /// Runs an action after the widget has its new size.

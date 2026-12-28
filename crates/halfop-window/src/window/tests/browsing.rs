@@ -89,8 +89,14 @@ fn a_visible_list_stays_until_the_next_one_is_complete() {
     stage.list_state(Some(9), false, None);
     assert_eq!(dialog.names(), ["#new"]);
     stage.list_state(Some(9), true, None);
+    let list = find::<gtk::ListView>(dialog.dialog.upcast_ref()).unwrap();
+    frames(&stage.window.frame, 5);
+    let top = || list.compute_bounds(&dialog.dialog).unwrap().y();
+    let before = top();
     stage.list_state(Some(9), false, Some("Please wait"));
+    frames(&stage.window.frame, 40);
     assert_eq!(dialog.names(), ["#new"], "a refusal takes nothing away");
+    assert!((top() - before).abs() < 1.0, "the reason moves no channel");
 }
 
 #[gtk::test]

@@ -107,7 +107,6 @@ impl Setup {
         let real_name = entry(&gettext("Real na_me, which everyone sees"));
         let channel = entry(&gettext("C_hannel, such as #fedora"));
         let is_registered = switch(&gettext("This nick is _registered"));
-        is_registered.set_subtitle(&gettext("Halfop then logs in with its password"));
         let account = entry(&gettext("_Account"));
         let has_password = old.as_ref().is_some_and(|old| old.account.is_some());
         let password = password_entry(&if has_password {
@@ -284,8 +283,7 @@ impl Setup {
     /// Explains the words of the form to a person who uses IRC for the first time.
     pub fn explain(&self) {
         self.form.describe(&gettext(
-            "A network has many channels, and a channel is a room for one topic. Your nick is your name there. \
-             It does not have to be your real name.",
+            "A channel is a room for one topic. Your nick is your name there, which does not have to be your real one.",
         ));
     }
 

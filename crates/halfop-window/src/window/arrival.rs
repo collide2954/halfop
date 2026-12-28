@@ -62,7 +62,7 @@ impl Window {
     /// Halfop has tried all channels of a list.
     pub(super) fn show_arrival(&self, network: &str, count: u32, refusals: &[Refusal]) {
         if !refusals.is_empty() {
-            dialogs::ask(&question(network, count, refusals), &self.frame);
+            dialogs::ask_later(&question(network, count, refusals), &self.frame);
             return;
         }
         let text =

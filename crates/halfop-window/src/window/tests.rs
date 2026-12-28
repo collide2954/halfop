@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use halfop_link::{Chat, Delivery, Kind, Line, Member, Network};
+use halfop_link::{Chat, Delivery, Kind, Line, Member, Network, Preferences};
 use tempfile::TempDir;
 
 use super::*;
@@ -59,6 +59,23 @@ fn find<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<W> {
     widget.clone().downcast().ok().or_else(|| children.find_map(|child| find(&child)))
 }
 
+fn collect<W: IsA<gtk::Widget>>(widget: &gtk::Widget, found: &mut Vec<W>) {
+    if let Some(widget) = widget.downcast_ref::<W>() {
+        found.push(widget.clone());
+    }
+    for child in std::iter::successors(widget.first_child(), WidgetExt::next_sibling) {
+        collect(&child, found);
+    }
+}
+
+/// The button with this label in a part of the window.
+fn button(part: &gtk::Widget, label: &str) -> gtk::Button {
+    let mut buttons = Vec::<gtk::Button>::new();
+    collect(part, &mut buttons);
+    let button = buttons.into_iter().find(|button| button.label().is_some_and(|own| own == label));
+    button.unwrap_or_else(|| panic!("no button {label}"))
+}
+
 fn line(id: i64, kind: Kind) -> Line {
     Line {
         id,
@@ -86,6 +103,17 @@ impl Stage {
     }
 
     fn greeted(memory: &Memory, hello: Option<Notice>) -> Self {
+        let stage = Self::unanswered(memory);
+        if let Some(hello) = hello {
+            stage.tell(hello);
+        }
+        stage.meet_network();
+        stage.resize(1000);
+        stage
+    }
+
+    /// A window without an answer of the background part.
+    fn unanswered(memory: &Memory) -> Self {
         screen::start();
         let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
         app.register(gio::Cancellable::NONE).unwrap();
@@ -95,7 +123,10 @@ impl Stage {
         std::fs::write(&path, serde_json::to_vec(memory).unwrap()).unwrap();
         let window = Window::with(&app, link, Memory::load(path));
         window.present();
-        let stage = Self { window, requests, folder };
+        Self { window, requests, folder }
+    }
+
+    fn meet_network(&self) {
         let network = Network {
             name: "Test".to_owned(),
             nick: "ada".to_owned(),
@@ -107,12 +138,7 @@ impl Stage {
             host: "irc.example.org".to_owned(),
             chats: vec![chat(""), Chat { seen: SEEN, ..chat("#fedora") }, chat("#gtk")],
         };
-        if let Some(hello) = hello {
-            stage.tell(hello);
-        }
-        stage.tell(Notice::Networks { networks: vec![network] });
-        stage.resize(1000);
-        stage
+        self.tell(Notice::Networks { networks: vec![network] });
     }
 
     fn tell(&self, notice: Notice) {
@@ -347,4 +373,33 @@ fn a_stopped_background_part_has_a_button_until_it_runs_again() {
     stage.tell(hello);
     stage.tell(Notice::Networks { networks });
     assert!(!banner.is_revealed());
+}
+
+/// The empty end of a row belongs to the row, so a click there counts too.
+#[gtk::test]
+#[ignore = "needs a display"]
+fn each_row_reacts_over_its_whole_width() {
+    let stage = Stage::new();
+    let frame = &stage.window.frame;
+    let member = |nick: &str| Member { nick: nick.to_owned(), ..Member::default() };
+    let members = ["ada", "beth", "carl"].map(member).to_vec();
+    let (network, chat) = ("Test".to_owned(), "#fedora".to_owned());
+    stage.tell(Notice::Members { network, chat, members });
+    stage.window.header.people.set_active(true);
+    frames(frame, 30);
+    let lists: [&gtk::Widget; 2] =
+        [stage.window.sidebar.view.upcast_ref(), stage.window.members.view.upcast_ref()];
+    for list in lists {
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        collect(list, &mut rows);
+        rows.retain(|row| row.css_name() == "row" && row.is_mapped());
+        assert!(rows.len() > 1, "{} rows", rows.len());
+        for row in rows {
+            let bounds = row.compute_bounds(frame).unwrap();
+            let (right, middle) =
+                (bounds.x() + bounds.width() - 3.0, bounds.y() + bounds.height() / 2.0);
+            let end = frame.pick(right.into(), middle.into(), gtk::PickFlags::DEFAULT).unwrap();
+            assert!(end == row || end.is_ancestor(&row), "{:?} is above the row", end.css_name());
+        }
+    }
 }

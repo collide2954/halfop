@@ -7,50 +7,43 @@ use gettextrs::gettext;
 use halfop_link::{Notice, Request};
 
 use super::{Page, Window};
+use crate::form;
 use crate::link::Event;
 use crate::status::Problem;
-use crate::{dialogs, form};
-
-const DELETE: &str = "delete";
+use crate::steps::{self, Question};
 
 /// The question, which the user answers with a word, so that nobody does this by accident.
-fn question() -> (adw::AlertDialog, adw::EntryRow) {
+fn question() -> (Question, adw::EntryRow) {
     // Translators: The word that the user types to delete everything.
     let word = gettext("delete");
-    let question = adw::AlertDialog::builder()
-        .heading(gettext("Delete All Data?"))
-        .body(gettext(
-            "This deletes all messages, networks, settings and passwords of Halfop on this computer, and then closes it. \
-             Nobody can bring them back. What you wrote to others stays with them.",
-        ))
-        .close_response("cancel")
-        .build();
-    question.add_responses(&[("cancel", &gettext("_Cancel")), (DELETE, &gettext("_Delete All"))]);
-    question.set_response_appearance(DELETE, adw::ResponseAppearance::Destructive);
-    question.set_response_enabled(DELETE, false);
     let entry = form::entry(&gettext("Type “{word}” to con_firm").replace("{word}", &word));
-    let weak = question.downgrade();
+    let text = gettext(
+        "All messages, networks, settings and passwords go from this computer, and Halfop closes. \
+         Nobody can bring them back.",
+    );
+    let question =
+        steps::question(&gettext("Delete All Data?"), &text, Some(&entry), &gettext("_Delete All"));
+    question.button.set_sensitive(false);
+    let button = question.button.clone();
     entry.connect_changed(move |entry| {
-        if let Some(question) = weak.upgrade() {
-            question.set_response_enabled(DELETE, form::text(entry).to_lowercase() == word);
-        }
+        button.set_sensitive(form::text(entry).to_lowercase() == word);
     });
-    let group = adw::PreferencesGroup::new();
-    group.add(&entry);
-    question.set_extra_child(Some(&group));
     (question, entry)
 }
 
 impl Window {
+    /// Asks on a page of the settings, where the user wants to do this.
     pub(super) fn ask_about_deletion(self: &Rc<Self>) {
+        let Some(settings) = self.settings.dialog() else { return };
         let (question, entry) = question();
         let weak = Rc::downgrade(self);
-        question.connect_response(Some(DELETE), move |_, _| {
+        question.button.connect_clicked(move |_| {
             if let Some(window) = weak.upgrade() {
                 window.delete_everything();
             }
         });
-        dialogs::ask_for(&question, &entry, &self.frame);
+        settings.push_subpage(&question.page);
+        entry.grab_focus();
     }
 
     fn delete_everything(&self) {

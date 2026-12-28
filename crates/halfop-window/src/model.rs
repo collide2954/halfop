@@ -4,8 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use halfop_link::{
     Chat, Delivery, Extent, Hit, Ignored, Line, Member, Mistake, Network, NetworkSettings, Notice,
-    Person,
-    Position, Preferences, Request,
+    Person, Position, Preferences, Request,
 };
 use serde::{Deserialize, Serialize};
 

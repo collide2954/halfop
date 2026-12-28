@@ -39,6 +39,7 @@ use crate::sending::{self, Goal, Plan};
 use crate::settings::Settings;
 use crate::setup::Setup;
 use crate::sidebar::{self, Sidebar};
+use crate::skeleton::{self, Skeleton};
 use crate::status::{self, Action, Problem, StatusBanner, StatusPage};
 use crate::typing;
 use crate::width;
@@ -444,12 +445,13 @@ impl Window {
     }
 
     fn networks(frame: &adw::ApplicationWindow, weak: &Weak<Self>) -> Networks {
-        let weak = weak.clone();
-        Networks::new(frame, move |request| {
-            if let Some(window) = weak.upgrade() {
+        let (sender, host) = (weak.clone(), weak.clone());
+        let send = move |request| {
+            if let Some(window) = sender.upgrade() {
                 window.change(request);
             }
-        })
+        };
+        Networks::new(frame, send, move || host.upgrade()?.settings.dialog())
     }
 
     fn members(weak: &Weak<Self>) -> lists::Members {
@@ -608,14 +610,46 @@ impl Window {
             self.frame.present();
             return;
         }
+        let has_chats = self.memory.borrow().open.is_some();
+        let pause = if has_chats { skeleton::PATIENCE } else { START_PAUSE };
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(START_PAUSE, move || {
+        glib::timeout_add_local_once(pause, move || {
             if let Some(window) = weak.upgrade()
                 && window.page.get().is_none()
             {
-                window.show_page(Page::Blank);
+                window.show_start();
             }
         });
+    }
+
+    /// Shows gray shapes in the places of the chats, which the background part has not sent yet. A window without earlier
+    /// chats says that it starts.
+    fn show_start(&self) {
+        let Some(place) = self.memory.borrow().open.clone() else {
+            self.show_page(Page::Blank);
+            return;
+        };
+        self.header.show(if place.chat.is_empty() { &place.network } else { &place.chat }, "");
+        for skeleton in self.skeletons() {
+            skeleton.show();
+        }
+        self.conversation.field.area.set_sensitive(false);
+        self.show_page(Page::Chats);
+        self.side.set_show_sidebar(self.memory.borrow().shows_members && !self.side.is_collapsed());
+    }
+
+    fn skeletons(&self) -> [&Skeleton; 3] {
+        [&self.sidebar.skeleton, &self.members.skeleton, &self.conversation.skeleton]
+    }
+
+    /// The networks are there. The messages follow a moment later, so their shapes stay until then.
+    fn end_start(&self) {
+        self.sidebar.skeleton.follow(false);
+        self.members.skeleton.follow(false);
+        if !self.conversation.field.area.is_sensitive() {
+            self.conversation.field.area.set_sensitive(true);
+            self.conversation.field.focus();
+        }
     }
 
     /// Goes to a page once no dialog is above the current one.
@@ -652,7 +686,7 @@ impl Window {
                 window.reports.borrow_mut().push((title.clone(), text.clone()));
             }
         });
-        dialogs::ask(&dialog, &self.frame);
+        dialogs::ask_later(&dialog, &self.frame);
     }
 
     /// The form has a small window, and the chats have a large one.
@@ -687,6 +721,7 @@ impl Window {
 
     /// All networks have come, which some wishes waited for.
     fn meet_networks(self: &Rc<Self>) {
+        self.end_start();
         self.release_forms();
         self.follow_mistake();
         self.open_again();
@@ -1252,7 +1287,7 @@ impl Window {
                 Found::Join(way) => window.join(way),
             }
         });
-        jump.dialog.present(Some(&self.frame));
+        dialogs::open(&jump.dialog, &self.frame);
         // The list lives as long as its dialog.
         let keep = RefCell::new(Some(Rc::clone(&jump)));
         jump.dialog.connect_closed(move |_| drop(keep.take()));
@@ -1406,7 +1441,7 @@ impl Window {
                 let link = self.link.clone();
                 let account = network.account.as_ref().unwrap_or(&network.nick);
                 let send = move |request| link.send(request);
-                login::dialog(&network.name, account, send).present(Some(&self.frame));
+                dialogs::open(&login::dialog(&network.name, account, send), &self.frame);
             }
             Action::Restart | Action::ShowMistake => {}
         }
@@ -1658,6 +1693,8 @@ fn toolbar_view(bars: &[&gtk::Widget], content: &impl IsA<gtk::Widget>) -> adw::
 
 /// The chat with its members, which a narrow window shows above it.
 fn chat_and_members(chat: &gtk::Stack, members: &lists::Members) -> adw::OverlaySplitView {
+    let people = gtk::Overlay::builder().child(&scrolled(&members.view)).build();
+    people.add_overlay(&members.skeleton.area);
     adw::OverlaySplitView::builder()
         .sidebar_position(gtk::PackType::End)
         // Without this, the members open by themselves when the window becomes wide.
@@ -1666,7 +1703,7 @@ fn chat_and_members(chat: &gtk::Stack, members: &lists::Members) -> adw::Overlay
         .max_sidebar_width(200.0)
         .sidebar_width_fraction(0.2)
         .content(chat)
-        .sidebar(&scrolled(&members.view))
+        .sidebar(&people)
         .build()
 }
 

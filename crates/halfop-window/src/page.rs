@@ -13,6 +13,7 @@ use crate::lists::Layout;
 use crate::results::{self, Search};
 use crate::rows::Clock;
 use crate::sidebar;
+use crate::skeleton::{self, Skeleton};
 
 const ALL: &str = "all";
 const UNREAD: &str = "unread";
@@ -48,6 +49,7 @@ pub struct MessagePage {
     scope: adw::ToggleGroup,
     stack: gtk::Stack,
     nothing: adw::StatusPage,
+    skeleton: Skeleton,
     hits: Rc<Hits>,
     search: RefCell<Search>,
     clock: RefCell<Clock>,
@@ -68,6 +70,8 @@ impl MessagePage {
         let stack = gtk::Stack::builder().vexpand(true).build();
         stack.add_named(&hits.view, Some("hits"));
         stack.add_named(&nothing, Some("nothing"));
+        let skeleton = Skeleton::new(skeleton::Kind::Hits, layout);
+        stack.add_named(&skeleton.page(), Some("loading"));
         let scope = adw::ToggleGroup::builder().visible(subject == Subject::Mentions).build();
         for (name, label) in [(ALL, gettext("All")), (UNREAD, gettext("Unread"))] {
             scope.add(adw::Toggle::builder().name(name).label(label).build());
@@ -91,6 +95,7 @@ impl MessagePage {
             scope,
             stack,
             nothing,
+            skeleton,
             hits,
             search: RefCell::default(),
             clock: RefCell::new(clock),
@@ -275,6 +280,7 @@ impl MessagePage {
         }
         self.hits.show(&rows);
         let is_empty = rows.is_empty() && !search.is_running();
+        self.skeleton.follow(rows.is_empty() && search.is_running());
         self.scope.set_visible(is_mentions && !(is_empty && self.shows_all()));
         if !rows.is_empty() {
             let had_focus = self.nothing.focus_child().is_some();
@@ -283,25 +289,19 @@ impl MessagePage {
                 self.hits.focus();
             }
         } else if search.is_running() {
-            self.stack.set_visible_child_name("hits");
+            self.stack.set_visible_child_name("loading");
         } else {
             let (title, text) = self.empty_texts();
             self.nothing.set_title(&title);
-            self.nothing.set_description(Some(&text));
+            self.nothing.set_description(Some(text.as_str()).filter(|text| !text.is_empty()));
             self.stack.set_visible_child_name("nothing");
         }
     }
 
     fn empty_texts(&self) -> (String, String) {
         match self.subject {
-            Subject::Mentions if self.shows_all() => (
-                gettext("No Mentions"),
-                gettext("Messages from channels that mention you appear here."),
-            ),
-            Subject::Mentions => (
-                gettext("No Unread Mentions"),
-                gettext("You have read all messages that mention you."),
-            ),
+            Subject::Mentions if self.shows_all() => (gettext("No Mentions"), String::new()),
+            Subject::Mentions => (gettext("No Unread Mentions"), String::new()),
             Subject::Saved => (
                 gettext("No Saved Messages"),
                 gettext("Select Save in the menu of a message to keep it here with a note."),

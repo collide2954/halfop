@@ -8,7 +8,7 @@ use crate::screen::{self, frames};
 
 /// An open settings window with all requests that it sends.
 struct Stage {
-    frame: gtk::Window,
+    frame: adw::ApplicationWindow,
     settings: Settings,
     requests: Rc<RefCell<Vec<Request>>>,
 }
@@ -34,12 +34,13 @@ impl Stage {
             history: Box::new(|_, _| {}),
             edit: Box::new(|_| {}),
         });
-        let frame = adw::Window::builder().default_width(width).default_height(700).build();
+        let frame =
+            adw::ApplicationWindow::builder().default_width(width).default_height(700).build();
         frame.set_content(Some(&gtk::Label::new(None)));
         frame.present();
         settings.open(&frame, &Preferences::default(), &[network()], &[]);
         frames(&frame, 5);
-        Self { frame: frame.upcast(), settings, requests }
+        Self { frame, settings, requests }
     }
 
     fn row<T: IsA<gtk::Widget>>(&self, title: &str) -> T {
@@ -287,6 +288,79 @@ fn an_ignored_person_comes_back_and_can_go_again() {
     let dialog = stage.settings.open.borrow().as_ref().unwrap().dialog.clone();
     button(dialog.upcast_ref(), "_Undo").emit_clicked();
     assert_eq!(stage.requests.take(), [ignore(true)]);
+}
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_form_is_a_page_of_the_settings() {
+    let stage = Stage::new();
+    let titles = || {
+        let dialog = stage.settings.dialog().unwrap();
+        let pages = widgets(dialog.upcast_ref()).into_iter().filter(WidgetExt::is_mapped);
+        let pages = pages.filter_map(|widget| widget.downcast::<adw::NavigationPage>().ok());
+        pages.map(|page| page.title().to_string()).collect::<Vec<_>>()
+    };
+    let button = |label: &str| {
+        let dialog = stage.settings.dialog().unwrap();
+        let mut buttons = widgets(dialog.upcast_ref()).into_iter().filter(WidgetExt::is_mapped);
+        buttons.find_map(|widget| {
+            let button = widget.downcast::<gtk::Button>().ok()?;
+            (button.label().as_deref() == Some(label)).then_some(button)
+        })
+    };
+    let turn = |to: &str| {
+        frames(&stage.frame, 40);
+        assert_eq!(titles().last().map(String::as_str), Some(to));
+        assert_eq!(stage.frame.dialogs().n_items(), 1);
+    };
+    stage.row::<adw::ButtonRow>("Add a Keyword…").emit_by_name::<()>("activated", &[]);
+    turn("Add a Keyword");
+    let word = stage.row::<adw::EntryRow>("Word or words");
+    assert!(word.focus_child().is_some(), "the user can type at once");
+    word.set_text("mesa");
+    screen::press(&["Tab"]);
+    frames(&stage.frame, 10);
+    let is_pattern = stage.row::<adw::SwitchRow>("Regular expression");
+    screen::press(&["space"]);
+    frames(&stage.frame, 10);
+    assert!(is_pattern.is_active(), "the keys reach the form");
+    button("_Add").unwrap().emit_clicked();
+    turn("Settings");
+    assert_eq!(stage.preferences().notifications.keywords[0].text, "mesa");
+
+    // The keys of an action. Its row is on another page.
+    let row = stage.row::<adw::ActionRow>("Search Messages");
+    row.emit_by_name::<()>("activated", &[]);
+    turn("Set Shortcut");
+    assert!(!button("_Set").unwrap().is_sensitive(), "no key yet");
+    screen::press(&["ctrl+shift+y"]);
+    turn("Set Shortcut");
+    button("_Set").unwrap().emit_clicked();
+    turn("Settings");
+    assert_eq!(stage.preferences().shortcuts["search"], "Ctrl+Shift+Y");
+}
+
+/// A click anywhere on a row does what the row is for. Only the size of the history is no action.
+#[gtk::test]
+#[ignore = "needs a display"]
+fn each_row_reacts_over_its_whole_width() {
+    let stage = Stage::new();
+    let (network, name) = ("Libera.Chat".to_owned(), "eve".to_owned());
+    let person = Ignored { network, name, is_account: false };
+    stage.settings.show_ignored(&[person]);
+    let dialog = stage.settings.dialog().unwrap();
+    let mut count = 0;
+    for row in widgets(dialog.upcast_ref()) {
+        let Some(row) = row.downcast_ref::<adw::PreferencesRow>() else { continue };
+        let has_action = row.is_activatable()
+            || row.is::<adw::EntryRow>()
+            || row.downcast_ref::<adw::ActionRow>().is_some_and(|row| {
+                row.activatable_widget().is_some_and(|widget| widget.is_sensitive())
+            });
+        assert!(has_action || row.title() == "Space on the disk", "{}", row.title());
+        count += 1;
+    }
+    assert!(count > 40, "only {count} rows");
 }
 
 /// The search of the library takes the space key for itself.

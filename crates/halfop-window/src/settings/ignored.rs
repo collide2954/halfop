@@ -22,7 +22,6 @@ impl IgnoredPeople {
     pub(super) fn new(dialog: &adw::PreferencesDialog, handlers: &Rc<Handlers>) -> Rc<Self> {
         let group = adw::PreferencesGroup::builder()
             .title(gettext("Ignored People"))
-            .description(gettext("Halfop stores their messages, but does not show them"))
             .visible(false)
             .build();
         Rc::new_cyclic(|this| Self {
@@ -70,6 +69,7 @@ impl IgnoredPeople {
             }
         });
         row.add_suffix(&button);
+        row.set_activatable_widget(Some(&button));
         row
     }
 

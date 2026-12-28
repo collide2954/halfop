@@ -5,6 +5,8 @@ program can measure, and CI compares each screen with its approved picture. A sc
 
 The model is a dense IRC client in a current GNOME window. It has one row for each message, one left edge, and the grays
 and shapes of `libadwaita`. What other GNOME apps already have, such as the shape of a row or a field, stays as it is there.
+The places of the lists and the chat come from Fractal and Dino, two chat apps for GNOME. The rows with time, nick and
+text come from Halloy and Textual, two IRC clients. The settings and their pages work as in the settings of GNOME.
 
 ## Space
 
@@ -67,9 +69,17 @@ A conversation has the full width of its area. A short one stands at the bottom,
 - A gray shape is a place to write, or a selected row. Its corners are as round as
   those of a field in `libadwaita`, and the corners of a mention are smaller.
 - A control is there only when it works. Each problem comes with the action that solves it.
+- No row has a colored line at its side. A mention has a tint over its whole width.
+- A click anywhere on a row selects or opens it, also in the empty space at its end.
 - Nothing moves when a field or a row appears. A window with a form grows with it.
+- A line about a problem appears above the messages, and the messages that the user reads stay where they are.
 - The button of a form stays at the bottom, and only the rows above it scroll.
-- An open dialog closes before the window goes to another page, such as from the chats to the first form. A report opens again after that, because it comes only once.
+- One dialog at most is open. A form or a question that belongs to an open dialog is a page of it, with a button that
+  leads back. Any other dialog closes the one before it. A report waits until no dialog is open, because it comes only
+  once.
+- An open dialog closes before the window goes to another page, such as from the chats to the first form.
+- An export goes to the folder for downloads, as in a browser, so no window for files opens. A short notice names the
+  folder.
 - A mistake in the settings file has the line above the chat, or the small window while there are no networks. Its button
   shows where the mistake is, and all of that goes away when the file is right again.
 - What a user can do with a network is in its menu. A right click, the menu key or a long press on its name opens it, and
@@ -90,11 +100,17 @@ Each area has a design for each of its states.
 
 | Area | Empty | Loading | Offline or wrong |
 |:--|:--|:--|:--|
-| Window | The form for a network | Nothing for one second, then "Starting…" | The reason and one button, in a small window |
-| List of chats | Not possible | Networks at once, chats when they are known | The names are gray, and the network has an icon |
-| Messages | "No messages yet" in the middle | Nothing, because the answer takes less than a frame | The messages stay, and one line above them has the reason and one button |
-| Members | The area is hidden until the user opens it, and its button is there only with people | The last list | The area and its button are hidden |
+| Window | The form for a network | Gray shapes after 200 ms. At the first start, "Starting…" after one second | The reason and one button, in a small window |
+| List of chats | Not possible | Gray shapes, then networks at once and chats when they are known | The names are gray, and the network has an icon |
+| Messages | "No messages yet" in the middle | Gray shapes after 200 ms | The messages stay, and one line above them has the reason and one button |
+| Members | The area is hidden until the user opens it, and its button is there only with people | Gray shapes at the start, later the last list | The area and its button are hidden |
+| Search, "Mentions" and "Saved" | What is missing, and the filters in the search | Gray shapes after 200 ms. Earlier results stay until then | The reason in the middle |
+| All channels | A button that joins a channel with this name | Gray shapes, later the earlier list | One line below the list has the reason |
 | Form | The button is off until the form is complete | The button is off, and the form stays readable | A wrong row is red, with the reason under its group. A refused form has the reason above its button |
+
+Everything that loads has the same gray shapes. They stand where the content comes, with the same columns, rows and
+heights, so the content moves nothing. Each drawing is the same, and nothing in it moves. Content that comes within
+200 ms has no shapes before it, because they would only flash. A test compares their columns with those of real messages.
 
 After three crashes in a row, the window opens without a chat, because the last one can be the reason. A page in its place
 says that, and the user selects a chat. The search and the message field are not there until then.
@@ -241,7 +257,7 @@ says that, and the user selects a chat. The search and the message field are not
 - The name, the number of members and the topic of a channel stand in two lines. A long topic ends after its second line.
 - The line below the title says how many channels there are, and how old the list is.
 - An earlier list stays visible until the next one is complete, so nothing moves below the pointer.
-- When a server refuses, a banner says why in the words of the server. The earlier list stays.
+- When a server refuses, a line below the list says why in the words of the server. The earlier list stays in its place.
 - A search without a result offers to join a channel with that name.
 
 ## Hints

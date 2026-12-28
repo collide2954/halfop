@@ -24,12 +24,11 @@ impl Window {
         let link = self.link.clone();
         let form = HistoryForm::new(deed, today, move |request| link.send(request));
         let weak = Rc::downgrade(self);
-        form.dialog.connect_closed(move |_| {
+        form.open(self.settings.dialog().as_ref(), &self.frame, move || {
             if let Some(window) = weak.upgrade() {
                 window.history.take();
             }
         });
-        form.dialog.present(Some(&self.frame));
         self.history.replace(Some((form, place)));
         self.link.send(Request::Stored);
     }
@@ -60,13 +59,17 @@ impl Window {
                     return;
                 }
                 if let Some(form) = form {
-                    form.dialog.close();
+                    form.leave();
                 }
-                let toast = adw::Toast::new(&counted(
-                    "%d message exported",
-                    "%d messages exported",
+                let text = counted(
+                    "%d message exported to {folder}",
+                    "%d messages exported to {folder}",
                     messages,
-                ));
+                );
+                let folder = Path::new(&path).parent().and_then(Path::file_name);
+                let folder = folder.unwrap_or_default().to_string_lossy();
+                let text = text.replace("{folder}", &folder);
+                let toast = adw::Toast::builder().title(text).use_markup(false).build();
                 toast.set_button_label(Some(&gettext("_Show File")));
                 let frame = self.frame.downgrade();
                 toast.connect_button_clicked(move |_| {
@@ -83,7 +86,7 @@ impl Window {
             }
             Notice::Erased { messages: Some(messages), .. } => {
                 if let Some((form, _)) = form.filter(|(form, _)| form.is_busy()) {
-                    form.dialog.close();
+                    form.leave();
                 }
                 let text = counted("%d message deleted", "%d messages deleted", messages);
                 self.tell(adw::Toast::new(&text));

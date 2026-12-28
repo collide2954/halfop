@@ -33,24 +33,15 @@ impl Stage {
 
     fn button(form: &HistoryForm) -> (String, bool) {
         let mut buttons = Vec::<gtk::Button>::new();
-        collect(form.dialog.upcast_ref(), &mut buttons);
+        collect(form.form.view.upcast_ref(), &mut buttons);
         let pill = buttons.into_iter().find(|button| button.has_css_class("pill")).unwrap();
         (pill.label().unwrap().replace(['_', '\u{202f}'], ""), pill.is_sensitive())
     }
 
     fn choices(form: &HistoryForm) -> Vec<adw::ComboRow> {
         let mut rows = Vec::new();
-        collect(form.dialog.upcast_ref(), &mut rows);
+        collect(form.form.view.upcast_ref(), &mut rows);
         rows
-    }
-}
-
-fn collect<W: IsA<gtk::Widget>>(widget: &gtk::Widget, found: &mut Vec<W>) {
-    if let Some(widget) = widget.downcast_ref::<W>() {
-        found.push(widget.clone());
-    }
-    for child in std::iter::successors(widget.first_child(), WidgetExt::next_sibling) {
-        collect(&child, found);
     }
 }
 
@@ -65,9 +56,9 @@ fn the_button_says_how_many_messages_the_form_is_about() {
         ..Extent::default()
     };
     assert_eq!(stage.counts(), gtk);
-    assert_eq!(Stage::button(&form), ("Export…".to_owned(), false));
+    assert_eq!(Stage::button(&form), ("Export".to_owned(), false));
     stage.tell(Notice::Counted { extent: gtk.clone(), messages: 12_345, saved: 2 });
-    assert_eq!(Stage::button(&form), ("Export 12345 Messages…".to_owned(), true));
+    assert_eq!(Stage::button(&form), ("Export 12345 Messages".to_owned(), true));
 
     // All chats of the network, and then all networks.
     let rows = Stage::choices(&form);
@@ -99,7 +90,7 @@ fn the_last_day_does_not_come_before_the_first_one() {
     let hours = length / (60 * 60 * 1000);
     assert!((31 * 24 - 1..=31 * 24 + 1).contains(&hours), "both days belong to it, {hours} hours");
     let mut calendars = Vec::<gtk::MenuButton>::new();
-    collect(form.dialog.upcast_ref(), &mut calendars);
+    collect(form.form.view.upcast_ref(), &mut calendars);
     calendars.retain(|button| button.icon_name().is_some_and(|icon| icon.contains("calendar")));
     let until = find::<gtk::Calendar>(calendars[1].popover().unwrap().upcast_ref()).unwrap();
     let day = glib::DateTime::from_utc(2020, 1, 1, 0, 0, 0.0).unwrap();
@@ -107,7 +98,7 @@ fn the_last_day_does_not_come_before_the_first_one() {
     assert_eq!(stage.asked(), [], "there is nothing to count");
     assert!(!Stage::button(&form).1);
     let mut labels = Vec::<gtk::Label>::new();
-    collect(form.dialog.upcast_ref(), &mut labels);
+    collect(form.form.view.upcast_ref(), &mut labels);
     let reason = "The last day is before the first one";
     assert!(labels.iter().any(|label| label.is_visible() && label.text() == reason));
 }
@@ -126,7 +117,7 @@ fn an_export_ends_with_a_file_or_with_a_reason() {
     assert_eq!(Stage::button(&form), ("Exporting…".to_owned(), false));
     let problem = Some("No space left on device".to_owned());
     stage.tell(Notice::Exported { path: path.clone(), messages: 0, problem });
-    assert_eq!(Stage::button(&form), ("Export 3 Messages…".to_owned(), true));
+    assert_eq!(Stage::button(&form), ("Export 3 Messages".to_owned(), true));
     form.export(Path::new(&path));
     stage.tell(Notice::Exported { path, messages: 3, problem: None });
     frames(&stage.window.frame, 40);
@@ -150,15 +141,18 @@ fn a_deletion_empties_the_open_chat() {
     assert_eq!(Stage::button(&form), ("Delete 2 Messages…".to_owned(), true));
     form.ask();
     frames(&stage.window.frame, 30);
-    let question = stage.window.frame.visible_dialog();
-    let question = question.and_downcast::<adw::AlertDialog>().unwrap();
-    assert_eq!(question.heading().unwrap(), "Delete 2 Messages?");
+    assert_eq!(stage.window.frame.dialogs().n_items(), 1, "the question is a page of the dialog");
+    let dialog = stage.window.frame.visible_dialog().unwrap();
+    let question = find::<adw::StatusPage>(dialog.upcast_ref()).unwrap();
+    assert_eq!(question.title(), "Delete 2 Messages?");
+    let text = question.description().unwrap();
     for part in ["from all networks", "The newest ones go too", "Your saved message stays"] {
-        assert!(question.body().contains(part), "{}", question.body());
+        assert!(text.contains(part), "{text}");
     }
-    let answer = glib::Quark::from_str("delete");
-    question.emit_by_name_with_details::<()>("response", answer, &[&"delete"]);
-    question.force_close();
+    let delete = button(dialog.upcast_ref(), "_Delete");
+    assert!(!delete.has_focus(), "Enter deletes nothing by accident");
+    delete.emit_clicked();
+    frames(&stage.window.frame, 30);
     assert_eq!(stage.asked(), [Request::Erase { extent: extent.clone() }]);
     assert_eq!(Stage::button(&form), ("Deleting…".to_owned(), false));
 

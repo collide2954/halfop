@@ -5,18 +5,24 @@ use super::*;
 impl Stage {
     /// The user has answered the question, and a draft waits in the field.
     fn deletes(&self) {
+        self.tell(Notice::Preferences { preferences: Preferences::default() });
+        self.window.open_settings();
+        frames(&self.window.frame, 30);
         self.window.ask_about_deletion();
         frames(&self.window.frame, 30);
-        let question = find::<adw::AlertDialog>(self.window.frame.upcast_ref()).unwrap();
-        assert!(!question.is_response_enabled("delete"));
+        assert_eq!(self.window.frame.dialogs().n_items(), 1, "the question is a page of it");
+        let dialog = self.window.settings.dialog().unwrap();
+        let mut pages = Vec::<adw::StatusPage>::new();
+        collect(dialog.upcast_ref(), &mut pages);
+        let question = pages.into_iter().find(|page| page.title() == "Delete All Data?").unwrap();
         let entry = find::<adw::EntryRow>(question.upcast_ref()).unwrap();
         assert!(entry.focus_child().is_some(), "the user can type at once");
+        let button = button(dialog.upcast_ref(), "_Delete All");
+        assert!(!button.is_sensitive());
         entry.set_text("delete ");
-        assert!(question.is_response_enabled("delete"));
-        let answer = glib::Quark::from_str("delete");
-        question.emit_by_name_with_details::<()>("response", answer, &[&"delete"]);
+        assert!(button.is_sensitive());
+        button.emit_clicked();
         assert!(self.asked().contains(&Request::DeleteEverything));
-        question.force_close();
         frames(&self.window.frame, 30);
         assert_eq!(self.window.frame.title().unwrap(), "Halfop");
     }

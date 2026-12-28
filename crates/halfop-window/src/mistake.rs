@@ -9,6 +9,7 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use halfop_link::Mistake;
 
+use crate::dialogs;
 use crate::form::{Fields, Form};
 
 /// The dialog with all that is known about the mistake.
@@ -31,7 +32,7 @@ impl Details {
         dialog.set_focus(Some(&form.button));
         let open = Rc::clone(&self.dialog);
         dialog.connect_closed(move |_| drop(open.take()));
-        dialog.present(Some(&self.window));
+        dialogs::open(&dialog, &self.window);
         self.dialog.replace(Some(dialog));
     }
 
@@ -40,7 +41,7 @@ impl Details {
         let Some(dialog) = self.dialog.borrow().clone() else { return };
         if let Some(mistake) = mistake {
             let form = self.form(mistake);
-            form.fill(&dialog);
+            form.fill(&dialog, &dialog.title());
             dialog.set_focus(Some(&form.button));
         } else {
             dialog.close();

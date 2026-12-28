@@ -94,3 +94,30 @@ fn a_click_on_a_message_opens_its_chat_also_after_several_crashes() {
     assert_eq!(open(&stage), Some(place("#gtk")));
     assert!(!stage.window.has_no_chat());
 }
+
+#[gtk::test]
+#[ignore = "needs a display"]
+fn a_slow_start_has_the_places_of_the_last_time() {
+    let mut memory = with_open("#gtk");
+    memory.shows_members = true;
+    let stage = Stage::unanswered(&memory);
+    let window = &stage.window;
+    window.show_start();
+    frames(&window.frame, 5);
+    let is_there = || window.skeletons().map(|skeleton| skeleton.area.is_mapped());
+    assert_eq!((window.page.get(), is_there()), (Some(Page::Chats), [true; 3]));
+    assert!(!window.conversation.field.area.is_sensitive());
+    let width = window.frame.width();
+    stage.meet_network();
+    frames(&window.frame, 5);
+    assert_eq!(is_there(), [false, false, true], "the messages are on their way");
+    assert!(window.conversation.field.area.is_sensitive());
+    let (network, chat) = ("Test".to_owned(), "#gtk".to_owned());
+    stage.tell(Notice::History { network, chat, lines: Vec::new(), has_more: false });
+    frames(&window.frame, 5);
+    assert_eq!((window.frame.width(), is_there()), (width, [false; 3]));
+
+    let stage = Stage::unanswered(&Memory::default());
+    stage.window.show_start();
+    assert_eq!(stage.window.page.get(), Some(Page::Blank), "the first start has no chats");
+}
